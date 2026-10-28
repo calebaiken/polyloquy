@@ -4,6 +4,8 @@ Assessment date: 2026-10-28 (America/New_York).
 
 Current update: A1 now adds persistent profiles, frozen run provenance/context and the directory/history UI described in [ADR-002](ADR-002.md). The table below deliberately preserves the pre-A1 assessment. Read [STATUS](STATUS.md) for current acceptance and [the roadmap](POLYLOQUY_ROADMAP.md) for remaining work.
 
+Authoritative target clarification: the server/runtime will live on a user-provided VPS, independently of all devices; one genuine installed desktop/mobile product consumes the same agency state. The historical responsive-browser/PWA framing below is a baseline capability, not native-client acceptance. [ADR-003](ADR-003.md), [the synchronization contract](SYNC_CONTRACT.md), [setup/pairing proposal](SETUP_AND_PAIRING.md) and [framework evaluation](CLIENT_FRAMEWORKS.md) define the corrected boundaries. Current local code is not exposed publicly.
+
 This assessment inspects the existing `forum-harness` application before the persistent-agent extension. It is a baseline for implementation, not a claim that the expanded vision is already complete. The previously reported 66 passing tests and independent 9.0/10 review belong to their recorded source revisions; fresh checks and delivered milestone status must be recorded separately.
 
 ## Existing architecture

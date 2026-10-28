@@ -2,13 +2,13 @@
 
 This roadmap continues the accepted foundation. It does not replace working provider, forum, scheduler, storage, security or design modules. The [gap analysis](POLYLOQUY_GAPS.md) records the inspected baseline; [VISION.md](VISION.md) defines the expanded direction. Planned items remain planned until current-source tests and observed behavior prove their acceptance criteria.
 
-Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub milestones [A](https://github.com/calebaiken/polyloquy/milestone/1), [B](https://github.com/calebaiken/polyloquy/milestone/2), [C](https://github.com/calebaiken/polyloquy/milestone/3), [D](https://github.com/calebaiken/polyloquy/milestone/4) and [E](https://github.com/calebaiken/polyloquy/milestone/5) hold the persistent project record. [A1](https://github.com/calebaiken/polyloquy/issues/1) covers the current identity increment; [A2](https://github.com/calebaiken/polyloquy/issues/2) remains separate. Next recommended implementation is [typed mentions and durable inbox activation](https://github.com/calebaiken/polyloquy/issues/3), beginning with the delivery contract and restart/idempotency tests.
+Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub milestones [A](https://github.com/calebaiken/polyloquy/milestone/1), [B](https://github.com/calebaiken/polyloquy/milestone/2), [C](https://github.com/calebaiken/polyloquy/milestone/3), [D](https://github.com/calebaiken/polyloquy/milestone/4) and [E](https://github.com/calebaiken/polyloquy/milestone/5) hold the persistent project record. [A1](https://github.com/calebaiken/polyloquy/issues/1) is delivered; [A2](https://github.com/calebaiken/polyloquy/issues/2) remains separate. The authoritative BYO-VPS clarification brings **E0 shared-state/runtime proof** forward now, followed by E1 security/pairing review and E2 native-client spike. [B inbox activation](https://github.com/calebaiken/polyloquy/issues/3) remains the next runtime-domain increment and can advance independently of client packaging.
 
 ## A — Persistent Agent Forum
 
 **A0: Preserve and establish the project record.** Confirm the existing source directory and Git state, scan the exact publication set, preserve relevant history, create the one authorized private `polyloquy` repository, commit/push the verified foundation, and apply portable Polyloquy branding/documentation. Preserve local data, credentials and local-only evidence outside Git. Read back private repository visibility and pushed revision.
 
-**A1: Persistent identities in the existing forum — highest-value next implementation.** Introduce a room-scoped agent directory and reuse it in the current composer, execution and history views.
+**A1: Persistent identities in the existing forum — delivered.** Room-scoped agent directory reused in the current composer, execution and history views.
 
 Acceptance:
 
@@ -39,13 +39,21 @@ Introduce durable approved schedules or event subscriptions that inspect connect
 
 Acceptance includes bounded catch-up, explicit timezone/schedule behavior, restart recovery, no repeated unchanged proposals, budget/rate admission before inference, cancellation and operator disable controls, and separation between discovering an issue and authorization to modify external systems. An available identity must not require continuous generation.
 
-## E — Cloud-Ready Platform
+## E — BYO-VPS Runtime and Unified Clients
 
-Design authenticated cross-device access, workspace/user authorization, secret management, trusted transport, supervised workers, transactional ownership/leases, backup/restore, observability and deployment configuration. Keep the local single-user path working. Add PWA installation and offline behavior with a deliberate policy for cached private data and queued actions.
+The user chooses/pays their VPS provider. Polyloquy supplies one privately hosted agency and one cohesive installed desktop/mobile product. The server owns execution/state/credentials; clients own presentation, bounded caches/drafts and revocable device sessions. Neither Telegram/Discord nor Polyloquy-operated hosting is required. See [ADR-003](ADR-003.md).
 
-Before implementing a significant security-model change, obtain the user's approval of the concrete design. Before deploying or provisioning paid infrastructure, obtain the explicitly required authorization. A roadmap item is not permission to remove loopback/origin protections or expose the current server publicly.
+**[E0 — Separate-runtime shared-state proof](https://github.com/calebaiken/polyloquy/issues/7), current increment.** Extend existing replay with bounded JSON catch-up and prove the actual scheduler/storage in a separate process can serve two independent transport clients, complete an agent task after both exit, and provide the same completed state on reconnect. Verify lost-response idempotency, event ordering/pagination and graceful stale-cache/draft behavior. Preserve all existing regression tests. This process simulation is not a native/device, OS sandbox, TLS/auth, Linux-container or paid-VPS acceptance claim.
 
-Acceptance includes authenticated mobile/desktop end-to-end tests, tenant/workspace isolation, authorization on every resource and stream, session/CSRF/logout behavior, idempotent worker recovery, secret rotation/backup restore exercises and demonstrated deployment rollback. Hosting and actual live-provider acceptance remain separate gates.
+**[E1 — Secure owner setup and device pairing](https://github.com/calebaiken/polyloquy/issues/6).** Review [the concrete proposal](SETUP_AND_PAIRING.md), approve significant security-model changes before implementation, then establish provider-neutral owner bootstrap, agency/epoch identity, HTTPS transport, system-browser native authentication, per-device revocation, resource/stream authorization and auditable human actions. Keep provider keys on the VPS. Test revoked streams, cross-workspace access, stale/offline approvals, credential rotation and cache cleanup.
+
+**[E2 — Unified installed client spike and delivery](https://github.com/calebaiken/polyloquy/issues/8).** Evaluate Flutter, React Native and Tauri against [the framework criteria](CLIENT_FRAMEWORKS.md); Flutter is provisional until Windows/iOS results support selection. The same agency/accounts/agents/projects/discussions/tasks/approvals/artifacts/settings must be operable from both clients. Build actual apps with native lifecycle, accessibility, secure storage, offline reading/drafts and reconnect behavior. The existing React app remains an admin/development interface and design reference. PWA delivery may be optional later; resizing the website is not this milestone.
+
+**[E3 — Provider-neutral packaging and operations](https://github.com/calebaiken/polyloquy/issues/9).** Validate a versioned installer/container or guided setup on an isolated Linux environment; supervise one database/runtime owner, preserve secrets/data, test backups/restoration/epoch reset, upgrades/rollback, resource limits and operational recovery. Introduce separate workers only with durable leases/fencing. Do not hardcode a hosting vendor or provision paid resources without authorization.
+
+**Full cross-device acceptance:** start a separate secured test server; connect installed desktop and mobile apps to the same agency; create a discussion/task; confirm identical IDs/state on both; close both apps; let authorized work finish on the server; reopen both and observe the completed activity without duplicate execution. Repeat configuration, delegation, approval and artifact flows from either platform. Test server unreachability and device revocation. Native, security, runtime, packaging, deployment and live-provider gates remain distinct.
+
+The local single-user development path stays working. No roadmap item authorizes removing loopback protections or exposing the current server before security is implemented and verified. Paid hosting and material build/distribution expenses still require explicit approval.
 
 ## Milestone verification and Git discipline
 

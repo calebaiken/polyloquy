@@ -1,0 +1,51 @@
+# Shared agency state and synchronization
+
+Status: target contract plus a bounded local transport increment. The existing snapshots/SSE/run idempotency and new JSON catch-up endpoint work locally. Authentication, device binding, production client caching and native delivery are not implemented by this document.
+
+## One authority
+
+One VPS stores agency accounts, agents, teams, projects, threads/messages, tasks, runs/jobs, approvals, artifacts, memory and events. Devices hold projections and drafts. A device cannot create another authoritative conversation or agent memory because it is offline. Clients never schedule inference locally or receive provider keys.
+
+Future persistent cache keys must include **agency ID + restore/reset epoch + account ID + authorized workspace ID + thread/scope**, with a verified server binding. A URL is an address, not an agency identity. Switching account/agency, restoring an incompatible epoch, revoking a device or logging out must stop old streams and invalidate or remove the relevant cache. Today's API does not yet supply the production agency/epoch/account identity envelope; the local proof uses isolated, explicitly scoped test storage and does not establish secure pairing.
+
+## Snapshot and event protocol
+
+1. After future authentication/binding validation, fetch an authorized snapshot with an event watermark. Current `/api/state` returns authoritative room/thread data and `eventCursor` through the single database owner. Snapshot construction and its watermark contain no asynchronous yield; distributed workers will require an explicit transactional snapshot contract.
+2. Subscribe to the existing room-scoped SSE stream after that cursor. Current streams send full accumulated message updates, not append-only text deltas. Upsert by entity ID and server revision; never concatenate replayed partial text.
+3. Catch up through SSE replay or bounded JSON pages. Event IDs strictly increase globally and may contain gaps within a room. Timestamps are display metadata, not ordering authority. Clients must not require adjacent IDs.
+4. Persist a cursor only after its corresponding state/cache update succeeds. Ignore already applied IDs, reject out-of-scope events and never advance from a malformed frame. Unknown future event types should trigger a scoped snapshot refresh rather than speculative state mutation.
+5. A snapshot reset replaces the projection, avoiding duplicate messages/tasks. A cursor ahead of the restored server returns409 on JSON catch-up and requires fresh snapshot/binding validation. A future epoch change must force this even when numeric cursor ranges overlap. Retention gaps must eventually return an explicit reset requirement; current events have no pruning policy.
+
+### Implemented local JSON catch-up
+
+`GET /api/events/replay?roomId=...&after=0&limit=100`
+
+```ts
+interface ReplayPage {
+  protocolVersion: 1;
+  roomId: string;
+  events: AuditEvent[];
+  nextCursor: number;
+  headCursor: number;
+  hasMore: boolean;
+}
+```
+
+`roomId` is required. `after` is a nonnegative safe integer; `limit` is 1–500 and defaults to 100. Unknown query fields are rejected. The server reads at most `limit + 1` room events, returns at most `limit`, and sets `hasMore` from the lookahead. `nextCursor` is the last returned ID, or the supplied cursor for an empty page. `headCursor` is the current global high-water mark; other-room IDs may lie between returned events. It is informational and is not permission to skip unapplied events.
+
+Read the next page after `nextCursor` while `hasMore` is true. New writes may increase the head between pages; this is catch-up, not a permanently frozen historical export. A later SSE connection after the last applied cursor closes the read/subscribe gap. Repeating a read neither consumes delivery state nor changes the database. Missing room gives404; future cursor gives409; malformed query gives400. Existing local Host/Origin/cross-site checks apply unchanged. Room scoping here is the current local-owner boundary, not multi-user authorization.
+
+The new page is bounded by row count, not a strict serialized-byte budget. Event payloads retain the existing forum limits. Large-history memory/bandwidth validation and explicit byte/retention limits remain production requirements before remote exposure; the local transport proof does not establish that load gate.
+
+## Writes, conflicts and offline behavior
+
+- Persist a command's idempotency key before transmission. An uncertain/lost response retries the **same key and payload**. Current run creation supports this and rejects key reuse with a different payload. Other mutations need explicit idempotency support before a general offline outbox can ship.
+- Agent edits already use `expectedVersion`; a409 preserves the draft and requires explicit reload/reconciliation. Device clocks cannot resolve conflicts by overwriting newer server state.
+- Offline reading uses a clearly stale, bounded local projection. Drafts remain local until the user sends them. Cache access needs a deliberate platform security/retention policy; model keys, access tokens and refresh tokens must not appear in general snapshot/draft storage.
+- Offline run intents, approvals, destructive commands and permission changes are **not automatically submitted on reconnect**. Refresh state and authorization first, then require current user intent. Approval decisions must still match the live exact-action digest and pending state. Device revocation must invalidate both API and stream access.
+- An unreachable server preserves local reading/drafts and reports disconnected/stale state. Reconnect uses bounded exponential backoff with jitter, a manual retry, cancellation on scope/account changes and no inference retry merely because a client reconnects.
+- Native mobile background suspension is expected. No always-open phone socket is required for server work. Notifications can prompt a foreground catch-up, but are not an authoritative state store or a substitute for the full mobile client.
+
+## Production gates
+
+Before remote use: versioned API negotiation, persistent agency/epoch identity, per-resource and stream authorization, device credential rotation/revocation, cache confidentiality/cleanup, idempotency for every queueable write, approval replay tests and secure attachment transfer. Before multi-process scheduling: leases/fencing and crash/accounting exercises. Before native acceptance: Windows and iPhone tests against the same separate server, including both clients closed during execution.

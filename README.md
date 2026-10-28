@@ -2,9 +2,13 @@
 
 **The always-on workspace for collaborative AI agents.**
 
-Polyloquy evolves the existing local-first forum harness into a persistent agent workspace. It retains the provider adapters, bounded scheduler, SQLite history, approvals, budgets and **Crimson Archive / Observatory Dark** conversation-first design. The current implementation runs locally; keep its server running for access and execution. Saved identities remain stored while idle, without continuous inference. Durable inbox activation, proactive monitoring and authenticated cloud access are future milestones.
+Polyloquy is being built as **one unified desktop/mobile application connected to a persistent AI R&D agency on a user-provided VPS**. The user chooses and pays the hosting provider directly. The VPS owns agency state and authorized execution; closing every client must not stop its work. Polyloquy's integrated discussions and agency controls are the primary interface, with no required Telegram/Discord dependency.
+
+The existing local-first harness is the preserved server/runtime foundation: provider adapters, bounded scheduler, SQLite history, persistent agent identities, approvals and budgets. The current React **Crimson Archive / Observatory Dark** interface remains a development/admin interface and design reference. Today's server runs locally and keeps its loopback security boundary; authenticated remote access and installed native clients are not yet delivered. The executable isolated transport proof checks server/client independence with mocks, not actual native-device acceptance.
 
 The private development repository is [calebaiken/polyloquy](https://github.com/calebaiken/polyloquy). See [current status](docs/STATUS.md), [expanded vision](docs/VISION.md), [architecture and gaps](docs/POLYLOQUY_GAPS.md), and [A–E roadmap](docs/POLYLOQUY_ROADMAP.md). Historical design reports and local-only evidence remain distinct from current verification.
+
+The clarified architecture is in [ADR-003](docs/ADR-003.md), with [shared-state synchronization](docs/SYNC_CONTRACT.md), [setup/device pairing](docs/SETUP_AND_PAIRING.md), [native framework evaluation](docs/CLIENT_FRAMEWORKS.md) and the [separate-runtime proof](docs/AGENCY_POC.md). Flutter is the leading native-spike candidate; no existing frontend rewrite or native SDK migration is part of this increment.
 
 ## Launch on Windows
 
@@ -39,6 +43,7 @@ npm run typecheck
 npm test
 npm run build
 npm audit
+npm run verify:agency
 ```
 
 The test suite uses temporary databases and mocked contracts, never paid provider calls. See [implementation log](docs/IMPLEMENTATION_LOG.md), [current roadmap](docs/POLYLOQUY_ROADMAP.md), [API](docs/API.md) and [test plan](docs/TEST_PLAN.md) for current evidence and remaining gates. A successful compilation alone does not establish application acceptance. On Windows, the filesystem security test must be allowed to create its temporary hardlink/junction fixtures; a sandbox permission failure is an incomplete check, not a reason to skip it.

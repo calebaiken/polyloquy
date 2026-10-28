@@ -11,6 +11,7 @@
     "dev:ui": "vite --host 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
+    "verify:agency": "node --max-old-space-size=128 --import tsx --test --test-concurrency=1 tests/sync-replay.test.ts tests/agency-sync.test.ts",
     "build": "tsc --noEmit && vite build && tsc -p tsconfig.server.json",
     "start": "node dist/server/main.js"
   },

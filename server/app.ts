@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z, ZodError } from 'zod';
-import type { Agent, Approval, Artifact, AuditEvent, Job, Message, Room, Run, Thread, UsageRecord } from '../shared/types.js';
+import type { Agent, Approval, Artifact, AuditEvent, Job, Message, ReplayPage, Room, Run, Thread, UsageRecord } from '../shared/types.js';
 import { DomainError, Store } from './storage.js';
 import { Registry } from './registry.js';
 import { Engine } from './orchestration.js';
@@ -74,6 +74,15 @@ export async function createApp(options:AppOptions={}) {
   app.post('/api/route',async req=>registry.route(req.body));
   app.post('/api/tools/request',async req=>{const {runId,tool,args}=z.object({runId:z.string(),tool:z.string().max(80),args:z.record(z.string(),z.unknown())}).strict().parse(req.body);const run=store.require<Run>('runs',runId);return broker.request(run,tool,args);});
   app.post('/api/approvals/:id',async req=>{const {id}=idParams.parse(req.params);const {decision}=z.object({decision:z.enum(['approve','deny'])}).strict().parse(req.body);const result=broker.decide(id,decision);engine.tick();return result;});
+  app.get('/api/events/replay',async req=>{
+    const {roomId,after,limit}=z.object({roomId:z.string().min(1).max(100),after:z.coerce.number().int().min(0).default(0),limit:z.coerce.number().int().min(1).max(500).default(100)}).strict().parse(req.query);
+    store.require<Room>('rooms',roomId);
+    const headCursor=store.cursor();
+    if(after>headCursor)throw new DomainError(409,'Event cursor is ahead of this server. Refresh the authoritative snapshot.');
+    const batch=store.replay(roomId,after,limit+1);
+    const events=batch.slice(0,limit);
+    return {protocolVersion:1,roomId,events,nextCursor:events.at(-1)?.id??after,headCursor,hasMore:batch.length>limit} satisfies ReplayPage;
+  });
   app.get('/api/events',async(req,reply)=>{
     const {roomId,after}=z.object({roomId:z.string(),after:z.coerce.number().int().min(0).default(0)}).parse(req.query);store.require<Room>('rooms',roomId);
     const header=z.coerce.number().int().min(0).safeParse(req.headers['last-event-id']??after);if(!header.success)throw new DomainError(400,'Invalid event cursor');
