@@ -1,0 +1,15 @@
+# Crimson Archive — first collaborative design pass
+
+The user invoked crimson-archive-design after the completed technical-foundation handoff, then chose **Balanced workspace: conversation first, compact run details**. This is a user-directed visual iteration; no new Goal, push, deployment or publication is created.
+
+Mode: **Instrument**. Theme: **Observatory Dark**. Display: EB Garamond. Interface: Inter. Technical: JetBrains Mono. Fonts are served locally with retained OFL licenses and checked hashes; no font CDN request is required at runtime. Their Latin subsets use native fallbacks for other scripts. Canonical colors, 8px spacing, 248px navigation and responsive breakpoints come from the selected skill. A short editorial overline uses11px; functional metadata/status uses at least12px.
+
+Intentional token exception: interactive boundaries use **#89798A**, because the canonical quiet border fails3:1 against inputs. Structural decoration retains **#4A404B**. Contrast calculations are in contrast.json. The balanced layout applies the12-column grid to conversation and activity, collapsing activity below the conversation on compact widths. The desktop content cap is1180px, inside24px page gutters. Mobile navigation uses a real modal drawer rather than a shrunken rail.
+
+The existing application name, room/thread data, backend endpoints, credentials, approvals, budgets, providers and persisted execution rules are preserved. Icons are local inline SVG. No chart, task count or activity feed is fabricated. Counts come from the current room/thread snapshot; usage is labelled as all-room recorded accounting, including estimates when present. Live provider verification remains pending as documented in the foundation handoff.
+
+Conversation comes before setup, with a bounded scroll region that follows new content only while the reader stays near the end. Long output expands on request. Participant role/reasoning edits, execution limits, image attachments, past decisions, artifacts and workspace configuration use working disclosure controls. Pending approvals remain above run history; pending requests from another thread have a real navigation action. Run/message/artifact detail is scoped to the selected thread so result anchors lead to the visible conversation. Active runs remain visible before recent closed runs; all history remains available.
+
+The mobile drawer traps focus, marks background content inert, closes with Escape/backdrop/close/selection and restores focus after the closed DOM commit. The no-thread empty action opens navigation on mobile and focuses room creation on desktop. Forms expose real pending/success/error feedback, with no invented completion percentage. Reduced-motion rules disable transitions; semantic statuses combine a symbol and text.
+
+The old web/style.css and work/design-before source copies preserve the pre-design scaffold. The active entry is now web/design.css. Original docs/verification and FRONTEND_DESIGN_HANDOFF.md describe the accepted foundation revision; current design evidence belongs under docs/design and must not be confused with that historical source manifest.

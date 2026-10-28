@@ -1,0 +1,78 @@
+export type ProviderId = 'mock' | 'openai' | 'anthropic' | 'gemini';
+export interface ImageInput { mimeType:'image/png'|'image/jpeg'|'image/webp'; data:string }
+export type Mode = 'panel' | 'roundtable' | 'debate' | 'delegation' | 'manual';
+export type RunState = 'queued' | 'running' | 'paused' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'blocked';
+export type JobState = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'waiting_approval';
+export interface Capabilities {
+  contextTokens: number; maxOutputTokens: number; streaming: boolean; tools: boolean;
+  images: boolean; reasoning: string[]; usage: boolean;
+}
+export interface ModelConfig {
+  id: string; label: string; provider: ProviderId; model: string; enabled: boolean;
+  tier: 'economical' | 'balanced' | 'coding' | 'reasoning' | 'reviewer';
+  capabilities: Capabilities;
+  pricing: { inputPerMillion: number; outputPerMillion: number } | null;
+  latencyMs: number; quality: number; credentialEnv?: string;
+}
+export interface Participant { id: string; modelId: string; label: string; role: string; reasoning?: string }
+export interface Room { id: string; name: string; context: string; createdAt: string }
+export interface Thread { id: string; roomId: string; title: string; createdAt: string }
+export interface Message {
+  id: string; roomId: string; threadId: string; runId?: string; jobId?: string;
+  origin: 'user' | 'agent' | 'system'; participantId?: string; modelId?: string;
+  kind: 'message' | 'task_request' | 'task_result' | 'synthesis' | 'error';
+  content: string; replyTo?: string; references: string[];
+  status: 'streaming' | 'complete' | 'interrupted' | 'error'; createdAt: string;
+  images?: ImageInput[];
+}
+export interface RunLimits {
+  maxConcurrent: number; maxInvocations: number; rounds: number; maxDepth: number;
+  maxOutputTokens: number; timeoutMs: number; maxRetries: number; budgetUsd: number;
+}
+export interface Run {
+  id: string; roomId: string; threadId: string; promptMessageId: string;
+  mode: Mode; participants: Participant[]; models: ModelConfig[]; limits: RunLimits; state: RunState;
+  spentUsd: number; reservedUsd: number; invocations: number; blocker?: string;
+  createdAt: string; updatedAt: string; requestKey: string;
+  reviewerParticipantId?: string;
+}
+export interface Job {
+  id: string; runId: string; participantId: string; state: JobState;
+  phase: 'response' | 'plan' | 'worker' | 'synthesis' | 'verdict'; round: number;
+  depth: number; instruction: string; dependsOn: string[]; replyTo?: string;
+  attempts: number; availableAt: number; snapshotId?: string; messageId?: string;
+  error?: string; reservedUsd: number; toolRounds: number;
+  continuation?: ProviderMessage[]; pendingApprovalIds?: string[];
+  pendingToolCalls?: Array<{approvalId:string;toolCallId:string}>;
+  ancestorParticipantIds?: string[]; completionJobId?: string; accountedAttempt?: number;
+}
+export interface ContextSnapshot {
+  id: string; roomId: string; threadId: string; messageIds: string[];
+  projectContext: string; instruction: string; createdAt: string;
+}
+export interface UsageRecord {
+  id: string; runId: string; jobId: string; modelId: string;
+  inputTokens: number; outputTokens: number; costUsd: number; estimated: boolean; createdAt: string;
+}
+export interface AuditEvent { id: number; roomId?: string; runId?: string; type: string; data: unknown; createdAt: string }
+export interface Artifact { id: string; roomId: string; runId: string; name: string; content: string; createdAt: string }
+export interface Approval {
+  id: string; roomId: string; runId: string; jobId?: string;
+  tool: string; args: Record<string, unknown>; digest: string;
+  state: 'pending' | 'approved' | 'denied' | 'executed'; createdAt: string; result?: string;
+}
+export interface ToolCall { id: string; name: string; arguments: Record<string, unknown> }
+export interface ToolDefinition { name: string; description: string; parameters: Record<string, unknown> }
+export interface ProviderMessage { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; toolCallId?: string; toolCalls?: ToolCall[]; native?: {provider:ProviderId;blocks:unknown[]}; images?:ImageInput[] }
+export interface ProviderRequest {
+  model: ModelConfig; messages: ProviderMessage[]; maxOutputTokens: number;
+  reasoning?: string; tools: ToolDefinition[]; signal: AbortSignal;
+  onDelta: (delta: string) => void;
+  metadata: { phase: Job['phase']; participantId: string; workerIds: string[]; instruction: string; depth?:number; maxDepth?:number };
+}
+export interface ProviderResult { text: string; toolCalls: ToolCall[]; usage?: { inputTokens: number; outputTokens: number }; native?: {provider:ProviderId;blocks:unknown[]} }
+export interface ProviderAdapter {
+  id: ProviderId;
+  invoke(request: ProviderRequest): Promise<ProviderResult>;
+  discover?(signal: AbortSignal, credentialEnv?: string): Promise<Array<{ id: string; label: string }>>;
+}

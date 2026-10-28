@@ -1,0 +1,99 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, openSync, closeSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { EventEmitter } from 'node:events';
+import type { AuditEvent } from '../shared/types.js';
+
+export type Table = 'rooms' | 'threads' | 'messages' | 'runs' | 'jobs' | 'snapshots' | 'usage' | 'artifacts' | 'approvals' | 'models' | 'requests' | 'settings';
+const tables: Table[] = ['rooms','threads','runs','messages','jobs','snapshots','usage','artifacts','approvals','models','requests','settings'];
+export interface Entity { id: string; roomId?: string; threadId?: string; runId?: string }
+export class Store {
+  readonly db: DatabaseSync;
+  readonly events = new EventEmitter();
+  private transactionDepth = 0;
+  private pending: AuditEvent[] = [];
+  private lockPath?: string;
+  constructor(path: string, exclusive = true) {
+    if (path !== ':memory:') {
+      mkdirSync(dirname(path), { recursive: true });
+      if (exclusive) {
+        this.lockPath = `${path}.lock`;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try { const fd = openSync(this.lockPath, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd); break; }
+          catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+            const pid = Number(readFileSync(this.lockPath, 'utf8'));
+            let alive = true;
+            try { if (!Number.isSafeInteger(pid) || pid < 1) throw new Error('invalid lock'); process.kill(pid, 0); }
+            catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') alive = false; }
+            if (alive || attempt === 1) throw new Error('Database already owned by a live process or an unverifiable lock.');
+            unlinkSync(this.lockPath);
+          }
+        }
+      }
+    }
+    try {
+      this.db = new DatabaseSync(path);
+      this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
+      this.migrate();
+    } catch (error) { this.releaseLock(); throw error; }
+  }
+  private migrate() {
+    this.db.exec('CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
+    const row = this.db.prepare('SELECT MAX(version) AS version FROM migrations').get();
+    if (Number(row?.version ?? 0) < 1) this.tx(() => {
+      for (const table of tables) {
+        this.db.exec(`CREATE TABLE ${table}(id TEXT PRIMARY KEY, room_id TEXT REFERENCES rooms(id), thread_id TEXT REFERENCES threads(id), run_id TEXT REFERENCES runs(id), data TEXT NOT NULL CHECK(json_valid(data))); CREATE INDEX ${table}_scope ON ${table}(room_id, thread_id, run_id);`);
+      }
+      this.db.exec('CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, room_id TEXT REFERENCES rooms(id), run_id TEXT REFERENCES runs(id), type TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)), created_at TEXT NOT NULL); CREATE INDEX events_room_cursor ON events(room_id,id);');
+      this.db.prepare('INSERT INTO migrations VALUES(1,?)').run(new Date().toISOString());
+    });
+  }
+  tx<T>(fn: () => T): T {
+    if (this.transactionDepth) return fn();
+    this.db.exec('BEGIN IMMEDIATE'); this.transactionDepth++;
+    let result:T;
+    try { result = fn(); this.db.exec('COMMIT'); }
+    catch (error) { this.db.exec('ROLLBACK'); this.pending = []; throw error; }
+    finally { this.transactionDepth--; }
+    const pending = this.pending.splice(0); for (const event of pending) this.notify(event);
+    return result;
+  }
+  get<T>(table: Table, id: string): T | undefined {
+    const row = this.db.prepare(`SELECT data FROM ${table} WHERE id=?`).get(id);
+    return row ? JSON.parse(String(row.data)) as T : undefined;
+  }
+  require<T>(table: Table, id: string): T {
+    const value = this.get<T>(table, id); if (!value) throw new DomainError(404, `${table} entry not found`); return value;
+  }
+  list<T>(table: Table, scope: { roomId?: string; threadId?: string; runId?: string } = {}): T[] {
+    const clauses: string[] = []; const params: string[] = [];
+    for (const [key, column] of [['roomId','room_id'],['threadId','thread_id'],['runId','run_id']] as const) {
+      if (scope[key] !== undefined) { clauses.push(`${column}=?`); params.push(scope[key]); }
+    }
+    return this.db.prepare(`SELECT data FROM ${table}${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY rowid`).all(...params).map(row => JSON.parse(String(row.data)) as T);
+  }
+  put<T extends Entity>(table: Table, entity: T): T {
+    if (table === 'snapshots' && this.get(table, entity.id)) throw new Error('Context snapshots are immutable');
+    this.db.prepare(`INSERT INTO ${table}(id,room_id,thread_id,run_id,data) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, room_id=excluded.room_id, thread_id=excluded.thread_id, run_id=excluded.run_id`).run(entity.id,entity.roomId ?? null,entity.threadId ?? null,entity.runId ?? null,JSON.stringify(entity));
+    return entity;
+  }
+  event(type: string, data: unknown, scope: { roomId?: string; runId?: string } = {}): AuditEvent {
+    const createdAt = new Date().toISOString();
+    const result = this.db.prepare('INSERT INTO events(room_id,run_id,type,data,created_at) VALUES(?,?,?,?,?)').run(scope.roomId ?? null,scope.runId ?? null,type,JSON.stringify(data),createdAt);
+    const event: AuditEvent = { id: Number(result.lastInsertRowid), roomId:scope.roomId, runId:scope.runId, type, data, createdAt };
+    if (this.transactionDepth) this.pending.push(event); else this.notify(event);
+    return event;
+  }
+  private notify(event:AuditEvent) {
+    // Subscribers cannot roll back committed state or prevent other streams receiving an event.
+    for(const subscriber of this.events.listeners('event')){try{(subscriber as (event:AuditEvent)=>void)(event);}catch{/* Broken client reconnects from durable cursor. */}}
+  }
+  replay(roomId: string, after: number, limit = 500): AuditEvent[] {
+    return this.db.prepare('SELECT * FROM events WHERE room_id=? AND id>? ORDER BY id LIMIT ?').all(roomId, after, limit).map(row => ({ id:Number(row.id),roomId:String(row.room_id),...(row.run_id ? { runId:String(row.run_id) } : {}),type:String(row.type),data:JSON.parse(String(row.data)) as unknown,createdAt:String(row.created_at) }));
+  }
+  cursor(): number { return Number(this.db.prepare('SELECT MAX(id) AS id FROM events').get()?.id ?? 0); }
+  private releaseLock() { if (this.lockPath) { try { if (readFileSync(this.lockPath,'utf8') === String(process.pid)) unlinkSync(this.lockPath); } catch { /* Preserve foreign or inaccessible lock. */ } } }
+  close() { this.events.removeAllListeners(); this.db.close(); this.releaseLock(); }
+}
+export class DomainError extends Error { constructor(readonly statusCode: number, message: string) { super(message); } }

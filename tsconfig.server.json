@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": false },
+  "include": ["server", "shared"],
+  "exclude": ["tests", "web", "vite.config.ts"]
+}

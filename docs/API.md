@@ -1,0 +1,18 @@
+# Local API contract
+
+All paths are same-origin `/api`; JSON errors use `{error:string}`. Server binds 127.0.0.1 only. No credential values are accepted or returned by these APIs.
+
+- `GET /api/state?roomId=...&threadId=...` returns `{rooms,threads,messages,runs,jobs,usage,approvals,artifacts,models,eventCursor}`. Threads and execution data are scoped to roomId. Messages scoped to threadId within that room. Without roomId, only rooms/models are returned.
+- `POST /api/rooms` `{name,context?}` -> Room. `PATCH /api/rooms/:id` `{context}`.
+- `POST /api/rooms/:id/threads` `{title}` -> Thread.
+- `POST /api/threads/:id/runs` `{prompt,mode,participants:[{id?,modelId,label,role,reasoning?}],limits?:Partial<RunLimits>,requestKey}` -> Run. Defaults: 2 concurrent, 16 invocations, 2 rounds, depth 1, 1024 output tokens, 30s timeout, 1 retry, $0.10 budget. Participant IDs are unique per run. Repeated requestKey with different payload ->409.
+- Optional `selection:'automatic'` with `participants:[]` and `routing:{task,risk,needsTools?,needsImages?,verification?}` creates an actual routed run. High risk or verification adds an independent reviewer. Automatic delegation requires manual selection of lead/workers. Default `selection:'manual'` preserves exactly selected instances.
+- Optional `images:[{mimeType:'image/png'|'image/jpeg'|'image/webp',data:base64}]` on run creation accepts at most two images, 700,000 base64 characters each, with a 2MB request ceiling. Every selected model must declare image support. Image bytes remain attached to the immutable user message; snapshot references avoid duplicating them. Context reservations conservatively include encoded bytes.
+- `POST /api/runs/:id/control` `{action:'pause'|'resume'|'cancel'}` -> Run.
+- `GET /api/events?roomId=...&after=0` SSE events `{id,roomId,runId,type,data,createdAt}` with numeric SSE id. EventSource Last-Event-ID respected. Events include run.updated, job.updated, message.updated (full durable message, including streaming accumulated content), approval.updated, artifact.created, usage.recorded. Refetch state on events; no concatenating full message snapshots as deltas. Replay is room-scoped. Heartbeat comments every 15s.
+- `GET /api/models` -> array ModelConfig plus `credentialConfigured:boolean`. `PUT /api/models/:id` accepts ModelConfig matching path id. Metadata/costs user-supplied, no assumed real availability. `GET /api/providers/:provider/discover` lists remote IDs when backend key configured.
+- `POST /api/route` `{task:'routine'|'general'|'coding'|'science',risk:'low'|'high',needsTools?:boolean,needsImages?:boolean,verification?:boolean,manualModelId?:string}` -> `{modelId,reviewerModelId?,reason}`.
+- `POST /api/tools/request` `{runId,tool:'workspace.read_file'|'workspace.write_file'|'artifact.create',args:{...}}` -> Approval. Intended for local user and model broker. Files are confined to the room-specific tool directory and require exact-action human approval. Artifacts are also approval-gated.
+- `POST /api/approvals/:id` `{decision:'approve'|'deny'}` -> Approval. Exactly one approved action; immutable digest and state checked. Results are in approval.result and artifacts. Repeated decision ->409.
+
+Models cannot create API jobs or choose message origins. Delegation accepts lead JSON `{assignments:[{participantId,instruction,delegate?:boolean}]}`. The server validates the current lead's eligible selected targets, excluding self and ancestors. `delegate:true` creates a sublead only if its children can remain within maxDepth. Each parent waits for child synthesis; lineage and completion dependencies are durable and inspectable. Default maxDepth=1; maximum=3. Text mentions never trigger work. See shared/types.ts for response entity fields.

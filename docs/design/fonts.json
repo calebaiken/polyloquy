@@ -1,0 +1,51 @@
+{
+  "retrievedAt": "2026-10-28T04:07:14.796Z",
+  "delivery": "local same-origin WOFF2; no third-party request at runtime",
+  "fonts": [
+    {
+      "file": "inter-latin-400-normal.woff2",
+      "bytes": 23664,
+      "package": "@fontsource/inter",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
+      "source": "https://registry.npmjs.org/@fontsource/inter/-/inter-5.3.0.tgz",
+      "sha256": "8909904ab6c872eb994093482a88a28eca2cd95912d7b6fecd72103b0dc07edc"
+    },
+    {
+      "file": "inter-latin-500-normal.woff2",
+      "bytes": 24272,
+      "package": "@fontsource/inter",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
+      "source": "https://registry.npmjs.org/@fontsource/inter/-/inter-5.3.0.tgz",
+      "sha256": "f3779f1efccc4bdcdf9c0a02ab95bf6bd092ed09c48c08cedc725889edd1d19f"
+    },
+    {
+      "file": "inter-latin-600-normal.woff2",
+      "bytes": 24452,
+      "package": "@fontsource/inter",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
+      "source": "https://registry.npmjs.org/@fontsource/inter/-/inter-5.3.0.tgz",
+      "sha256": "f9a06e79cd3a2a20951c0f0e28f66dd0e6d3fda73911d640a2125c8fcb78f21a"
+    },
+    {
+      "file": "eb-garamond-latin-400-normal.woff2",
+      "bytes": 23820,
+      "package": "@fontsource/eb-garamond",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
+      "source": "https://registry.npmjs.org/@fontsource/eb-garamond/-/eb-garamond-5.3.0.tgz",
+      "sha256": "912929dba0faab5e151849ea5e988adba3080ad6d2bcc4dbff27aa427896498d"
+    },
+    {
+      "file": "jetbrains-mono-latin-400-normal.woff2",
+      "bytes": 21168,
+      "package": "@fontsource/jetbrains-mono",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
+      "source": "https://registry.npmjs.org/@fontsource/jetbrains-mono/-/jetbrains-mono-5.3.0.tgz",
+      "sha256": "14425ba9c695763c1547f48a206b7aa60350a33ae23de09f0407877f3fcd89eb"
+    }
+  ]
+}
