@@ -186,9 +186,9 @@ test('a v1-compatible database upgrades without losing ad-hoc history, then save
     const scope = await addRoom(active); const legacy = await submit(active, scope.thread.id, input([{ id: 'legacy', modelId: 'mock-alpha', label: 'Legacy instance', role: 'Collaborator' }]));
     assert.equal((await complete(active, legacy)).state, 'completed'); const legacyMessage = active.store.list<Message>('messages', { runId: legacy.id })[0]!;
     await active.app.close(); active = undefined;
-    // Construct the valid pre-agent schema: all original tables/data remain, with no agents table or v2 migration marker.
-    const v1 = new DatabaseSync(dbPath); v1.exec('DROP TABLE agents; DELETE FROM migrations WHERE version>1;'); assert.equal(v1.prepare('SELECT MAX(version) AS version FROM migrations').get()?.version, 1); v1.close();
-    active = await createApp(options); assert.equal(active.store.db.prepare('SELECT MAX(version) AS version FROM migrations').get()?.version, 2);
+    // Construct the valid pre-agent schema: original data remain, with no later tables or migration markers.
+    const v1 = new DatabaseSync(dbPath); v1.exec('DROP TABLE agent_tasks; DROP TABLE deliveries; DROP TABLE communications; DROP TABLE agents; DELETE FROM migrations WHERE version>1;'); assert.equal(v1.prepare('SELECT MAX(version) AS version FROM migrations').get()?.version, 1); v1.close();
+    active = await createApp(options); assert.equal(active.store.db.prepare('SELECT MAX(version) AS version FROM migrations').get()?.version, 3);
     assert.equal(active.store.require<Run>('runs', legacy.id).participants[0]?.agentId, undefined);
     assert.equal(active.store.require<Message>('messages', legacyMessage.id).content, legacyMessage.content);
     const agent = await addAgent(active, scope.room.id); const linked = await submit(active, scope.thread.id, input([{ agentId: agent.id }])); assert.equal((await complete(active, linked)).state, 'completed');

@@ -1,6 +1,6 @@
 # Provider-neutral VPS setup and device pairing
 
-Status: concrete design proposal, not implemented remote security. The user must approve a significant authentication/permission-model change before implementation. Current local Host/Origin protections and tool approvals remain intact. No VPS, paid service, public endpoint or tunnel is provisioned here.
+Status: architecture reference, not implemented remote security. The owner has now [approved local implementation/testing](E1_APPROVAL.md) of [the more detailed E1 design](ALPHA_SECURITY_DESIGN.md), which resolves the identity component, enrollment, MFA, session and revocation decisions below. Current local Host/Origin protections and tool approvals remain intact. Public exposure, paid services and broader tool authority retain separate approval gates. No VPS, public endpoint or tunnel is provisioned here.
 
 ## Target first-time setup
 

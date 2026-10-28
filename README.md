@@ -1,6 +1,6 @@
 # Polyloquy
 
-**The always-on workspace for collaborative AI agents.**
+**Your AI R&D agency, always online.**
 
 Polyloquy is being built as **one unified desktop/mobile application connected to a persistent AI R&D agency on a user-provided VPS**. The user chooses and pays the hosting provider directly. The VPS owns agency state and authorized execution; closing every client must not stop its work. Polyloquy's integrated discussions and agency controls are the primary interface, with no required Telegram/Discord dependency.
 
@@ -8,7 +8,7 @@ The existing local-first harness is the preserved server/runtime foundation: pro
 
 The private development repository is [calebaiken/polyloquy](https://github.com/calebaiken/polyloquy). See [current status](docs/STATUS.md), [expanded vision](docs/VISION.md), [architecture and gaps](docs/POLYLOQUY_GAPS.md), and [A–E roadmap](docs/POLYLOQUY_ROADMAP.md). Historical design reports and local-only evidence remain distinct from current verification.
 
-The clarified architecture is in [ADR-003](docs/ADR-003.md), with [shared-state synchronization](docs/SYNC_CONTRACT.md), [setup/device pairing](docs/SETUP_AND_PAIRING.md), [native framework evaluation](docs/CLIENT_FRAMEWORKS.md) and the [separate-runtime proof](docs/AGENCY_POC.md). Flutter is the leading native-spike candidate; no existing frontend rewrite or native SDK migration is part of this increment.
+The clarified architecture is in [ADR-003](docs/ADR-003.md), with [shared-state synchronization](docs/SYNC_CONTRACT.md), [setup/device pairing](docs/SETUP_AND_PAIRING.md), [native framework evaluation](docs/CLIENT_FRAMEWORKS.md) and the [separate-runtime proof](docs/AGENCY_POC.md). The [private-cloud alpha record](docs/ALPHA_PROGRESS.md) tracks the ongoing goal. [E1's concrete security design](docs/ALPHA_SECURITY_DESIGN.md) has [owner approval for local implementation/testing](docs/E1_APPROVAL.md); remote security remains unimplemented. Flutter is the leading native-spike candidate; the React admin interface remains available.
 
 ## Launch on Windows
 
@@ -32,7 +32,7 @@ Open **Agent directory** in a room to create a reusable agent with a configured 
 
 The server resolves each agent reference, verifies its room and enabled state, and freezes the current profile/version into the run. Edits and disabling affect new selections; previous and in-flight executions keep their original identity, model and context. History remains available for disabled agents. Each saved identity may participate once in one run; use separate profiles for independent identities.
 
-Profiles inherit the existing room/tool approval boundary and grant no additional permissions. They have no autonomous inbox or schedule yet. Agent context is untrusted task data and participates in the existing context and budget admission checks. Do not use it to store API credentials. History returns at most 50 runs/500 agent messages with a truncation label; scalable SQL pagination/search remains planned.
+Profiles inherit the existing room/tool approval boundary and grant no additional permissions. [Durable inboxes and typed communication](docs/AGENT_COMMUNICATION.md) now support passive delivery, explicit mock-task activation and linked asynchronous results through **Agent communication** below the composer. Generated mentions never activate agents. Scheduling/proactive monitoring and live-provider inbox activation remain separate work. Agent context is untrusted task data and participates in the existing context and budget admission checks. Do not use it to store API credentials. History returns at most 50 runs/500 agent messages with a truncation label; scalable SQL pagination/search remains planned.
 
 Development uses `npm run dev` and, in a second terminal, `npm run dev:ui`; open [http://127.0.0.1:5173](http://127.0.0.1:5173). Production mode uses less memory. `FORUM_PORT` changes the backend port. `FORUM_DATA_DIR` sets the data directory before startup; use a local disk, not a network/cloud-synchronized SQLite file.
 

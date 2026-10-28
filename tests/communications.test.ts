@@ -1,0 +1,244 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve, sep } from 'node:path';
+import type { Agent, AgentCommunication, AgentDelivery, AgentTask, Message, Room, Run, Thread } from '../shared/types.js';
+import { createApp } from '../server/app.js';
+
+type App = Awaited<ReturnType<typeof createApp>>;
+interface Page { items: Array<{ cursor: number; communication: AgentCommunication; deliveries: AgentDelivery[]; tasks: AgentTask[] }>; nextCursor: number; hasMore: boolean }
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+async function until(check: () => boolean) {
+  const deadline = Date.now() + 12000;
+  while (!check()) { assert.ok(Date.now() < deadline, 'Task did not settle'); await sleep(10); }
+}
+async function harness() {
+  const root = mkdtempSync(join(tmpdir(), 'polyloquy-inbox-'));
+  let api = await createApp({ dbPath: join(root, 'agency.sqlite'), workspaceRoot: join(root, 'tools') });
+  return {
+    get api() { return api; },
+    async reopen() { await api.app.close(); api = await createApp({ dbPath: join(root, 'agency.sqlite'), workspaceRoot: join(root, 'tools') }); },
+    async close() { await api.app.close(); assert.match(basename(root), /^polyloquy-inbox-/); assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep)); rmSync(root, { recursive: true, force: true }); },
+  };
+}
+async function setup(api: App, label = 'Workspace') {
+  const room = (await api.app.inject({ method: 'POST', url: '/api/rooms', payload: { name: label } })).json<Room>();
+  const thread = (await api.app.inject({ method: 'POST', url: `/api/rooms/${room.id}/threads`, payload: { title: 'Inbox discussion' } })).json<Thread>();
+  const agents: Agent[] = [];
+  for (const name of ['Researcher', 'Reviewer']) {
+    const reply = await api.app.inject({ method: 'POST', url: `/api/rooms/${room.id}/agents`, payload: { modelId: 'mock-alpha', label: name } });
+    assert.equal(reply.statusCode, 201); agents.push(reply.json<Agent>());
+  }
+  return { room, thread, agents };
+}
+function envelope(thread: Thread, agents: Agent[], patch: Record<string, unknown> = {}) {
+  return { threadId: thread.id, requestKey: randomUUID(), kind: 'work_request', body: 'Examine evidence; @other text grants no dispatch authority.', mentions: agents.map(agent => ({ kind: 'agent', agentId: agent.id })), ...patch };
+}
+async function send(api: App, roomId: string, input: ReturnType<typeof envelope>) {
+  const response = await api.app.inject({ method: 'POST', url: `/api/rooms/${roomId}/communications`, payload: input });
+  assert.equal(response.statusCode, 201, response.body); return response.json<AgentCommunication>();
+}
+async function page(api: App, roomId: string, agentId?: string, direction = 'inbox', query = '') {
+  const response = await api.app.inject(`/api/rooms/${roomId}/communications?direction=${direction}${agentId ? `&agentId=${agentId}` : ''}${query}`);
+  assert.equal(response.statusCode, 200, response.body); return response.json<Page>();
+}
+async function activate(api: App, roomId: string, delivery: AgentDelivery, agent: Agent, patch: Record<string, unknown> = {}) {
+  const response = await api.app.inject({ method: 'POST', url: `/api/rooms/${roomId}/deliveries/${delivery.id}/activate`, payload: { expectedAgentVersion: agent.version, ...patch } });
+  assert.equal(response.statusCode, 200, response.body); return response.json<AgentTask>();
+}
+
+test('durable typed delivery stays passive; explicit activation and uncertain-response retries execute once and create linked outgoing results', async () => {
+  const h = await harness();
+  try {
+    const { room, thread, agents } = await setup(h.api); const agent = agents[0]!;
+    const input = envelope(thread, [agent]);
+    const communication = await send(h.api, room.id, input);
+    assert.equal((await send(h.api, room.id, input)).id, communication.id);
+    await sleep(100);
+    assert.equal(h.api.store.list('runs').length, 0); assert.equal(h.api.store.list('jobs').length, 0);
+    let inbox = await page(h.api, room.id, agent.id);
+    assert.equal(inbox.items.length, 1); const delivery = inbox.items[0]!.deliveries[0]!;
+    assert.equal(delivery.status, 'delivered'); assert.equal(delivery.taskId, undefined);
+    assert.equal((await page(h.api, room.id, agents[1]!.id)).items.length, 0);
+    const read = await h.api.app.inject({ method: 'POST', url: `/api/rooms/${room.id}/deliveries/${delivery.id}/read`, payload: {} });
+    assert.equal(read.statusCode, 200); assert.equal(read.json<AgentDelivery>().readBy, 'owner');
+    assert.equal(h.api.store.list('runs').length, 0);
+    const task = await activate(h.api, room.id, delivery, agent);
+    const duplicate = await activate(h.api, room.id, delivery, agent);
+    assert.equal(duplicate.id, task.id); assert.equal(duplicate.runId, task.runId);
+    await until(() => h.api.communications.task(room.id, task.id).state === 'completed');
+    const completed = h.api.communications.task(room.id, task.id);
+    assert.equal(completed.resultMessageIds.length, 1); assert.ok(completed.responseCommunicationId);
+    const run = h.api.store.require<Run>('runs', task.runId);
+    assert.equal(run.invocations, 1); assert.equal(run.limits.maxInvocations, 1); assert.equal(run.limits.maxRetries, 0); assert.equal(run.limits.maxDepth, 0);
+    assert.equal(run.participants[0]!.agentId, agent.id);
+    inbox = await page(h.api, room.id, agent.id);
+    assert.equal(inbox.items[0]!.deliveries[0]!.readBy, 'activation'); assert.equal(inbox.items[0]!.tasks[0]!.state, 'completed');
+    const human = await page(h.api, room.id);
+    assert.equal(human.items.length, 1); assert.equal(human.items[0]!.communication.kind, 'result'); assert.deepEqual(human.items[0]!.communication.sender, { kind: 'agent', agentId: agent.id, messageId: completed.resultMessageIds[0] });
+    assert.equal((await page(h.api, room.id, agent.id, 'outbox')).items.length, 1);
+    assert.equal((await page(h.api, room.id, undefined, 'outbox')).items.length, 1);
+    const changedRetry = await h.api.app.inject({ method: 'POST', url: `/api/rooms/${room.id}/deliveries/${delivery.id}/activate`, payload: { expectedAgentVersion: agent.version, limits: { budgetUsd: 2 } } });
+    assert.equal(changedRetry.statusCode, 409);
+    await h.reopen();
+    const retained = await page(h.api, room.id, agent.id); assert.equal(retained.items[0]!.tasks[0]!.id, task.id);
+    assert.equal((await activate(h.api, room.id, delivery, agent)).runId, run.id);
+    assert.equal(h.api.store.require<Run>('runs', run.id).invocations, 1); assert.equal(h.api.store.list('runs').length, 1);
+    const events = h.api.store.replay(room.id, 0); assert(events.some(e => e.type === 'communication.created')); assert(events.some(e => e.type === 'delivery.updated')); assert(events.some(e => e.type === 'task.updated'));
+  } finally { await h.close(); }
+});
+
+test('communication rejects forged authority, scope escapes, disabled activation, stale profiles and live models without partial writes', async () => {
+  const h = await harness();
+  try {
+    const a = await setup(h.api); const b = await setup(h.api, 'Foreign'); const agent = a.agents[0]!;
+    for (const patch of [
+      { sender: { kind: 'agent', agentId: agent.id } }, { origin: 'human' }, { mentions: [{ kind: 'human', agentId: agent.id }] },
+      { mentions: [{ kind: 'agent', agentId: agent.id }, { kind: 'agent', agentId: agent.id }] },
+      { mentions: [{ kind: 'agent', agentId: b.agents[0]!.id }] }, { threadId: b.thread.id },
+      { body: 'x'.repeat(24001) }, { mentions: [] }, { mentions: Array.from({ length: 9 }, () => ({ kind: 'agent', agentId: randomUUID() })) },
+      { body: undefined, sourceMessageId: randomUUID() },
+    ]) {
+      const count = h.api.store.cursor();
+      const response = await h.api.app.inject({ method: 'POST', url: `/api/rooms/${a.room.id}/communications`, payload: envelope(a.thread, [agent], patch) });
+      assert(response.statusCode >= 400, response.body); assert.equal(h.api.store.cursor(), count);
+    }
+    const input = envelope(a.thread, [agent]); await send(h.api, a.room.id, input);
+    const conflict = await h.api.app.inject({ method: 'POST', url: `/api/rooms/${a.room.id}/communications`, payload: { ...input, body: 'changed' } }); assert.equal(conflict.statusCode, 409);
+    const delivery = (await page(h.api, a.room.id, agent.id)).items[0]!.deliveries[0]!;
+    assert.equal((await h.api.app.inject({ method: 'POST', url: `/api/rooms/${b.room.id}/deliveries/${delivery.id}/activate`, payload: { expectedAgentVersion: 1 } })).statusCode, 404);
+    await h.api.app.inject({ method: 'PATCH', url: `/api/rooms/${a.room.id}/agents/${agent.id}`, payload: { expectedVersion: 1, enabled: false } });
+    for (const version of [1, 2]) assert((await h.api.app.inject({ method: 'POST', url: `/api/rooms/${a.room.id}/deliveries/${delivery.id}/activate`, payload: { expectedAgentVersion: version } })).statusCode >= 400);
+    assert.equal(h.api.store.list('agent_tasks').length, 0); assert.equal(h.api.store.list('runs').length, 0);
+    const note = await send(h.api, a.room.id, envelope(a.thread, [a.agents[1]!], { kind: 'note' }));
+    const noteDelivery = (await page(h.api, a.room.id, a.agents[1]!.id)).items.find(item => item.communication.id === note.id)!.deliveries[0]!;
+    assert.equal((await h.api.app.inject({ method: 'POST', url: `/api/rooms/${a.room.id}/deliveries/${noteDelivery.id}/activate`, payload: { expectedAgentVersion: 1 } })).statusCode, 400);
+    const mock = h.api.registry.get('mock-alpha');
+    h.api.registry.save({ ...mock, id: 'live-uncredentialed', provider: 'openai', model: 'example-model' });
+    const live = h.api.agents.create(a.room.id, { label: 'Live', modelId: 'live-uncredentialed' });
+    await send(h.api, a.room.id, envelope(a.thread, [live]));
+    const liveDelivery = (await page(h.api, a.room.id, live.id)).items[0]!.deliveries[0]!;
+    assert.equal((await h.api.app.inject({ method: 'POST', url: `/api/rooms/${a.room.id}/deliveries/${liveDelivery.id}/activate`, payload: { expectedAgentVersion: 1 } })).statusCode, 400);
+    for (const query of ['&after=-1', '&after=9007199254740992', '&limit=101', '&limit=0', '&extra=1']) assert.equal((await h.api.app.inject(`/api/rooms/${a.room.id}/communications?direction=inbox${query}`)).statusCode, 400);
+    assert.equal(h.api.store.list('runs').length, 0);
+  } finally { await h.close(); }
+});
+
+test('owner-authorized agent relay preserves provenance, returns results to agent inbox and bounds causal loops', async () => {
+  const h = await harness();
+  try {
+    const { room, thread, agents } = await setup(h.api);
+    const first = agents[0]!; const second = agents[1]!;
+    const run = h.api.engine.create(thread.id, { prompt: 'Produce relayable evidence', mode: 'panel', participants: [{ agentId: first.id }], requestKey: randomUUID() });
+    await until(() => h.api.store.require<Run>('runs', run.id).state === 'completed');
+    let source = h.api.store.list<Message>('messages', { runId: run.id })[0]!;
+    let target = second;
+    for (let depth = 0; depth <= 3; depth++) {
+      const communication = await send(h.api, room.id, envelope(thread, [target], { body: undefined, sourceMessageId: source.id }));
+      assert.equal(communication.depth, depth); assert.equal(communication.body, source.content); assert.equal(communication.sender.kind, 'agent');
+      const delivery = (await page(h.api, room.id, target.id)).items.find(item => item.communication.id === communication.id)!.deliveries.find(item => item.agentId === target.id)!;
+      const before = h.api.store.list('runs').length; await sleep(40); assert.equal(h.api.store.list('runs').length, before);
+      const task = await activate(h.api, room.id, delivery, target);
+      await until(() => h.api.communications.task(room.id, task.id).state === 'completed');
+      source = h.api.store.require<Message>('messages', h.api.communications.task(room.id, task.id).resultMessageIds[0]!);
+      target = target.id === first.id ? second : first;
+    }
+    const count = h.api.store.list('communications').length;
+    const denied = await h.api.app.inject({ method: 'POST', url: `/api/rooms/${room.id}/communications`, payload: envelope(thread, [target], { body: undefined, sourceMessageId: source.id }) });
+    assert.equal(denied.statusCode, 400); assert.equal(h.api.store.list('communications').length, count);
+    assert.equal(h.api.store.list<Run>('runs').reduce((sum, item) => sum + item.invocations, 0), 5);
+  } finally { await h.close(); }
+});
+
+test('inbox pagination is bounded, read state is nonconsuming and cancellation/interruption do not create automatic retries', async () => {
+  const h = await harness();
+  try {
+    const { room, thread, agents } = await setup(h.api); const agent = agents[0]!;
+    for (let index = 0; index < 26; index++) await send(h.api, room.id, envelope(thread, [agent], { kind: index === 0 ? 'work_request' : 'note' }));
+    const first = await page(h.api, room.id, agent.id, 'inbox', '&limit=25'); assert.equal(first.items.length, 25); assert.equal(first.hasMore, true);
+    const second = await page(h.api, room.id, agent.id, 'inbox', `&after=${first.nextCursor}&limit=25`); assert.equal(second.items.length, 1); assert.equal(second.hasMore, false);
+    assert.equal((await page(h.api, room.id, agent.id, 'inbox', `&after=${second.nextCursor}`)).nextCursor, second.nextCursor);
+    assert.deepEqual((await page(h.api, room.id, agent.id, 'inbox', '&limit=25')).items.map(item => item.communication.id), first.items.map(item => item.communication.id));
+    const model = h.api.registry.get('mock-alpha'); h.api.registry.save({ ...model, latencyMs: 2500 });
+    const delivery = first.items[0]!.deliveries[0]!;
+    const task = await activate(h.api, room.id, delivery, agent);
+    const cancelled = await h.api.app.inject({ method: 'POST', url: `/api/rooms/${room.id}/tasks/${task.id}/control`, payload: { action: 'cancel' } });
+    assert.equal(cancelled.statusCode, 200); assert.equal(cancelled.json<AgentTask>().state, 'cancelled');
+    await h.reopen(); await sleep(120);
+    assert.equal(h.api.communications.task(room.id, task.id).state, 'cancelled');
+    assert.equal((await activate(h.api, room.id, delivery, agent)).id, task.id);
+    assert.equal(h.api.store.list('runs').length, 1);
+    assert.equal((await h.api.app.inject(`/api/rooms/${randomUUID()}/tasks/${task.id}`)).statusCode, 404);
+    const communication = await send(h.api, room.id, envelope(thread, [agent]));
+    const pending = (await page(h.api, room.id, agent.id, 'inbox', '&limit=100')).items.find(item => item.communication.id === communication.id)!.deliveries[0]!;
+    const interrupted = await activate(h.api, room.id, pending, agent);
+    await h.reopen(); await sleep(100);
+    assert.equal(h.api.communications.task(room.id, interrupted.id).state, 'interrupted');
+    const recoveredRun = h.api.store.require<Run>('runs', interrupted.runId); const invocations = recoveredRun.invocations;
+    await activate(h.api, room.id, pending, agent); await sleep(100);
+    assert.equal(h.api.store.require<Run>('runs', interrupted.runId).invocations, invocations);
+    assert.equal((await h.api.app.inject({ method: 'POST', url: `/api/rooms/${room.id}/tasks/${interrupted.id}/control`, payload: { action: 'cancel' } })).statusCode, 200);
+  } finally { await h.close(); }
+});
+
+test('missed completion notifications repair durably on reopen/read and do not duplicate results or inference', async () => {
+  const h = await harness();
+  try {
+    const { room, thread, agents } = await setup(h.api); const agent = agents[0]!;
+    await send(h.api, room.id, envelope(thread, [agent]));
+    const delivery = (await page(h.api, room.id, agent.id)).items[0]!.deliveries[0]!;
+    h.api.communications.close(); // Deliberately lose every best-effort projection notification.
+    const task = await activate(h.api, room.id, delivery, agent);
+    await until(() => h.api.store.require<Run>('runs', task.runId).state === 'completed');
+    assert.notEqual(h.api.store.require<AgentTask>('agent_tasks', task.id).state, 'completed');
+    assert.equal((await page(h.api, room.id)).items.length, 0);
+    await h.reopen();
+    const recovered = h.api.communications.task(room.id, task.id);
+    assert.equal(recovered.state, 'completed'); assert.equal(recovered.resultMessageIds.length, 1); assert.ok(recovered.responseCommunicationId);
+    const resultId = recovered.responseCommunicationId;
+    for (let index = 0; index < 3; index++) assert.equal(h.api.communications.task(room.id, task.id).responseCommunicationId, resultId);
+    await h.reopen();
+    assert.equal((await page(h.api, room.id)).items.length, 1);
+    assert.equal(h.api.store.require<Run>('runs', task.runId).invocations, 1);
+    assert.equal((await activate(h.api, room.id, delivery, agent)).runId, task.runId);
+  } finally { await h.close(); }
+});
+
+test('activation rollback after staged run creation is atomic, and retry creates only one run', async () => {
+  const h = await harness();
+  try {
+    const { room, thread, agents } = await setup(h.api); const agent = agents[0]!;
+    await send(h.api, room.id, envelope(thread, [agent])); const delivery = (await page(h.api, room.id, agent.id)).items[0]!.deliveries[0]!;
+    const cursor = h.api.store.cursor(); const put = h.api.store.put.bind(h.api.store);
+    h.api.store.put = ((table, entity) => { if (table === 'agent_tasks') throw new Error('Injected task-write failure'); return put(table, entity); }) as typeof h.api.store.put;
+    const failed = await h.api.app.inject({ method: 'POST', url: `/api/rooms/${room.id}/deliveries/${delivery.id}/activate`, payload: { expectedAgentVersion: 1 } });
+    assert.equal(failed.statusCode, 500); assert.equal(h.api.store.cursor(), cursor);
+    for (const table of ['runs', 'jobs', 'messages', 'agent_tasks', 'usage'] as const) assert.equal(h.api.store.list(table).length, 0, table);
+    assert.equal(h.api.engine.active.size, 0); assert.equal(h.api.store.require<AgentDelivery>('deliveries', delivery.id).taskId, undefined);
+    h.api.store.put = put;
+    const task = await activate(h.api, room.id, delivery, agent); await until(() => h.api.communications.task(room.id, task.id).state === 'completed');
+    assert.equal(h.api.store.list('runs').length, 1); assert.equal(h.api.store.require<Run>('runs', task.runId).invocations, 1);
+  } finally { await h.close(); }
+});
+
+test('eight-activation lineage ceiling prevents a ninth inference while allowing independent same-model agents', async () => {
+  const h = await harness();
+  try {
+    const { room, thread, agents } = await setup(h.api);
+    for (let index = 0; index < 6; index++) agents.push(h.api.agents.create(room.id, { label: `Peer ${index}`, modelId: 'mock-alpha' }));
+    const communication = await send(h.api, room.id, envelope(thread, agents));
+    const tasks: AgentTask[] = [];
+    for (const agent of agents) {
+      const delivery = (await page(h.api, room.id, agent.id)).items.find(item => item.communication.id === communication.id)!.deliveries.find(item => item.agentId === agent.id)!;
+      tasks.push(await activate(h.api, room.id, delivery, agent));
+    }
+    await until(() => tasks.every(task => h.api.communications.task(room.id, task.id).state === 'completed'));
+    const descendant = await send(h.api, room.id, envelope(thread, [agents[0]!], { replyToCommunicationId: communication.id }));
+    const ninth = (await page(h.api, room.id, agents[0]!.id)).items.find(item => item.communication.id === descendant.id)!.deliveries[0]!;
+    const response = await h.api.app.inject({ method: 'POST', url: `/api/rooms/${room.id}/deliveries/${ninth.id}/activate`, payload: { expectedAgentVersion: 1 } });
+    assert.equal(response.statusCode, 409); assert.equal(h.api.store.list('runs').length, 8);
+    assert.equal(h.api.store.list<Run>('runs').reduce((sum, run) => sum + run.invocations, 0), 8);
+  } finally { await h.close(); }
+});

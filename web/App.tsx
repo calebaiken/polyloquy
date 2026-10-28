@@ -14,6 +14,7 @@ import { ToolsPanel } from './ToolsPanel.js';
 import { Icon, StatusBadge } from './Icons.js';
 import { AgentsPanel } from './AgentsPanel.js';
 import type { AgentHistory } from './AgentsPanel.js';
+import { InboxPanel } from './InboxPanel.js';
 
 export function App() {
   const [roomId, setRoomId] = useState('');
@@ -129,6 +130,7 @@ export function App() {
           else document.querySelector<HTMLButtonElement>('.nav-add')?.focus();
         }} />
         <Composer models={state.models} agents={roomAgents} busy={busy} enabled={!!thread && !loading} send={send} />
+        {room && <InboxPanel key={`inbox-${room.id}-${threadId}`} roomId={room.id} threadId={threadId} agents={roomAgents} models={state.models} messages={state.messages} runs={state.runs} eventCursor={state.eventCursor} refresh={refresh} openThread={selectThread} />}
         </div><aside className="activity-column" aria-label="Thread activity">
         <RunInspector runs={threadRuns} jobs={state.jobs} usage={state.usage} approvals={state.approvals.filter(item => runIds.has(item.runId))} artifacts={state.artifacts.filter(item => runIds.has(item.runId))} busy={busy}
           control={async (id, action) => { await attempt(async () => { await api(`/runs/${encodeURIComponent(id)}/control`, { action }); }, `Run ${action} requested.`); }}

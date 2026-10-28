@@ -45,7 +45,7 @@ export class Engine {
   private putRun(run:Run) { run.updatedAt=now();this.store.put('runs',run);this.store.event('run.updated',run,{roomId:run.roomId,runId:run.id}); }
   private putJob(job:Job) { this.store.put('jobs',job);const run=this.store.require<Run>('runs',job.runId);this.store.event('job.updated',job,{roomId:run.roomId,runId:run.id}); }
   private putMessage(message:Message) { this.store.put('messages',message);this.store.event('message.updated',message,message); }
-  create(threadId:string,raw:unknown):Run {
+  create(threadId:string,raw:unknown,schedule=true):Run {
     const input=runSchema.parse(raw); const fingerprint=createHash('sha256').update(JSON.stringify({threadId,...input})).digest('hex');
     const prior=this.store.get<{id:string;fingerprint:string;runId:string}>('requests',input.requestKey);
     if(prior){if(prior.fingerprint!==fingerprint)throw new DomainError(409,'requestKey was already used for different input');return this.store.require('runs',prior.runId);}
@@ -70,7 +70,7 @@ export class Engine {
       const prompt:Message={id:run.promptMessageId,roomId:thread.roomId,threadId,origin:'user',kind:'message',content:input.prompt,references:[],status:'complete',createdAt:now(),...(input.images?.length?{images:input.images}:{})};this.putMessage(prompt);
       this.store.put('requests',{id:input.requestKey,fingerprint,runId:run.id});
       this.plan(run); this.putRun(run);
-    }); this.tick(); return this.store.require('runs',run.id);
+    }); if(schedule)this.tick(); return this.store.require('runs',run.id);
   }
   private job(run:Run,p:Participant,phase:Job['phase'],round:number,instruction:string,dependsOn:string[]=[],depth=0,replyTo=run.promptMessageId,ancestors:string[]=[]):Job {
     const job:Job={id:uid(),runId:run.id,participantId:p.id,state:'queued',phase,round,depth,instruction,dependsOn,replyTo,attempts:0,availableAt:Date.now(),reservedUsd:0,toolRounds:0,ancestorParticipantIds:ancestors};this.putJob(job);return job;

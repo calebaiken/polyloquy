@@ -10,6 +10,7 @@ import { Registry } from './registry.js';
 import { Engine } from './orchestration.js';
 import { ToolBroker } from './tools.js';
 import { getAdapter } from './providers/index.js';
+import { Communications } from './communications.js';
 
 export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean; exclusive?:boolean; port?:number }
 const idParams=z.object({id:z.string().min(1).max(100)});
@@ -17,6 +18,7 @@ export async function createApp(options:AppOptions={}) {
   const store=new Store(options.dbPath??resolve('data/forum.sqlite'),options.exclusive??true);
   const registry=new Registry(store);const broker=new ToolBroker(store,options.workspaceRoot??resolve('data/workspaces'));
   const engine=new Engine(store,registry,broker);
+  const communications=new Communications(store,engine);
   const app=Fastify({logger:false,bodyLimit:2000000,requestTimeout:15000,forceCloseConnections:true});
   const streams=new Set<()=>void>();
   const allowedHosts=new Set(['127.0.0.1','localhost','[::1]']);
@@ -62,6 +64,18 @@ export async function createApp(options:AppOptions={}) {
   app.patch('/api/rooms/:roomId/agents/:agentId',async req=>{const {roomId,agentId}=z.object({roomId:z.string().min(1).max(100),agentId:z.string().uuid()}).parse(req.params);return engine.agents.update(roomId,agentId,req.body);});
   app.get('/api/rooms/:roomId/agents/:agentId/history',async req=>{const {roomId,agentId}=z.object({roomId:z.string().min(1).max(100),agentId:z.string().uuid()}).parse(req.params);return engine.agents.history(roomId,agentId);});
   app.post('/api/runs/:id/control',async req=>{const {id}=idParams.parse(req.params);const {action}=z.object({action:z.enum(['pause','resume','cancel'])}).strict().parse(req.body);return engine.control(id,action);});
+  const roomParams=z.object({roomId:z.string().min(1).max(100)});
+  const itemParams=roomParams.extend({id:z.string().uuid()});
+  app.post('/api/rooms/:roomId/communications',async(req,reply)=>{const {roomId}=roomParams.parse(req.params);return reply.code(201).send(communications.send(roomId,req.body));});
+  app.get('/api/rooms/:roomId/communications',async req=>{
+    const {roomId}=roomParams.parse(req.params);
+    const {agentId,direction,after,limit}=z.object({agentId:z.string().uuid().optional(),direction:z.enum(['inbox','outbox']).default('inbox'),after:z.coerce.number().int().min(0).default(0),limit:z.coerce.number().int().min(1).max(100).default(25)}).strict().parse(req.query);
+    return communications.list(roomId,agentId,direction,after,limit);
+  });
+  app.post('/api/rooms/:roomId/deliveries/:id/read',async req=>{const {roomId,id}=itemParams.parse(req.params);z.object({}).strict().parse(req.body);return communications.read(roomId,id);});
+  app.post('/api/rooms/:roomId/deliveries/:id/activate',async req=>{const {roomId,id}=itemParams.parse(req.params);return communications.activate(roomId,id,req.body);});
+  app.get('/api/rooms/:roomId/tasks/:id',async req=>{const {roomId,id}=itemParams.parse(req.params);return communications.task(roomId,id);});
+  app.post('/api/rooms/:roomId/tasks/:id/control',async req=>{const {roomId,id}=itemParams.parse(req.params);const {action}=z.object({action:z.enum(['pause','resume','cancel'])}).strict().parse(req.body);return communications.control(roomId,id,action);});
   app.get('/api/models',async()=>models());
   app.put('/api/models/:id',async req=>{const {id}=idParams.parse(req.params);if((req.body as {id?:string})?.id!==id)throw new DomainError(400,'Model id must match path');return registry.save(req.body);});
   app.get('/api/providers/:provider/discover',async req=>{
@@ -102,7 +116,7 @@ export async function createApp(options:AppOptions={}) {
     await app.register(fastifyStatic,{root:webRoot});
     app.setNotFoundHandler((req,reply)=>req.url.startsWith('/api/')?reply.code(404).send({error:'API route not found'}):reply.sendFile('index.html'));
   }
-  app.addHook('onClose',async()=>{for(const close of [...streams])close();await engine.stop();store.close();});
+  app.addHook('onClose',async()=>{for(const close of [...streams])close();await engine.stop();communications.close();store.close();});
   if(options.startScheduler!==false)engine.start();
-  return {app,store,registry,engine,broker,agents:engine.agents};
+  return {app,store,registry,engine,broker,agents:engine.agents,communications};
 }

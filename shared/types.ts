@@ -25,6 +25,26 @@ export interface Participant {
 }
 export interface Room { id: string; name: string; context: string; createdAt: string }
 export interface Thread { id: string; roomId: string; title: string; createdAt: string }
+export interface AgentCommunication {
+  id: string; roomId: string; threadId: string; body: string;
+  kind: 'note' | 'work_request' | 'result';
+  sender: { kind: 'human' } | { kind: 'agent'; agentId: string; messageId: string };
+  recipientAgentIds: string[]; recipientHuman: boolean;
+  rootId: string; depth: number; parentId?: string; taskId?: string;
+  sourceMessageId?: string; createdAt: string;
+}
+export interface AgentDelivery {
+  id: string; roomId: string; threadId: string; communicationId: string;
+  agentId?: string; status: 'delivered' | 'read'; readAt?: string; readBy?: 'owner' | 'activation'; createdAt: string;
+  taskId?: string;
+}
+export interface AgentTask {
+  id: string; roomId: string; threadId: string; communicationId: string;
+  deliveryId: string; agentId: string; runId: string; state: RunState;
+  resultMessageIds: string[]; responseCommunicationId?: string;
+  activationFingerprint: string;
+  createdAt: string; updatedAt: string;
+}
 export interface Message {
   id: string; roomId: string; threadId: string; runId?: string; jobId?: string;
   origin: 'user' | 'agent' | 'system'; participantId?: string; modelId?: string;

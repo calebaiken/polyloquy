@@ -23,3 +23,7 @@ All paths are same-origin `/api`; JSON errors use `{error:string}`. Server binds
 Models cannot create API jobs or choose message origins. Delegation accepts lead JSON `{assignments:[{participantId,instruction,delegate?:boolean}]}`. The server validates the current lead's eligible selected targets, excluding self and ancestors. `delegate:true` creates a sublead only if its children can remain within maxDepth. Each parent waits for child synthesis; lineage and completion dependencies are durable and inspectable. Default maxDepth=1; maximum=3. Text mentions never trigger work. See shared/types.ts for response entity fields.
 
 Agent creation/update emits `agent.created`/`agent.updated` through the existing room-scoped SSE replay. A saved agent remains an idle identity between explicitly submitted runs. No inbox activation, autonomous scheduling or additional external permissions are implied.
+
+## Durable communication alpha
+
+The scoped communication/delivery/task endpoints, strict typed mentions, passive read semantics, explicit mock-only activation, idempotency, recovery and event types are specified in [AGENT_COMMUNICATION](AGENT_COMMUNICATION.md). These local endpoints preserve the existing Host/Origin and exact-action tool boundary. E1 must add the approved owner/device/resource authorization before remote use.
