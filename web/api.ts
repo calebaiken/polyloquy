@@ -1,13 +1,13 @@
-import type { Approval, Artifact, AuditEvent, Job, Message, ModelConfig, Room, Run, Thread, UsageRecord } from '../shared/types.js';
+import type { Agent, Approval, Artifact, AuditEvent, Job, Message, ModelConfig, Room, Run, Thread, UsageRecord } from '../shared/types.js';
 
 export type BrowserModel = ModelConfig & { credentialConfigured?: boolean };
 export interface ForumState {
   rooms: Room[]; threads: Thread[]; messages: Message[]; runs: Run[]; jobs: Job[];
   usage: UsageRecord[]; approvals: Approval[]; artifacts: Artifact[];
-  models: BrowserModel[]; eventCursor: number;
+  models: BrowserModel[]; agents: Agent[]; eventCursor: number;
 }
 export const emptyState: ForumState = {
-  rooms: [], threads: [], messages: [], runs: [], jobs: [], usage: [], approvals: [], artifacts: [], models: [], eventCursor: 0,
+  rooms: [], threads: [], messages: [], runs: [], jobs: [], usage: [], approvals: [], artifacts: [], models: [], agents: [], eventCursor: 0,
 };
 
 export async function api<T>(path: string, body?: unknown, method = 'POST', signal?: AbortSignal): Promise<T> {

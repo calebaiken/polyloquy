@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, emptyState, parseEvent, statePath } from './api.js';
 import type { ForumState } from './api.js';
 
-const eventTypes = ['run.updated', 'job.updated', 'message.updated', 'approval.updated', 'artifact.created', 'usage.recorded', 'room.created', 'thread.created'];
+const eventTypes = ['run.updated', 'job.updated', 'message.updated', 'approval.updated', 'artifact.created', 'usage.recorded', 'room.created', 'thread.created', 'agent.created', 'agent.updated'];
 
 export function useForum(roomId: string, threadId: string) {
   const [state, setState] = useState<ForumState>(emptyState);
@@ -21,7 +21,7 @@ export function useForum(roomId: string, threadId: string) {
     let refreshAgain = false;
     setLoading(true);
     setStream(roomId ? 'connecting' : 'idle');
-    setState(previous => ({ ...emptyState, rooms: previous.rooms, models: previous.models }));
+    setState(previous => ({ ...emptyState, rooms: previous.rooms, models: previous.models, agents: previous.agents.filter(agent => agent.roomId === roomId) }));
 
     const load = async (): Promise<void> => {
       if (!alive) return;

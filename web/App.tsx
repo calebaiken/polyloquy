@@ -12,6 +12,8 @@ import { RoutingPanel } from './RoutingPanel.js';
 import { RoomContext } from './RoomContext.js';
 import { ToolsPanel } from './ToolsPanel.js';
 import { Icon, StatusBadge } from './Icons.js';
+import { AgentsPanel } from './AgentsPanel.js';
+import type { AgentHistory } from './AgentsPanel.js';
 
 export function App() {
   const [roomId, setRoomId] = useState('');
@@ -27,6 +29,7 @@ export function App() {
   const room = state.rooms.find(candidate => candidate.id === roomId);
   const thread = state.threads.find(candidate => candidate.id === threadId);
   const threadRuns = state.runs.filter(run => run.threadId === threadId);
+  const roomAgents = state.agents.filter(agent => agent.roomId === roomId);
   const runIds = new Set(threadRuns.map(run => run.id));
   const otherApprovals = state.approvals.filter(approval => approval.state === 'pending' && !runIds.has(approval.runId));
   const currentApprovals = state.approvals.filter(approval => approval.state === 'pending' && runIds.has(approval.runId));
@@ -104,8 +107,8 @@ export function App() {
   return <>
     <a className="skip-link" href="#main-content">Skip to content</a>
     <header className="app-header" inert={navigationOpen || undefined}>
-      <div className="brand"><span className="brand-mark"><Icon name="book" size={24} /></span><div><p className="eyebrow">Crimson Archive</p><h1>Local Model Forum</h1></div></div>
-      <div className="header-actions"><span className="local-label">A private workspace for shared inquiry</span><div className="connection" role="status"><StatusBadge state={loading ? 'loading' : roomId ? stream : 'idle'} /><button className="icon-button" type="button" aria-label="Refresh" title="Refresh current state" disabled={loading} onClick={() => { void refresh(); }}><Icon name="refresh" /></button></div><button className="mobile-navigation" ref={navigationButton} aria-expanded={navigationOpen} aria-controls="workspace-navigation" onClick={() => setNavigationOpen(true)}><Icon name="menu" />Browse rooms</button></div>
+      <div className="brand"><span className="brand-mark"><Icon name="book" size={24} /></span><div><p className="eyebrow">Crimson Archive</p><h1>Polyloquy</h1></div></div>
+      <div className="header-actions"><span className="local-label">The always-on workspace for collaborative AI agents.</span><div className="connection" role="status"><StatusBadge state={loading ? 'loading' : roomId ? stream : 'idle'} /><button className="icon-button" type="button" aria-label="Refresh" title="Refresh current state" disabled={loading} onClick={() => { void refresh(); }}><Icon name="refresh" /></button></div><button className="mobile-navigation" ref={navigationButton} aria-expanded={navigationOpen} aria-controls="workspace-navigation" onClick={() => setNavigationOpen(true)}><Icon name="menu" />Browse rooms</button></div>
     </header>
     <div className="app-layout">
       {navigationOpen && <div className="navigation-backdrop" aria-hidden="true" onClick={() => { setNavigationOpen(false); }} />}
@@ -125,17 +128,21 @@ export function App() {
           if (window.matchMedia('(max-width: 800px)').matches) setNavigationOpen(true);
           else document.querySelector<HTMLButtonElement>('.nav-add')?.focus();
         }} />
-        <Composer models={state.models} busy={busy} enabled={!!thread && !loading} send={send} />
+        <Composer models={state.models} agents={roomAgents} busy={busy} enabled={!!thread && !loading} send={send} />
         </div><aside className="activity-column" aria-label="Thread activity">
         <RunInspector runs={threadRuns} jobs={state.jobs} usage={state.usage} approvals={state.approvals.filter(item => runIds.has(item.runId))} artifacts={state.artifacts.filter(item => runIds.has(item.runId))} busy={busy}
           control={async (id, action) => { await attempt(async () => { await api(`/runs/${encodeURIComponent(id)}/control`, { action }); }, `Run ${action} requested.`); }}
           decide={async (id, decision) => { await attempt(async () => { await api(`/approvals/${encodeURIComponent(id)}`, { decision }); }, decision === 'approve' ? 'Exact action approved.' : 'Action denied.'); }} />
+        {room && <AgentsPanel key={`agents-${room.id}`} roomId={room.id} agents={roomAgents} models={state.models} busy={busy}
+          save={async (agentId, input) => attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}/agents${agentId ? `/${encodeURIComponent(agentId)}` : ''}`, input, agentId ? 'PATCH' : 'POST'); }, agentId ? 'Agent profile updated. Future runs use these changes.' : 'Persistent agent created. Select it in the composer.')}
+          loadHistory={(agentId, signal) => api<AgentHistory>(`/rooms/${encodeURIComponent(room.id)}/agents/${encodeURIComponent(agentId)}/history`, undefined, 'GET', signal)}
+          openThread={(id, promptId) => { selectThread(id); setMessageTarget(promptId); }} />}
         <details className="panel workspace-settings" id="workspace-settings"><summary>Workspace settings</summary><p className="muted">Context, tools and model configuration for this room.</p>
         {room && <RoomContext key={`context-${room.id}`} room={room} busy={busy} save={async context => { await attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}`, { context }, 'PATCH'); }, 'Project context saved.'); }} />}
         {room && <ToolsPanel key={`tools-${room.id}`} runs={state.runs} busy={busy} request={async (runId, tool, args) => attempt(async () => { await api('/tools/request', { runId, tool, args }); }, 'Approval request created. Review the exact action above.')} />}
         <RoutingPanel models={state.models} busy={busy} saveWeights={async value => attempt(async () => { await api('/routing', value, 'PUT'); }, 'Routing preferences saved.')} />
         <ModelRegistry models={state.models} busy={busy} save={saveModel} />
-        </details><p className="workspace-footnote"><Icon name="shield" size={14} />Stored locally. Remote models run only when configured.</p>
+        </details><p className="workspace-footnote"><Icon name="shield" size={14} />Stored locally. The server must stay running for access and execution; remote models run only when configured.</p>
         </aside></div>
       </main>
     </div>

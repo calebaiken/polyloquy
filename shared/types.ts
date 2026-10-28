@@ -14,12 +14,21 @@ export interface ModelConfig {
   pricing: { inputPerMillion: number; outputPerMillion: number } | null;
   latencyMs: number; quality: number; credentialEnv?: string;
 }
-export interface Participant { id: string; modelId: string; label: string; role: string; reasoning?: string }
+export interface Agent {
+  id: string; roomId: string; modelId: string; label: string; role: string;
+  responsibilities: string; context: string; reasoning?: string; enabled: boolean; version: number;
+  permissions: { tools: 'human_approval' }; createdAt: string; updatedAt: string;
+}
+export interface Participant {
+  id: string; modelId: string; label: string; role: string; reasoning?: string;
+  agentId?: string; agentVersion?: number; agentContext?: string; agentResponsibilities?: string;
+}
 export interface Room { id: string; name: string; context: string; createdAt: string }
 export interface Thread { id: string; roomId: string; title: string; createdAt: string }
 export interface Message {
   id: string; roomId: string; threadId: string; runId?: string; jobId?: string;
   origin: 'user' | 'agent' | 'system'; participantId?: string; modelId?: string;
+  agentId?: string; agentVersion?: number;
   kind: 'message' | 'task_request' | 'task_result' | 'synthesis' | 'error';
   content: string; replyTo?: string; references: string[];
   status: 'streaming' | 'complete' | 'interrupted' | 'error'; createdAt: string;

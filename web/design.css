@@ -243,6 +243,33 @@ caption { text-align:left; font:12px/1.6 var(--technical); margin-bottom:8px; co
   .compose-footer { align-items:stretch; } .compose-footer .muted { max-width:100%; } .compose-footer .primary-button { width:100%; } .limit-preview { display:block; margin:4px 0 0 16px; } .workspace-settings { padding:4px 16px; } .instance-settings summary { min-height:44px; padding-top:12px; } .quiet-link { min-width:44px; }
 }
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; scroll-behavior:auto !important; } }
+.agents-panel { padding:4px 20px; }
+.agents-panel > summary { color:var(--text); }
+.agents-panel > p,.agents-panel li > p,.agent-profile-form > p,.agent-history > p { font-size:12px; }
+.agent-directory-list { list-style:none; padding:0; margin:16px 0; }
+.agent-directory-card,.agent-history-run { padding:12px; margin:12px 0; border:1px solid var(--border); border-radius:10px; background:var(--background); overflow-wrap:anywhere; }
+.agent-directory-heading { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.agent-directory-heading strong { font-size:13px; overflow-wrap:anywhere; }
+.agent-availability { font-size:12px; color:var(--text-secondary); }
+.agent-directory-card .button-row { gap:8px; margin-bottom:0; }
+.agent-directory-card .button-row button { width:100%; justify-content:start; text-align:left; }
+.agent-directory-card .metadata { font-size:12px; }
+.agent-profile-form { border-top:1px solid var(--border); margin-top:16px; }
+.agent-profile-form fieldset { padding:12px; }
+.agent-profile-form .button-row button { width:100%; }
+.agent-permissions { display:flex; gap:8px; align-items:start; color:var(--text-secondary); font-size:12px; }
+.agent-permissions svg { margin-top:2px; }
+.agent-history { border-top:1px solid var(--border); padding-top:16px; margin-top:16px; }
+.agent-history .section-heading { flex-wrap:wrap; }
+.agent-history .section-heading h3 { margin:0; }
+.agent-history-run h4 { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.agent-history-run p { font-size:12px; }
+.saved-agent-picker { border-bottom:1px solid var(--border); margin:16px 0; padding-bottom:4px; }
+.saved-agent-picker .button-row { margin:8px 0; }
+.saved-agent-picker button { background:var(--background); border-color:var(--crimson); }
+.saved-agent-picker button:disabled { border-color:var(--border); }
+.saved-agent-picker .selection-guidance { font-size:12px; }
+@media (max-width:600px) { .agents-panel { padding:4px 16px; } }
 
 /* Short editorial overlines intentionally use the 11px token. */
 .eyebrow,.brand .eyebrow,.nav-heading h2,.sidebar-footer .eyebrow { font-size:11px; }

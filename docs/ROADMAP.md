@@ -1,5 +1,7 @@
 # Foundation roadmap
 
+Historical foundation record. Later user-directed design work and authorized private GitHub publication supersede the original handoff stop below. Read [current Polyloquy status](STATUS.md) and [the expanded A–E roadmap](POLYLOQUY_ROADMAP.md) for active development.
+
 Product contract: the user adopted docs/USER_REQUEST.md as the complete specification. See PRODUCT_CONTRACT.md.
 
 | Milestone | Independently verifiable acceptance | State |

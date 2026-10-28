@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { AuditEvent } from '../shared/types.js';
 
-export type Table = 'rooms' | 'threads' | 'messages' | 'runs' | 'jobs' | 'snapshots' | 'usage' | 'artifacts' | 'approvals' | 'models' | 'requests' | 'settings';
+export type Table = 'rooms' | 'threads' | 'messages' | 'runs' | 'jobs' | 'snapshots' | 'usage' | 'artifacts' | 'approvals' | 'models' | 'requests' | 'settings' | 'agents';
 const tables: Table[] = ['rooms','threads','runs','messages','jobs','snapshots','usage','artifacts','approvals','models','requests','settings'];
 export interface Entity { id: string; roomId?: string; threadId?: string; runId?: string }
 export class Store {
@@ -47,6 +47,10 @@ export class Store {
       }
       this.db.exec('CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, room_id TEXT REFERENCES rooms(id), run_id TEXT REFERENCES runs(id), type TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)), created_at TEXT NOT NULL); CREATE INDEX events_room_cursor ON events(room_id,id);');
       this.db.prepare('INSERT INTO migrations VALUES(1,?)').run(new Date().toISOString());
+    });
+    if (Number(row?.version ?? 0) < 2) this.tx(() => {
+      this.db.exec('CREATE TABLE agents(id TEXT PRIMARY KEY, room_id TEXT REFERENCES rooms(id), thread_id TEXT REFERENCES threads(id), run_id TEXT REFERENCES runs(id), data TEXT NOT NULL CHECK(json_valid(data))); CREATE INDEX agents_scope ON agents(room_id,thread_id,run_id);');
+      this.db.prepare('INSERT INTO migrations VALUES(2,?)').run(new Date().toISOString());
     });
   }
   tx<T>(fn: () => T): T {

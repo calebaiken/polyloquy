@@ -1,6 +1,6 @@
 # Foundation status — complete; awaiting Caleb's design direction
 
-> Historical foundation acceptance. The user has since directed the first Crimson Archive visual iteration. See [the current design report](design/README.md); its source manifest and QA are separate from the foundation receipts below.
+> Historical foundation acceptance. The user has since directed the first Crimson Archive visual iteration and Polyloquy's private GitHub publication/product expansion. See [current development status](STATUS.md) and [the design report](design/README.md); their evidence is separate from the foundation receipts below.
 
 Contract: docs/USER_REQUEST.md, explicitly adopted by the user. See PRODUCT_CONTRACT.md and ACCEPTANCE.md. The technical foundation satisfies that contract, including its permitted pending-live-provider exception. The required report is ../FRONTEND_DESIGN_HANDOFF.md. Stop before substantial visual customization.
 

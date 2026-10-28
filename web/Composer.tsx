@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { ImageInput, Mode, Participant, RunLimits } from '../shared/types.js';
+import type { Agent, ImageInput, Mode, Participant, RunLimits } from '../shared/types.js';
 import type { BrowserModel } from './api.js';
 import { Icon } from './Icons.js';
 
@@ -10,10 +10,10 @@ export interface RoutingDraft {
   needsTools?: boolean; needsImages?: boolean; verification?: boolean;
 }
 export interface RunDraft {
-  prompt: string; mode: Mode; participants: Participant[]; limits: RunLimits; requestKey: string;
+  prompt: string; mode: Mode; participants: Array<Participant | { id: string; agentId: string }>; limits: RunLimits; requestKey: string;
   selection: 'manual' | 'automatic'; routing?: RoutingDraft; images?: ImageInput[];
 }
-interface Props { models: BrowserModel[]; busy: boolean; enabled: boolean; send: (draft: RunDraft) => Promise<boolean> }
+interface Props { models: BrowserModel[]; agents: Agent[]; busy: boolean; enabled: boolean; send: (draft: RunDraft) => Promise<boolean> }
 
 const descriptions: Record<Mode, string> = {
   panel: 'Every selected instance responds independently to the same prompt.',
@@ -37,7 +37,7 @@ function readImage(file: File): Promise<ImageInput> {
   });
 }
 
-export function Composer({ models, busy, enabled, send }: Props) {
+export function Composer({ models, agents, busy, enabled, send }: Props) {
   const [prompt, setPrompt] = useState('');
   const [mode, setMode] = useState<Mode>('panel');
   const [selection, setSelection] = useState<'manual' | 'automatic'>('manual');
@@ -51,11 +51,17 @@ export function Composer({ models, busy, enabled, send }: Props) {
   const imageRead = useRef(0);
   const request = useRef({ fingerprint: '', key: crypto.randomUUID() });
   const enabledModels = models.filter(model => model.enabled);
+  const availableAgents = agents.filter(agent => agent.enabled && enabledModels.some(model => model.id === agent.modelId));
   const automaticDelegation = selection === 'automatic' && mode === 'delegation';
   const unsupportedImageModels = selection === 'manual' && images.length ? participants.filter(instance => !models.find(model => model.id === instance.modelId)?.capabilities.images) : [];
   useEffect(() => {
-    setParticipants(current => current.filter(instance => models.some(model => model.id === instance.modelId && model.enabled)));
-  }, [models]);
+    setParticipants(current => current.flatMap(instance => {
+      if (!instance.agentId) return models.some(model => model.id === instance.modelId && model.enabled) ? [instance] : [];
+      const agent = agents.find(candidate => candidate.id === instance.agentId && candidate.enabled);
+      if (!agent || !models.some(model => model.id === agent.modelId && model.enabled)) return [];
+      return [{ ...instance, modelId: agent.modelId, label: agent.label, role: agent.role, reasoning: agent.reasoning, agentVersion: agent.version }];
+    }));
+  }, [models, agents]);
   useEffect(() => () => { imageRead.current++; }, []);
 
   const removeImages = () => {
@@ -84,10 +90,11 @@ export function Composer({ models, busy, enabled, send }: Props) {
     const number = current.filter(instance => instance.modelId === model.id).length + 1;
     return [...current, { id: crypto.randomUUID(), modelId: model.id, label: `${model.label} ${number}`, role: 'Collaborator' }];
   });
+  const addAgent = (agent: Agent) => setParticipants(current => current.some(instance => instance.agentId === agent.id) ? current : [...current, { id: crypto.randomUUID(), agentId: agent.id, agentVersion: agent.version, modelId: agent.modelId, label: agent.label, role: agent.role, reasoning: agent.reasoning }]);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!prompt.trim() || automaticDelegation || readingImages || imageError || unsupportedImageModels.length || (selection === 'manual' && !participants.length)) return;
-    const payload = { prompt: prompt.trim(), mode, participants: selection === 'manual' ? participants : [], limits, selection, ...(selection === 'automatic' ? { routing: { ...routing, needsImages: !!routing.needsImages || images.length > 0 } } : {}), ...(images.length ? { images } : {}) };
+    const payload = { prompt: prompt.trim(), mode, participants: selection === 'manual' ? participants.map(instance => instance.agentId ? { id: instance.id, agentId: instance.agentId } : instance) : [], limits, selection, ...(selection === 'automatic' ? { routing: { ...routing, needsImages: !!routing.needsImages || images.length > 0 } } : {}), ...(images.length ? { images } : {}) };
     const fingerprint = JSON.stringify(payload);
     if (request.current.fingerprint !== fingerprint) request.current = { fingerprint, key: crypto.randomUUID() };
     const result = await send({ ...payload, requestKey: request.current.key });
@@ -123,17 +130,20 @@ export function Composer({ models, busy, enabled, send }: Props) {
           </div>
           {!enabledModels.length && <p>No enabled models. Configure one under Model registry.</p>}
         </> : <>
+        <div className="saved-agent-picker"><p className="eyebrow">Saved room agents</p><div className="button-row" aria-label="Available persistent agents">{availableAgents.map(agent => <button type="button" key={agent.id} aria-label={`Add ${agent.label} agent`} disabled={participants.length >= 8 || participants.some(instance => instance.agentId === agent.id)} onClick={() => addAgent(agent)}><Icon name="plus" size={14} />{agent.label}</button>)}</div>{!availableAgents.length && <p className="selection-guidance">No enabled saved agents in this room. Create one in <a href="#agent-directory" onClick={() => { const panel = document.querySelector<HTMLDetailsElement>('#agent-directory'); if (panel) panel.open = true; }}>Agent directory</a>, or add a model instance below.</p>}</div>
+        <p className="eyebrow">Ad-hoc model instances</p>
         <div className="button-row model-picker" aria-label="Available models">{enabledModels.map(model => <button type="button" key={model.id} aria-label={`Add ${model.label} instance`} disabled={participants.length >= 8} onClick={() => add(model)}><Icon name="plus" size={14} />{model.label}</button>)}</div>
         {!enabledModels.length && <p>No enabled models. Configure one under Model registry.</p>}
-        {!participants.length && <p className="selection-guidance">Add a model above to bring it into the conversation. Up to 8 instances.</p>}
+        {!participants.length && <p className="selection-guidance">Select saved agents or add model instances above. Up to 8 participants.</p>}
         <ol className="participant-list">{participants.map((instance, index) => {
           const model = models.find(candidate => candidate.id === instance.modelId);
           return <li key={instance.id} className="participant-row">
             <div className="participant-chip"><strong>{instance.label}{mode === 'delegation' && index === 0 ? ' · lead' : ''}</strong><button className="icon-button" type="button" aria-label={`Remove instance ${index + 1}`} title={`Remove ${instance.label}`} onClick={() => setParticipants(current => current.filter(candidate => candidate.id !== instance.id))}><Icon name="close" size={14} /></button></div>
-            <details className="instance-settings"><summary>Edit instance {index + 1}</summary><small>{model?.label ?? instance.modelId} · {instance.id}</small>
+            <details className="instance-settings"><summary>{instance.agentId ? `Saved agent details ${index + 1}` : `Edit instance ${index + 1}`}</summary><small>{model?.label ?? instance.modelId} · {instance.id}</small>
+            {instance.agentId ? <><p className="muted">{instance.role} · profile v{instance.agentVersion}</p><p className="metadata">Agent {instance.agentId}</p><a className="quiet-link" href="#agent-directory" onClick={() => { const panel = document.querySelector<HTMLDetailsElement>('#agent-directory'); if (panel) panel.open = true; }}>Edit the saved profile</a><p className="muted">The server resolves this profile when the run is created. Earlier executions retain their own snapshot.</p></> : <>
             <label>Instance label<input aria-label={`Instance ${index + 1} label`} value={instance.label} maxLength={80} onChange={event => change(instance.id, { label: event.target.value })} required /></label>
             <label>Role<input aria-label={`Instance ${index + 1} role`} value={instance.role} maxLength={160} onChange={event => change(instance.id, { role: event.target.value })} required /></label>
-            {!!model?.capabilities.reasoning.length && <label>Reasoning<select aria-label={`Instance ${index + 1} reasoning`} value={instance.reasoning ?? ''} onChange={event => change(instance.id, { reasoning: event.target.value || undefined })}><option value="">Provider default</option>{model.capabilities.reasoning.map(value => <option key={value}>{value}</option>)}</select></label>}
+            {!!model?.capabilities.reasoning.length && <label>Reasoning<select aria-label={`Instance ${index + 1} reasoning`} value={instance.reasoning ?? ''} onChange={event => change(instance.id, { reasoning: event.target.value || undefined })}><option value="">Provider default</option>{model.capabilities.reasoning.map(value => <option key={value}>{value}</option>)}</select></label>}</>}
             {index > 0 && <button type="button" onClick={() => setParticipants(current => [instance, ...current.filter(candidate => candidate.id !== instance.id)])}>Move instance {index + 1} first</button>}</details>
           </li>;
         })}</ol>

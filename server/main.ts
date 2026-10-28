@@ -6,4 +6,4 @@ if(!Number.isInteger(port)||port<1024||port>65535)throw new Error('FORUM_PORT mu
 const {app}=await createApp({dbPath:resolve(process.env.FORUM_DATA_DIR??'data','forum.sqlite'),workspaceRoot:resolve(process.env.FORUM_DATA_DIR??'data','workspaces'),port});
 for(const signal of ['SIGINT','SIGTERM'] as const)process.once(signal,()=>{void app.close();});
 await app.listen({host:'127.0.0.1',port});
-console.log(`Forum harness: http://127.0.0.1:${port} (local only)`);
+console.log(`Polyloquy: http://127.0.0.1:${port} (local only)`);

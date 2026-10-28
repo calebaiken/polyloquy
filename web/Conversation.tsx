@@ -30,7 +30,7 @@ export function Conversation({ messages, runs, threadTitle, browse }: Props) {
         <MessageBody content={message.content} status={message.status} />
         {message.origin === 'user' && !!message.images?.length && <div className="image-attachments" aria-label="Attached images">{message.images.map((image, index) => <img key={index} className="image-thumbnail" src={`data:${image.mimeType};base64,${image.data}`} alt={`Image ${index + 1} attached to your message from ${new Date(message.createdAt).toLocaleString()}`} loading="lazy" />)}</div>}
         {!!message.references.length && <details><summary>{message.references.length} referenced message{message.references.length === 1 ? '' : 's'}</summary><ul>{message.references.map(id => <li key={id}><a href={`#message-${id}`}>{messageMap.has(id) ? labelFor(messageMap.get(id)!) : id}</a></li>)}</ul></details>}
-        <details><summary>Provenance</summary><dl className="compact-data"><dt>Message</dt><dd>{message.id}</dd>{message.runId && <><dt>Run</dt><dd>{message.runId}</dd></>}{message.jobId && <><dt>Job</dt><dd>{message.jobId}</dd></>}</dl></details>
+        <details><summary>Provenance</summary><dl className="compact-data"><dt>Message</dt><dd>{message.id}</dd>{message.agentId && <><dt>Agent</dt><dd>{message.agentId}</dd><dt>Profile version</dt><dd>{message.agentVersion ?? 'unavailable'}</dd></>}{message.runId && <><dt>Run</dt><dd>{message.runId}</dd></>}{message.jobId && <><dt>Job</dt><dd>{message.jobId}</dd></>}</dl></details>
       </article>;
     })}</div></div>
   </section>;

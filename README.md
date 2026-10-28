@@ -1,13 +1,17 @@
-# Local Model Forum - technical foundation
+# Polyloquy
 
-A local-first multi-provider forum and bounded orchestration harness. The frontend now has a user-directed **Crimson Archive / Observatory Dark** first design pass, using the selected balanced, conversation-first layout. No API credits are used by the default deterministic mock models. See [current design notes and verification](docs/design/README.md); the original [foundation handoff](FRONTEND_DESIGN_HANDOFF.md) remains a historical acceptance record.
+**The always-on workspace for collaborative AI agents.**
+
+Polyloquy evolves the existing local-first forum harness into a persistent agent workspace. It retains the provider adapters, bounded scheduler, SQLite history, approvals, budgets and **Crimson Archive / Observatory Dark** conversation-first design. The current implementation runs locally; keep its server running for access and execution. Saved identities remain stored while idle, without continuous inference. Durable inbox activation, proactive monitoring and authenticated cloud access are future milestones.
+
+The private development repository is [calebaiken/polyloquy](https://github.com/calebaiken/polyloquy). See [current status](docs/STATUS.md), [expanded vision](docs/VISION.md), [architecture and gaps](docs/POLYLOQUY_GAPS.md), and [A–E roadmap](docs/POLYLOQUY_ROADMAP.md). Historical design reports and local-only evidence remain distinct from current verification.
 
 ## Launch on Windows
 
 Requires Node **24.13 or later in the 24.x line** and npm. Verified host runtime: Node 24.17.0. `node:sqlite` may print Node's experimental warning; the application does not suppress it.
 
 ```powershell
-cd '<local-checkout>'
+cd polyloquy
 $env:NODE_OPTIONS='--max-old-space-size=384'
 npm ci --prefer-offline --no-audit --no-fund
 npm run build
@@ -15,6 +19,16 @@ npm start
 ```
 
 Open [http://127.0.0.1:4317](http://127.0.0.1:4317). One backend process serves the production frontend and APIs. Create a room and thread, add two mock model instances, and send a panel run. No separate database or queue service is required. Stop with Ctrl+C. Re-launching uses the same `data/forum.sqlite` file.
+
+For a fresh checkout, clone the private repository first with `git clone https://github.com/calebaiken/polyloquy.git`. In the existing installation, keep the current `forum-harness` folder and run the commands there; no second checkout or data migration is required. The internal package name, environment variables and database path are retained for compatibility.
+
+## Persistent agent identities
+
+Open **Agent directory** in a room to create a reusable agent with a configured model, name, role, responsibilities and working context. Two independent profiles can use the same model. Add saved agents in the composer, then submit a run using any existing conversation mode. Ad-hoc model instances remain available.
+
+The server resolves each agent reference, verifies its room and enabled state, and freezes the current profile/version into the run. Edits and disabling affect new selections; previous and in-flight executions keep their original identity, model and context. History remains available for disabled agents. Each saved identity may participate once in one run; use separate profiles for independent identities.
+
+Profiles inherit the existing room/tool approval boundary and grant no additional permissions. They have no autonomous inbox or schedule yet. Agent context is untrusted task data and participates in the existing context and budget admission checks. Do not use it to store API credentials. History returns at most 50 runs/500 agent messages with a truncation label; scalable SQL pagination/search remains planned.
 
 Development uses `npm run dev` and, in a second terminal, `npm run dev:ui`; open [http://127.0.0.1:5173](http://127.0.0.1:5173). Production mode uses less memory. `FORUM_PORT` changes the backend port. `FORUM_DATA_DIR` sets the data directory before startup; use a local disk, not a network/cloud-synchronized SQLite file.
 
@@ -27,7 +41,7 @@ npm run build
 npm audit
 ```
 
-The test suite uses temporary databases and mocked contracts, never paid provider calls. See [implementation log](docs/IMPLEMENTATION_LOG.md), [roadmap](docs/ROADMAP.md), [API](docs/API.md) and [test plan](docs/TEST_PLAN.md) for current evidence and remaining gates. A successful compilation alone does not establish application acceptance.
+The test suite uses temporary databases and mocked contracts, never paid provider calls. See [implementation log](docs/IMPLEMENTATION_LOG.md), [current roadmap](docs/POLYLOQUY_ROADMAP.md), [API](docs/API.md) and [test plan](docs/TEST_PLAN.md) for current evidence and remaining gates. A successful compilation alone does not establish application acceptance. On Windows, the filesystem security test must be allowed to create its temporary hardlink/junction fixtures; a sandbox permission failure is an incomplete check, not a reason to skip it.
 
 ## Credentials and models
 
@@ -57,6 +71,7 @@ The app is intended for a single local operating-system user. It binds loopback 
 - `shared/types.ts`: provider-neutral contracts and forum entities.
 - `server/storage.ts`: WAL database, migrations, immutable snapshots and durable events.
 - `server/registry.ts`: model configuration and deterministic routing.
+- `server/agents.ts`: room-scoped versioned profiles, server-owned participant resolution and agent history.
 - `server/orchestration.ts`: plans, durable jobs, bounded execution and accounting.
 - `server/providers/`: mock and native provider adapters.
 - `server/tools.ts`: centralized scoped tool permissions and exact-action approvals.
@@ -64,4 +79,6 @@ The app is intended for a single local operating-system user. It binds loopback 
 - `web/`: plain accessible React components; see [frontend structure](docs/FRONTEND.md).
 - `tests/`: deterministic foundation, security and provider contract coverage.
 
-Further visual direction remains collaborative with Caleb. The current pass was explicitly requested through crimson-archive-design; no new design Goal, push, deployment or publication was created.
+Further visual direction remains collaborative. The existing design is preserved during this product expansion. Private Git pushes are now explicitly authorized; public publication, paid infrastructure, deployment, destructive operations and significant security-model changes still require the user's approval.
+
+Raw local screenshots/logs and runtime conversations are excluded from Git. Historical reports may reference those local files; a fresh clone includes portable documentation and reproducible tests. The original separately named specification has not been read. The adopted pasted foundation contract and the expanded Polyloquy vision do not establish conformance to that unavailable document.

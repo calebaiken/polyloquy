@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { z, ZodError } from 'zod';
-import type { Approval, Artifact, AuditEvent, Job, Message, Room, Run, Thread, UsageRecord } from '../shared/types.js';
+import type { Agent, Approval, Artifact, AuditEvent, Job, Message, Room, Run, Thread, UsageRecord } from '../shared/types.js';
 import { DomainError, Store } from './storage.js';
 import { Registry } from './registry.js';
 import { Engine } from './orchestration.js';
@@ -49,7 +49,7 @@ export async function createApp(options:AppOptions={}) {
     if(q.roomId)store.require<Room>('rooms',q.roomId);
     if(q.threadId){const thread=store.require<Thread>('threads',q.threadId);if(thread.roomId!==q.roomId)throw new DomainError(404,'Thread not in selected room');}
     const scope=q.roomId?{roomId:q.roomId}:undefined;
-    return {rooms:store.list<Room>('rooms'),models:models(),threads:scope?store.list<Thread>('threads',scope):[],messages:scope&&q.threadId?store.list<Message>('messages',{...scope,threadId:q.threadId}):[],runs:scope?store.list<Run>('runs',scope):[],jobs:scope?store.list<Job>('jobs').filter(j=>store.require<Run>('runs',j.runId).roomId===q.roomId):[],usage:scope?store.list<UsageRecord>('usage',scope):[],approvals:scope?store.list<Approval>('approvals',scope):[],artifacts:scope?store.list<Artifact>('artifacts',scope):[],eventCursor:store.cursor()};
+    return {rooms:store.list<Room>('rooms'),models:models(),agents:scope?store.list<Agent>('agents',scope):[],threads:scope?store.list<Thread>('threads',scope):[],messages:scope&&q.threadId?store.list<Message>('messages',{...scope,threadId:q.threadId}):[],runs:scope?store.list<Run>('runs',scope):[],jobs:scope?store.list<Job>('jobs').filter(j=>store.require<Run>('runs',j.runId).roomId===q.roomId):[],usage:scope?store.list<UsageRecord>('usage',scope):[],approvals:scope?store.list<Approval>('approvals',scope):[],artifacts:scope?store.list<Artifact>('artifacts',scope):[],eventCursor:store.cursor()};
   });
   app.post('/api/rooms',async(req,reply)=>{
     const input=z.object({name:z.string().trim().min(1).max(120),context:z.string().max(20000).default('')}).strict().parse(req.body);
@@ -58,6 +58,9 @@ export async function createApp(options:AppOptions={}) {
   app.patch('/api/rooms/:id',async req=>{const {id}=idParams.parse(req.params);const room=store.require<Room>('rooms',id);const {context}=z.object({context:z.string().max(20000)}).strict().parse(req.body);room.context=context;store.put('rooms',room);store.event('room.updated',room,{roomId:room.id});return room;});
   app.post('/api/rooms/:id/threads',async(req,reply)=>{const {id}=idParams.parse(req.params);store.require('rooms',id);const input=z.object({title:z.string().trim().min(1).max(160)}).strict().parse(req.body);const thread:Thread={id:randomUUID(),roomId:id,...input,createdAt:new Date().toISOString()};store.put('threads',thread);store.event('thread.created',thread,{roomId:id});return reply.code(201).send(thread);});
   app.post('/api/threads/:id/runs',async(req,reply)=>{const {id}=idParams.parse(req.params);return reply.code(201).send(engine.create(id,req.body));});
+  app.post('/api/rooms/:id/agents',async(req,reply)=>{const {id}=idParams.parse(req.params);return reply.code(201).send(engine.agents.create(id,req.body));});
+  app.patch('/api/rooms/:roomId/agents/:agentId',async req=>{const {roomId,agentId}=z.object({roomId:z.string().min(1).max(100),agentId:z.string().uuid()}).parse(req.params);return engine.agents.update(roomId,agentId,req.body);});
+  app.get('/api/rooms/:roomId/agents/:agentId/history',async req=>{const {roomId,agentId}=z.object({roomId:z.string().min(1).max(100),agentId:z.string().uuid()}).parse(req.params);return engine.agents.history(roomId,agentId);});
   app.post('/api/runs/:id/control',async req=>{const {id}=idParams.parse(req.params);const {action}=z.object({action:z.enum(['pause','resume','cancel'])}).strict().parse(req.body);return engine.control(id,action);});
   app.get('/api/models',async()=>models());
   app.put('/api/models/:id',async req=>{const {id}=idParams.parse(req.params);if((req.body as {id?:string})?.id!==id)throw new DomainError(400,'Model id must match path');return registry.save(req.body);});
@@ -92,5 +95,5 @@ export async function createApp(options:AppOptions={}) {
   }
   app.addHook('onClose',async()=>{for(const close of [...streams])close();await engine.stop();store.close();});
   if(options.startScheduler!==false)engine.start();
-  return {app,store,registry,engine,broker};
+  return {app,store,registry,engine,broker,agents:engine.agents};
 }
