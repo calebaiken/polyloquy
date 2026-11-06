@@ -34,4 +34,14 @@ The first full inbox attempt passed80/81; the legacy-v1 test's artificial schema
 - Docker/Podman/WSL are unavailable. Plan/test portable Linux operations when an isolated environment is available; avoid purchasing/provisioning or enabling a public port without approval. Existing Java23.0.1 is present, PostgreSQL binaries are absent; verify actual supported IdP runtime requirements before reuse.
 - Local SDK lives outside the app repository in the workspace tooling directory; invoke it by explicit path without modifying global PATH. Resource headroom varies sharply. Run heavy work serially; preserve logs, stop only owned fixtures and retain all implementation/acceptance distinctions.
 
-This goal remains active. An incomplete platform/security gate is not a completed alpha.
+## 2026-11-06 — Windows continuation and approved E1 implementation
+
+The owner selected this Windows machine for now, authorized Visual Studio C++ repair and directed continued approved E1 implementation. iPhone and Linux acceptance remain open. The passive repair attempt returned5007 (not elevated); RunAs then returned Windows cancellation. No installer or native-build PASS is inferred. The existing installation was preserved; no automatic restart or privilege workaround occurred. The prepared administrator helper can resume this exact repair when Windows consent is available.
+
+The [authenticated API/stream implementation](E1_BOUNDARY.md) adds migration4/device grants and persistent identity, JOSE plus live IdP checks, recent MFA policy, local revocation/logout, binding validation, audit/rate limits and stream abort/freshness controls. Fixture tests use genuine RSA/HTTP verification but do not establish real Keycloak/PostgreSQL, PKCE, refresh rotation or native security. Eleven security cases join the85 retained tests; initial96/96 component results and audit3 failures remain preserved. Compatible dependency patches resolve those advisories, with fresh final verification required for publication.
+
+Continue with actual Keycloak/PostgreSQL setup and protocol tests, enrollment/recovery/IdP cleanup, native secure storage/login and approval replay coverage after accepting this first boundary slice. A real Windows build still requires the administrator repair; Flutter controller timeout/resource failures and uncommitted prototype source remain explicit. Do not repeat a denied elevation automatically. No public exposure or paid service is authorized.
+
+This objective remains incomplete. An incomplete platform/security gate is not a completed alpha.
+
+Final E1 boundary component verification:96/96 tests, strict typecheck, both builds and audit0 passed with57 hashes. The initial API/stream slice can be committed independently of the unfinished Flutter source. Repair remains blocked by Windows administrator consent; the helper is prepared, and no installer operation is currently inferred running after the canceled elevation. Continue the actual IdP/native implementation without weakening the alpha definition.

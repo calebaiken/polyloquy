@@ -1,0 +1,193 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve, sep } from 'node:path';
+import { SignJWT, exportJWK, generateKeyPair, type JWTPayload } from 'jose';
+import { createApp } from '../server/app.js';
+import { Store } from '../server/storage.js';
+import { AgencySecurity, agencyIdentity, bootstrapOwner, enrollOperatorDevice, resetSecurityEpoch, type OidcOptions } from '../server/security.js';
+
+async function fixture(){
+  const root=mkdtempSync(join(tmpdir(),'polyloquy-security-'));const dbPath=join(root,'agency.sqlite');
+  const pair=await generateKeyPair('RS256');const jwk={...await exportJWK(pair.publicKey),kid:'fixture-key',alg:'RS256',use:'sig'};
+  let active=true;let gate:Promise<void>|undefined;let calls=0;let unexpected=0;let override:Record<string,unknown>|string|undefined;
+  const idp=createServer(async(req,res)=>{
+    if(req.url?.endsWith('/certs')){res.setHeader('content-type','application/json');res.end(JSON.stringify({keys:[jwk]}));return;}
+    if(req.url?.endsWith('/token/introspect')){
+      calls++;assert.equal(req.headers.authorization,`Basic ${Buffer.from('backend:'+ 's'.repeat(32)).toString('base64')}`);
+      let body='';for await(const chunk of req)body+=String(chunk);const token=new URLSearchParams(body).get('token')!;const claims=JSON.parse(Buffer.from(token.split('.')[1]!,'base64url').toString()) as JWTPayload;
+      if(gate)await gate;
+      if(typeof override==='object'&&override.redirectTo){res.statusCode=302;res.setHeader('location',String(override.redirectTo));res.end();return;}
+      res.setHeader('content-type','application/json');res.end(typeof override==='string'?override:JSON.stringify({...{active,sub:claims.sub,client_id:claims.azp,exp:claims.exp},...override}));return;
+    }
+    unexpected++;res.statusCode=404;res.end();
+  });
+  await new Promise<void>(r=>idp.listen(0,'127.0.0.1',r));const address=idp.address();assert(address&&typeof address==='object');const issuer=`http://127.0.0.1:${address.port}/realms/fixture`;
+  const store=new Store(dbPath);const identity=bootstrapOwner(store,{issuer,subject:'owner-subject'});
+  const first=enrollOperatorDevice(store,{clientId:`polyloquy-device-${randomUUID()}`,label:'Windows fixture'});
+  const second=enrollOperatorDevice(store,{clientId:`polyloquy-device-${randomUUID()}`,label:'Second fixture'});store.close();
+  const oidc:OidcOptions={issuer,audience:'polyloquy-api',introspectionClientId:'backend',introspectionSecret:'s'.repeat(32),testLoopback:true};
+  let api=await createApp({dbPath,workspaceRoot:join(root,'tools'),oidc});
+  async function token(patch:JWTPayload={},client=first.clientId,headerType='JWT'){const now=Math.floor(Date.now()/1000);return new SignJWT({iss:issuer,sub:'owner-subject',aud:'polyloquy-api',iat:now,exp:now+300,jti:randomUUID(),typ:'Bearer',azp:client,sid:'fixture-session',scope:'openid polyloquy:owner',auth_time:now,acr:'2',...patch}).setProtectedHeader({alg:'RS256',kid:'fixture-key',typ:headerType}).sign(pair.privateKey);}
+  const headers=(value:string)=>({authorization:`Bearer ${value}`,'x-polyloquy-agency':identity.id,'x-polyloquy-epoch':identity.epoch,'x-polyloquy-workspace':identity.workspaceId});
+  return {root,dbPath,oidc,identity,first,second,token,headers,get api(){return api;},setActive(value:boolean){active=value;},get calls(){return calls;},get unexpected(){return unexpected;},override(value:typeof override){override=value;},hold(value:Promise<void>|undefined){gate=value;},async reopen(){await api.app.close();api=await createApp({dbPath,workspaceRoot:join(root,'tools'),oidc});},async close(){await api.app.close();idp.closeAllConnections();await new Promise<void>(r=>idp.close(()=>r()));assert.match(basename(root),/^polyloquy-security-/);assert(resolve(root).startsWith(resolve(tmpdir())+sep));rmSync(root,{recursive:true,force:true});}};
+}
+
+test('OIDC boundary protects every API, enforces binding and signed owner/device/token claims without credential leaks',async()=>{
+  const f=await fixture();try{
+    assert.throws(()=>new AgencySecurity(f.api.store,{...f.oidc,issuer:'do-not-log-this-malformed-issuer'}),error=>error instanceof Error&&!error.message.includes('do-not-log-this'));
+    const token=await f.token();const headers=f.headers(token);
+    for(const url of ['/api/state','/api/models','/api/routing','/api/events/replay?roomId=missing','/api/devices','/api/health','/api/session','/%61pi/state'])assert.equal((await f.api.app.inject({url})).statusCode,401,url);
+    const session=await f.api.app.inject({url:'/api/session',headers:{authorization:`Bearer ${token}`}});assert.equal(session.statusCode,200);assert.equal(session.json().id,f.identity.id);assert.equal(session.json().subject,undefined);
+    assert.equal((await f.api.app.inject({url:'/api/state',headers:{authorization:`Bearer ${token}`}})).statusCode,409);
+    assert.equal((await f.api.app.inject({url:'/api/state',headers:{...headers,'x-polyloquy-workspace':randomUUID()}})).statusCode,409);
+    assert.equal((await f.api.app.inject({url:'/api/state',headers})).statusCode,200);
+    assert.equal((await f.api.app.inject({url:'/api/state?access_token=do-not-accept',headers})).statusCode,400);
+    for(const patch of [{typ:'ID'},{acr:'1'},{iss:'https://foreign.invalid/realm'},{sub:'other-owner'},{aud:'other-api'},{azp:'generic-shared-client'},{azp:`polyloquy-device-${randomUUID()}`},{scope:'openid'},{exp:Math.floor(Date.now()/1000)-1},{exp:Math.floor(Date.now()/1000)+3600},{act:{sub:'other'}},{sid:''}]){
+      const rejected=await f.api.app.inject({url:'/api/state',headers:f.headers(await f.token(patch))});assert.equal(rejected.statusCode,401);assert(!rejected.body.includes(token));
+    }
+    const mutated=token.slice(0,-8)+'AAAAAAAA';assert.equal((await f.api.app.inject({url:'/api/state',headers:f.headers(mutated)})).statusCode,401);
+    const room=await f.api.app.inject({method:'POST',url:'/api/rooms',headers,payload:{name:'Authorized workspace'}});assert.equal(room.statusCode,201);
+    const attempted=f.api.store.db.prepare("SELECT data FROM events WHERE type='security.command_attempt'").all();assert(attempted.length>0);assert(!JSON.stringify(attempted).includes(token));assert(!JSON.stringify(attempted).includes('s'.repeat(32)));
+    const count=f.calls;f.setActive(false);assert.equal((await f.api.app.inject({url:'/api/models',headers})).statusCode,401);assert(f.calls>count);
+  }finally{await f.close();}
+});
+
+test('local revocation during awaited introspection prevents command admission and survives reopening without downgrade',async()=>{
+  const f=await fixture();let release=()=>{};try{
+    const token=await f.token();const principal=await f.api.security!.authenticate(`Bearer ${token}`);
+    f.hold(new Promise<void>(r=>{release=r;}));const prior=f.calls;
+    const pending=f.api.app.inject({method:'POST',url:'/api/rooms',headers:f.headers(token),payload:{name:'Must not be admitted'}});
+    while(f.calls===prior)await new Promise(r=>setTimeout(r,5));
+    f.api.security!.revoke(f.first.id,principal);release();f.hold(undefined);
+    assert.equal((await pending).statusCode,401);assert.equal(f.api.store.list('rooms').length,0);
+    await f.reopen();assert.equal((await f.api.app.inject({url:'/api/state',headers:f.headers(token)})).statusCode,401);
+    assert.throws(()=>enrollOperatorDevice(f.api.store,{clientId:f.first.clientId,label:'Revival'}));
+    await f.api.app.close();await assert.rejects(()=>createApp({dbPath:f.dbPath}),/downgrade/);
+    await f.reopen(); // close is idempotent; restore the fixture's owned app for cleanup.
+  }finally{release();f.hold(undefined);await f.close();}
+});
+
+test('MFA age gates device-policy changes, logout revokes its device, and epoch reset invalidates old bindings',async()=>{
+  const f=await fixture();try{
+    const stale=await f.token({auth_time:Math.floor(Date.now()/1000)-301});
+    assert.equal((await f.api.app.inject({method:'POST',url:`/api/devices/${f.second.id}/revoke`,headers:f.headers(stale),payload:{}})).statusCode,403);
+    const token=await f.token();const headers=f.headers(token);
+    assert.equal((await f.api.app.inject({method:'POST',url:`/api/devices/${f.second.id}/revoke`,headers,payload:{}})).statusCode,200);
+    assert.equal((await f.api.app.inject({url:'/api/state',headers:f.headers(await f.token({},f.second.clientId))})).statusCode,401);
+    assert.equal((await f.api.app.inject({method:'POST',url:'/api/session/logout',headers,payload:{}})).statusCode,200);
+    assert.equal((await f.api.app.inject({url:'/api/state',headers})).statusCode,401);
+    const before=agencyIdentity(f.api.store)!;const after=resetSecurityEpoch(f.api.store);assert.equal(after.id,before.id);assert.notEqual(after.epoch,before.epoch);
+    assert.throws(()=>bootstrapOwner(f.api.store,{issuer:f.oidc.issuer,subject:'replacement'}));
+  }finally{await f.close();}
+});
+
+test('authenticated SSE closes immediately on local revocation and cannot deliver later events',async()=>{
+  const f=await fixture();try{
+    const closed:string[]=[];
+    f.api.app.addHook('onRequest',(req,reply,done)=>{
+      if(req.url.startsWith('/api/events?')){
+        const end=reply.raw.end.bind(reply.raw);const destroy=reply.raw.destroy.bind(reply.raw);
+        reply.raw.end=((...args:unknown[])=>{closed.push('graceful-end');return Reflect.apply(end,reply.raw,args);}) as typeof reply.raw.end;
+        reply.raw.destroy=((...args:unknown[])=>{closed.push('abort');return Reflect.apply(destroy,reply.raw,args);}) as typeof reply.raw.destroy;
+      }done();
+    });
+    const token=await f.token();const headers=f.headers(token);
+    const room=(await f.api.app.inject({method:'POST',url:'/api/rooms',headers,payload:{name:'Event boundary'}})).json<{id:string}>();
+    const address=await f.api.app.listen({host:'127.0.0.1',port:0});const abort=new AbortController();
+    const response=await fetch(`${address}/api/events?roomId=${room.id}&after=${f.api.store.cursor()}`,{headers,signal:abort.signal});assert.equal(response.status,200);const reader=response.body!.getReader();await reader.read();
+    const logout=await f.api.app.inject({method:'POST',url:'/api/session/logout',headers,payload:{}});assert.equal(logout.statusCode,200);
+    f.api.store.event('must.not.deliver',{secret:'new-event'},{roomId:room.id});
+    let ended=false;try{ended=(await reader.read()).done===true;}catch{ended=true;}assert(ended);assert(closed.includes('abort'));assert(!closed.includes('graceful-end'));abort.abort();
+  }finally{await f.close();}
+});
+
+test('IdP timeout fails command admission closed without stale-cache authorization',async()=>{
+  const f=await fixture();let release=()=>{};try{
+    const token=await f.token();assert.equal((await f.api.app.inject({url:'/api/models',headers:f.headers(token)})).statusCode,200);
+    f.hold(new Promise<void>(r=>{release=r;}));
+    const response=await f.api.app.inject({method:'POST',url:'/api/rooms',headers:f.headers(token),payload:{name:'Not authorized during IdP outage'}});
+    assert.equal(response.statusCode,401);assert.equal(f.api.store.list('rooms').length,0);assert(!response.body.includes(token));
+  }finally{release();f.hold(undefined);await f.close();}
+});
+
+test('synchronous audit-time revocation cannot slip a command between final authorization and its handler',async()=>{
+  const f=await fixture();try{
+    const token=await f.token();const principal=await f.api.security!.authenticate(`Bearer ${token}`);
+    f.api.store.events.on('event',event=>{if(event.type==='security.command_attempt')f.api.security!.revoke(f.first.id,principal);});
+    const response=await f.api.app.inject({method:'POST',url:'/api/rooms',headers:f.headers(token),payload:{name:'Never admitted'}});
+    assert.equal(response.statusCode,401);assert.equal(f.api.store.list('rooms').length,0);
+  }finally{await f.close();}
+});
+
+test('unauthenticated admission is bounded before IdP work and denial audit omits submitted credentials',async()=>{
+  const f=await fixture();try{
+    let throttled=0;
+    for(let i=0;i<70;i++){
+      const response=await f.api.app.inject({url:'/api/state',headers:{authorization:'Bearer never-log-this'}});
+      assert([401,429].includes(response.statusCode));if(response.statusCode===429)throttled++;
+    }
+    assert(throttled>0);assert.equal(f.calls,0);
+    const events=f.api.store.db.prepare("SELECT data FROM events WHERE type IN ('security.auth_denied','security.auth_throttled')").all();
+    assert(events.length>0);assert(!JSON.stringify(events).includes('never-log-this'));
+  }finally{await f.close();}
+});
+
+test('introspection mismatches, redirects, malformed/oversized bodies and wrong JOSE header/algorithm fail closed',async()=>{
+  const f=await fixture();try{
+    const token=await f.token();
+    for(const override of [{sub:'foreign'},{client_id:'foreign'},{exp:1},'{invalid-json',JSON.stringify({active:true,padding:'x'.repeat(40000)}),{redirectTo:`${f.oidc.issuer}/do-not-follow`}]){
+      f.override(override);const response=await f.api.app.inject({url:'/api/state',headers:f.headers(token)});assert.equal(response.statusCode,401);assert(!response.body.includes('s'.repeat(32)));
+    }
+    assert.equal(f.unexpected,0);f.override(undefined);
+    const count=f.calls;
+    assert.equal((await f.api.app.inject({url:'/api/state',headers:f.headers(await f.token({},f.first.clientId,'ID'))})).statusCode,401);
+    const forged=await new SignJWT({sub:'owner-subject'}).setProtectedHeader({alg:'HS256',typ:'JWT'}).sign(new TextEncoder().encode('x'.repeat(32)));
+    assert.equal((await f.api.app.inject({url:'/api/state',headers:f.headers(forged)})).statusCode,401);assert.equal(f.calls,count);
+  }finally{await f.close();}
+});
+
+test('active device management stays visible beyond the bounded tombstone history',async()=>{
+  const f=await fixture();try{
+    for(let i=0;i<120;i++){
+      const device={...f.first,id:randomUUID(),clientId:`polyloquy-device-${randomUUID()}`,state:'revoked'};
+      f.api.store.db.prepare('INSERT INTO security_devices(id,client_id,data) VALUES(?,?,?)').run(device.id,device.clientId,JSON.stringify(device));
+    }
+    const response=await f.api.app.inject({url:'/api/devices',headers:f.headers(await f.token())});assert.equal(response.statusCode,200);
+    const data=response.json<{items:Array<{id:string}>;historyTruncated:boolean}>();assert.equal(data.items.length,100);assert(data.historyTruncated);assert(data.items.some(d=>d.id===f.first.id));assert(data.items.some(d=>d.id===f.second.id));
+  }finally{await f.close();}
+});
+
+test('secure stream byte ceiling and simulated slow-consumer buffer abort without flushing another event',async()=>{
+  const f=await fixture();try{
+    let responseRaw:import('node:http').ServerResponse|undefined;
+    f.api.app.addHook('onRequest',(req,reply,done)=>{if(req.url.startsWith('/api/events?'))responseRaw=reply.raw;done();});
+    const token=await f.token();const headers=f.headers(token);
+    const room=(await f.api.app.inject({method:'POST',url:'/api/rooms',headers,payload:{name:'Stream bounds'}})).json<{id:string}>();
+    const address=await f.api.app.listen({host:'127.0.0.1',port:0});
+    for(const mode of ['byte-ceiling','slow-consumer']){
+      const controller=new AbortController();const response=await fetch(`${address}/api/events?roomId=${room.id}&after=${f.api.store.cursor()}`,{headers,signal:controller.signal});const reader=response.body!.getReader();await reader.read();assert(responseRaw);
+      if(mode==='slow-consumer')Object.defineProperty(responseRaw,'writableLength',{configurable:true,get:()=>2_000_000});
+      f.api.store.event('must.not.flush',{content:mode==='byte-ceiling'?'x'.repeat(1_100_000):'must-not-deliver'},{roomId:room.id});
+      let closed=false;try{closed=(await reader.read()).done===true;}catch{closed=true;}assert(closed,mode);assert(responseRaw.destroyed);controller.abort();
+    }
+  }finally{await f.close();}
+});
+
+test('stream delivery stops on token expiry and failed IdP revalidation within the declared freshness bound',async()=>{
+  for(const mode of ['expiry','idp-outage']){
+    const f=await fixture();let release=()=>{};try{
+      const setupToken=await f.token();const room=(await f.api.app.inject({method:'POST',url:'/api/rooms',headers:f.headers(setupToken),payload:{name:'Freshness test'}})).json<{id:string}>();
+      const token=mode==='expiry'?await f.token({exp:Math.floor(Date.now()/1000)+2}):setupToken;
+      const address=await f.api.app.listen({host:'127.0.0.1',port:0});const controller=new AbortController();
+      const response=await fetch(`${address}/api/events?roomId=${room.id}&after=${f.api.store.cursor()}`,{headers:f.headers(token),signal:controller.signal});assert.equal(response.status,200);const reader=response.body!.getReader();await reader.read();
+      if(mode==='idp-outage')f.hold(new Promise<void>(r=>{release=r;}));
+      await new Promise(r=>setTimeout(r,mode==='expiry'?2500:5200));
+      f.api.store.event('must.not.deliver',{value:'after-authorization-expired'},{roomId:room.id});
+      let ended=false;try{ended=(await reader.read()).done===true;}catch{ended=true;}assert(ended,mode);controller.abort();
+    }finally{release();f.hold(undefined);await f.close();}
+  }
+});

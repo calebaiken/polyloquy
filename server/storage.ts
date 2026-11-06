@@ -59,6 +59,10 @@ export class Store {
       this.db.exec("CREATE INDEX deliveries_agent ON deliveries(room_id,json_extract(data,'$.agentId')); CREATE UNIQUE INDEX agent_tasks_delivery ON agent_tasks(json_extract(data,'$.deliveryId')); CREATE UNIQUE INDEX agent_tasks_run ON agent_tasks(run_id); CREATE INDEX communications_root ON communications(room_id,json_extract(data,'$.rootId'));");
       this.db.prepare('INSERT INTO migrations VALUES(3,?)').run(new Date().toISOString());
     });
+    if (Number(row?.version ?? 0) < 4) this.tx(() => {
+      this.db.exec('CREATE TABLE security_devices(id TEXT PRIMARY KEY,client_id TEXT NOT NULL UNIQUE,data TEXT NOT NULL CHECK(json_valid(data)))');
+      this.db.prepare('INSERT INTO migrations VALUES(4,?)').run(new Date().toISOString());
+    });
   }
   tx<T>(fn: () => T): T {
     if (this.transactionDepth) return fn();

@@ -3,6 +3,7 @@ import fastifyStatic from '@fastify/static';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { z, ZodError } from 'zod';
 import type { Agent, Approval, Artifact, AuditEvent, Job, Message, ReplayPage, Room, Run, Thread, UsageRecord } from '../shared/types.js';
 import { DomainError, Store } from './storage.js';
@@ -11,16 +12,22 @@ import { Engine } from './orchestration.js';
 import { ToolBroker } from './tools.js';
 import { getAdapter } from './providers/index.js';
 import { Communications } from './communications.js';
+import { AgencySecurity, agencyIdentity, type OidcOptions, type Principal } from './security.js';
 
-export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean; exclusive?:boolean; port?:number }
+export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean; exclusive?:boolean; port?:number; oidc?:OidcOptions }
 const idParams=z.object({id:z.string().min(1).max(100)});
 export async function createApp(options:AppOptions={}) {
   const store=new Store(options.dbPath??resolve('data/forum.sqlite'),options.exclusive??true);
+  let security:AgencySecurity|undefined;
+  try{if(options.oidc)security=new AgencySecurity(store,options.oidc);else if(agencyIdentity(store))throw new Error('This agency requires OIDC; local development downgrade is forbidden');}catch(error){store.close();throw error;}
   const registry=new Registry(store);const broker=new ToolBroker(store,options.workspaceRoot??resolve('data/workspaces'));
   const engine=new Engine(store,registry,broker);
   const communications=new Communications(store,engine);
   const app=Fastify({logger:false,bodyLimit:2000000,requestTimeout:15000,forceCloseConnections:true});
   const streams=new Set<()=>void>();
+  const streamOwners=new Map<()=>void,string>();
+  const principals=new WeakMap<object,Principal>();
+  let admissionTokens=32;let admissionUpdated=performance.now();let lastThrottleAudit=-Infinity;
   const allowedHosts=new Set(['127.0.0.1','localhost','[::1]']);
   app.addHook('onRequest',async(req,reply)=>{
     reply.header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer').header('Cache-Control','no-store');
@@ -36,6 +43,35 @@ export async function createApp(options:AppOptions={}) {
       if(!allowedHosts.has(value.hostname)||value.protocol!=='http:'||![hostUrl.port,'5173'].includes(value.port))return reply.code(403).send({error:'Foreign Origin rejected'});
     }
     if(req.headers['sec-fetch-site']==='cross-site')return reply.code(403).send({error:'Cross-site requests rejected'});
+    if(security){
+      const sampled=performance.now();admissionTokens=Math.min(32,admissionTokens+(sampled-admissionUpdated)*0.008);admissionUpdated=sampled;
+      if(admissionTokens<1){if(sampled-lastThrottleAudit>5000){lastThrottleAudit=sampled;store.event('security.auth_throttled',{method:req.method,route:req.routeOptions.url});}reply.header('Retry-After','1');throw new DomainError(429,'Authentication admission limit reached');}admissionTokens--;
+      if(['access_token','refresh_token','token'].some(key=>Object.hasOwn(req.query as object,key)))throw new DomainError(400,'Credentials must not appear in URLs');
+      let principal:Principal;
+      try{principal=await security.authenticate(req.headers.authorization);}catch(error){store.event('security.auth_denied',{requestId:req.id,method:req.method,route:req.routeOptions.url});throw error;}
+      if(req.url!=='/api/session')security.assertBinding(principal,req.headers);
+      principals.set(req,principal);
+    }
+  });
+  app.addHook('preHandler',(req,_reply,done)=>{
+    try{
+      const principal=principals.get(req);if(!security){done();return;}if(!principal)throw new DomainError(401,'Authenticated principal required');
+      security.assertActive(principal);
+      if(req.method!=='GET'&&req.method!=='HEAD')store.event('security.command_attempt',{requestId:req.id,accountId:principal.identity.accountId,deviceId:principal.deviceId,method:req.method,route:req.routeOptions.url});
+      security.assertActive(principal); // Audit subscribers cannot invalidate the grant between check and handler.
+      done(); // Synchronous admission: no promise/microtask gap before the synchronous command handler.
+    }catch(error){done(error as Error);}
+  });
+  app.addHook('onSend',(req,reply,payload,done)=>{
+    try{const principal=principals.get(req);
+      if(principal&&security&&reply.statusCode<400&&!['/api/session/logout','/api/devices/:id/revoke'].includes(req.routeOptions.url??''))security.assertActive(principal);
+      done(null,payload);
+    }catch(error){done(error as Error);}
+  });
+  app.addHook('onResponse',(req,reply,done)=>{
+    const principal=principals.get(req);
+    if(principal&&req.method!=='GET'&&req.method!=='HEAD')store.event('security.command_result',{requestId:req.id,accountId:principal.identity.accountId,deviceId:principal.deviceId,method:req.method,route:req.routeOptions.url,statusCode:reply.statusCode});
+    done();
   });
   app.setErrorHandler((error,_req,reply)=>{
     if(error instanceof ZodError)return reply.code(400).send({error:error.issues.map(i=>`${i.path.join('.')}: ${i.message}`).join('; ').slice(0,1500)});
@@ -45,6 +81,18 @@ export async function createApp(options:AppOptions={}) {
     return reply.code(status&&status>=400&&status<500?status:500).send({error:status&&status<500?'Invalid request':'Internal operation failed'});
   });
   const models=()=>registry.models().map(m=>({...m,credentialConfigured:m.provider==='mock'||!!process.env[m.credentialEnv??({openai:'OPENAI_API_KEY',anthropic:'ANTHROPIC_API_KEY',gemini:'GEMINI_API_KEY'}[m.provider]??'')]}));
+  app.get('/api/session',async req=>{
+    const principal=principals.get(req);if(!security||!principal)throw new DomainError(404,'Authenticated session not configured');
+    return {...principal.identity,subject:undefined,issuer:security.issuer,deviceId:principal.deviceId};
+  });
+  app.get('/api/devices',async()=>{if(!security)throw new DomainError(404,'Device security not configured');return security.devices();});
+  app.post('/api/session/logout',async req=>{
+    z.object({}).strict().parse(req.body);const principal=principals.get(req);if(!security||!principal)throw new DomainError(404,'Device security not configured');return security.revoke(principal.deviceId,principal);
+  });
+  app.post('/api/devices/:id/revoke',async req=>{
+    const {id}=z.object({id:z.string().uuid()}).parse(req.params);z.object({}).strict().parse(req.body);
+    const principal=principals.get(req);if(!security||!principal)throw new DomainError(404,'Device security not configured');security.requireRecentMfa(principal);return security.revoke(id,principal);
+  });
   app.get('/api/health',async()=>({ok:true,storage:'sqlite-wal',scheduler:options.startScheduler!==false}));
   app.get('/api/state',async req=>{
     const q=z.object({roomId:z.string().optional(),threadId:z.string().optional()}).parse(req.query);
@@ -100,16 +148,28 @@ export async function createApp(options:AppOptions={}) {
   app.get('/api/events',async(req,reply)=>{
     const {roomId,after}=z.object({roomId:z.string(),after:z.coerce.number().int().min(0).default(0)}).parse(req.query);store.require<Room>('rooms',roomId);
     const header=z.coerce.number().int().min(0).safeParse(req.headers['last-event-id']??after);if(!header.success)throw new DomainError(400,'Invalid event cursor');
+    const principal=principals.get(req);
+    if(security&&(!principal||!security.canDeliver(principal)))throw new DomainError(401,'Session validation expired; reconnect');
+    if(security&&streams.size>=32)throw new DomainError(429,'Event stream capacity reached');
+    if(security&&principal&&[...streamOwners.values()].filter(id=>id===principal.deviceId).length>=4)throw new DomainError(429,'Installation stream limit reached');
     let cursor=header.data;reply.hijack();
     reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff'});
     let closed=false;
-    const send=(event:AuditEvent)=>{if(!closed&&event.roomId===roomId&&event.id>cursor){cursor=event.id;if(reply.raw.writableLength>1024*1024){close();return;}reply.raw.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);}};
-    const beat=setInterval(()=>{if(!closed)reply.raw.write(': heartbeat\n\n');},15000);beat.unref();
-    const close=()=>{if(closed)return;closed=true;clearInterval(beat);store.events.off('event',send);streams.delete(close);reply.raw.end();};
-    streams.add(close);store.events.on('event',send);
+    const authorized=()=>!security||!!principal&&security.canDeliver(principal);
+    const send=(event:AuditEvent)=>{if(!closed&&event.roomId===roomId&&event.id>cursor){if(!authorized()){close(true);return;}const frame=`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;if(reply.raw.writableLength+(security?Buffer.byteLength(frame):0)>1024*1024){close(true);return;}cursor=event.id;reply.raw.write(frame);}};
+    const beat=setInterval(()=>{if(!closed){if(!authorized()){close(true);return;}reply.raw.write(': heartbeat\n\n');}},15000);beat.unref();
+    let renewing=false;
+    const watch=security&&principal?setInterval(()=>{
+      if(!authorized()){close(true);return;}
+      if(renewing)return;renewing=true;void security.renew(principal).catch(()=>close(true)).finally(()=>{renewing=false;});
+    },1000):undefined;watch?.unref();
+    const revoked=(id:string)=>{if(id===principal?.deviceId)close(true);};
+    const close=(abort=false)=>{if(closed)return;closed=true;clearInterval(beat);if(watch)clearInterval(watch);security?.events.off('revoked',revoked);store.events.off('event',send);streams.delete(close);streamOwners.delete(close);if(abort)reply.raw.destroy();else reply.raw.end();};
+    security?.events.on('revoked',revoked);
+    streams.add(close);if(principal)streamOwners.set(close,principal.deviceId);store.events.on('event',send);
     // Synchronous replay cannot race SQLite event insertion from this process.
     for(;;){const batch=store.replay(roomId,cursor);for(const event of batch)send(event);if(batch.length<500||closed)break;}
-    reply.raw.write(': connected\n\n');req.raw.on('close',close);
+    if(!closed)reply.raw.write(': connected\n\n');req.raw.on('close',close);
   });
   const webRoot=options.webRoot??resolve('dist/web');
   if(existsSync(resolve(webRoot,'index.html'))) {
@@ -118,5 +178,5 @@ export async function createApp(options:AppOptions={}) {
   }
   app.addHook('onClose',async()=>{for(const close of [...streams])close();await engine.stop();communications.close();store.close();});
   if(options.startScheduler!==false)engine.start();
-  return {app,store,registry,engine,broker,agents:engine.agents,communications};
+  return {app,store,registry,engine,broker,agents:engine.agents,communications,security};
 }

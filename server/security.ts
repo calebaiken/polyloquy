@@ -1,0 +1,113 @@
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { performance } from 'node:perf_hooks';
+import { createRemoteJWKSet, customFetch, jwtVerify, type JWTPayload } from 'jose';
+import { z } from 'zod';
+import { DomainError, Store } from './storage.js';
+
+export interface AgencyIdentity { id: string; protocolVersion: 1; epoch: string; accountId: string; workspaceId: string; issuer: string; subject: string }
+export interface DeviceGrant { id: string; clientId: string; epoch: string; state: 'active'|'revoked'; label: string; createdAt: string; revokedAt?: string; idpCleanup?: 'pending' }
+export interface OidcOptions { issuer: string; audience: string; introspectionClientId: string; introspectionSecret: string; mfaAcr?: string; /** Only injected by isolated tests; never read from environment. */ testLoopback?: boolean }
+export interface Principal { identity: AgencyIdentity; deviceId: string; claims: JWTPayload; token: string; freshUntil: number }
+const identityKey='agency-security-v1';
+const clientPattern=/^polyloquy-device-[a-zA-Z0-9_-]{16,80}$/;
+const denied=()=>new DomainError(401,'Authentication required or session unavailable');
+
+/** Local operator bootstrap is never an unauthenticated HTTP capability. */
+export function bootstrapOwner(store:Store,raw:unknown):AgencyIdentity {
+  const input=z.object({issuer:z.url(),subject:z.string().min(1).max(256)}).strict().parse(raw);
+  if(store.get('settings',identityKey))throw new DomainError(409,'Owner is already bound; use the explicit recovery procedure');
+  const identity:AgencyIdentity={id:randomUUID(),protocolVersion:1,epoch:randomUUID(),accountId:randomUUID(),workspaceId:randomUUID(),...input};
+  return store.tx(()=>{store.put('settings',{id:identityKey,identity});store.event('security.owner_bootstrapped',{agencyId:identity.id,accountId:identity.accountId});return identity;});
+}
+export function agencyIdentity(store:Store):AgencyIdentity|undefined{return store.get<{identity:AgencyIdentity}>('settings',identityKey)?.identity;}
+export function enrollOperatorDevice(store:Store,raw:unknown):DeviceGrant {
+  const input=z.object({clientId:z.string().regex(clientPattern),label:z.string().trim().min(1).max(80)}).strict().parse(raw);
+  const identity=agencyIdentity(store);if(!identity)throw new DomainError(409,'Bootstrap the owner first');
+  if(Number(store.db.prepare("SELECT COUNT(*) AS count FROM security_devices WHERE json_extract(data,'$.state')='active'").get()?.count)>=16)throw new DomainError(409,'Active installation limit reached; revoke an existing device first');
+  if(store.db.prepare('SELECT id FROM security_devices WHERE client_id=?').get(input.clientId))throw new DomainError(409,'Installation client ID has already been used');
+  const grant:DeviceGrant={id:randomUUID(),...input,epoch:identity.epoch,state:'active',createdAt:new Date().toISOString()};
+  return store.tx(()=>{store.db.prepare('INSERT INTO security_devices(id,client_id,data) VALUES(?,?,?)').run(grant.id,grant.clientId,JSON.stringify(grant));store.event('security.device_enrolled',{deviceId:grant.id,clientId:grant.clientId});return grant;});
+}
+export function resetSecurityEpoch(store:Store):AgencyIdentity {
+  const identity=agencyIdentity(store);if(!identity)throw new DomainError(409,'Owner is not bound');
+  return store.tx(()=>{
+    const next={...identity,epoch:randomUUID()};store.put('settings',{id:identityKey,identity:next});
+    for(const row of store.db.prepare('SELECT data FROM security_devices').all()){
+      const device=JSON.parse(String(row.data)) as DeviceGrant;
+      device.state='revoked';device.revokedAt=new Date().toISOString();device.idpCleanup='pending';
+      store.db.prepare('UPDATE security_devices SET data=? WHERE id=?').run(JSON.stringify(device),device.id);
+    }
+    store.event('security.epoch_reset',{agencyId:identity.id,epoch:next.epoch});return next;
+  });
+}
+
+/** The backend delegates cryptography/identity to JOSE + the configured Keycloak realm. */
+export class AgencySecurity {
+  readonly events=new EventEmitter();
+  readonly issuer:string;
+  private readonly keys:ReturnType<typeof createRemoteJWKSet>;
+  constructor(readonly store:Store,readonly options:OidcOptions){
+    let origin:URL;try{origin=new URL(options.issuer);}catch{throw new Error('OIDC issuer must be a canonical trusted HTTPS realm URL');}
+    if(origin.username||origin.password||origin.search||origin.hash||options.issuer.endsWith('/'))throw new Error('OIDC issuer must be a fixed canonical realm URL');
+    if(origin.protocol!=='https:'&&!(options.testLoopback&&origin.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(origin.hostname)))throw new Error('OIDC issuer requires trusted HTTPS');
+    if(!options.audience||!options.introspectionClientId||options.introspectionSecret.length<24)throw new Error('OIDC configuration is incomplete');
+    this.issuer=origin.href;
+    const identity=agencyIdentity(store);
+    if(!identity||identity.issuer!==this.issuer)throw new Error('Bind the owner to this issuer with the stopped-server operator command first');
+    this.keys=createRemoteJWKSet(new URL(`${this.issuer}/protocol/openid-connect/certs`),{timeoutDuration:3000,cacheMaxAge:600000,[customFetch]:(url,init)=>fetch(url,{...init,redirect:'error'})});
+  }
+  private grantByClient(clientId:string):DeviceGrant|undefined {
+    const row=this.store.db.prepare('SELECT data FROM security_devices WHERE client_id=?').get(clientId);return row?JSON.parse(String(row.data)) as DeviceGrant:undefined;
+  }
+  assertActive(principal:Principal){
+    const identity=agencyIdentity(this.store);const device=this.grantByClient(String(principal.claims.azp));
+    if(!identity||identity.id!==principal.identity.id||identity.epoch!==principal.identity.epoch||identity.subject!==principal.claims.sub||identity.issuer!==this.issuer||!device||device.id!==principal.deviceId||device.state!=='active'||device.epoch!==identity.epoch||Number(principal.claims.exp)*1000<=Date.now())throw denied();
+  }
+  assertBinding(principal:Principal,headers:Record<string,unknown>){
+    if(headers['x-polyloquy-agency']!==principal.identity.id||headers['x-polyloquy-epoch']!==principal.identity.epoch||headers['x-polyloquy-workspace']!==principal.identity.workspaceId)throw new DomainError(409,'Agency, restore epoch or workspace binding changed; pair and refresh authoritative state');
+  }
+  private async introspect(token:string,claims:JWTPayload):Promise<number>{
+    const started=performance.now();
+    try {
+      const response=await fetch(`${this.issuer}/protocol/openid-connect/token/introspect`,{method:'POST',redirect:'error',signal:AbortSignal.timeout(3000),headers:{'content-type':'application/x-www-form-urlencoded','authorization':`Basic ${Buffer.from(`${encodeURIComponent(this.options.introspectionClientId)}:${encodeURIComponent(this.options.introspectionSecret)}`).toString('base64')}`},body:new URLSearchParams({token,token_type_hint:'access_token'})});
+      if(!response.ok)throw denied();
+      const reader=response.body?.getReader();if(!reader)throw denied();
+      const chunks:Uint8Array[]=[];let size=0;
+      try{for(;;){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>32768){await reader.cancel();throw denied();}chunks.push(part.value);}}finally{reader.releaseLock();}
+      const value=JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string,unknown>;
+      if(value.active!==true||value.sub!==claims.sub||value.client_id!==claims.azp||value.exp!==claims.exp)throw denied();
+      if(performance.now()-started>=3000)throw denied();return started+5000;
+    }catch{throw denied();}
+  }
+  async authenticate(authorization:unknown):Promise<Principal>{
+    if(typeof authorization!=='string'||authorization.length>16384||!/^Bearer [A-Za-z0-9_.-]+$/.test(authorization))throw denied();
+    const token=authorization.slice(7);
+    try {
+      const {payload:claims,protectedHeader}=await jwtVerify(token,this.keys,{issuer:this.issuer,audience:this.options.audience,algorithms:['RS256'],requiredClaims:['iss','sub','aud','azp','iat','exp','jti','sid','typ','scope','acr','auth_time'],clockTolerance:0});
+      const identity=agencyIdentity(this.store);const now=Math.floor(Date.now()/1000);
+      if(claims.acr!==(this.options.mfaAcr??'2')||typeof claims.auth_time!=='number'||!Number.isInteger(claims.auth_time)||claims.auth_time<0||claims.auth_time>now)throw denied();
+      if(protectedHeader.typ!=='JWT'||claims.typ!=='Bearer'||claims.sub!==identity?.subject||typeof claims.azp!=='string'||!clientPattern.test(claims.azp)||typeof claims.scope!=='string'||!claims.scope.split(' ').includes('polyloquy:owner')||typeof claims.iat!=='number'||typeof claims.exp!=='number'||!Number.isInteger(claims.iat)||!Number.isInteger(claims.exp)||claims.iat>now+5||claims.exp-claims.iat>300||claims.exp<=claims.iat||typeof claims.jti!=='string'||!claims.jti||typeof claims.sid!=='string'||!claims.sid||claims.act!==undefined||claims.may_act!==undefined)throw denied();
+      const device=this.grantByClient(claims.azp);if(!identity||!device)throw denied();
+      const principal:Principal={identity,deviceId:device.id,claims,token,freshUntil:0};this.assertActive(principal);
+      principal.freshUntil=await this.introspect(token,claims);
+      this.assertActive(principal); // Revocation/restore can happen while introspection is in flight.
+      return principal;
+    }catch{throw denied();}
+  }
+  async renew(principal:Principal){this.assertActive(principal);const freshUntil=await this.introspect(principal.token,principal.claims);this.assertActive(principal);principal.freshUntil=freshUntil;}
+  canDeliver(principal:Principal){try{this.assertActive(principal);return performance.now()<principal.freshUntil;}catch{return false;}}
+  requireRecentMfa(principal:Principal){
+    const time=principal.claims.auth_time;const now=Math.floor(Date.now()/1000);
+    if(principal.claims.acr!==(this.options.mfaAcr??'2')||typeof time!=='number'||!Number.isInteger(time)||time>now||now-time>300)throw new DomainError(403,'Recent MFA reauthentication is required');
+  }
+  devices(){return {items:this.store.db.prepare("SELECT data FROM security_devices ORDER BY (json_extract(data,'$.state')='active') DESC,rowid DESC LIMIT 100").all().map(row=>JSON.parse(String(row.data)) as DeviceGrant),limit:100,historyTruncated:Number(this.store.db.prepare('SELECT COUNT(*) AS count FROM security_devices').get()?.count)>100};}
+  revoke(id:string,principal:Principal){
+    this.assertActive(principal);const row=this.store.db.prepare('SELECT data FROM security_devices WHERE id=?').get(id);if(!row)throw new DomainError(404,'Device not found');const device=JSON.parse(String(row.data)) as DeviceGrant;
+    if(device.state==='active'){
+      this.store.tx(()=>{device.state='revoked';device.revokedAt=new Date().toISOString();device.idpCleanup='pending';this.store.db.prepare('UPDATE security_devices SET data=? WHERE id=?').run(JSON.stringify(device),id);this.store.event('security.device_revoked',{deviceId:id,accountId:principal.identity.accountId,actorDeviceId:principal.deviceId,idpCleanup:'pending'});});
+      this.events.emit('revoked',id);
+    }
+    return {revoked:true,idpCleanup:'pending' as const};
+  }
+}

@@ -1,10 +1,20 @@
 # Polyloquy — current development status
 
-Updated: 2026-10-28 (America/New_York).
+Updated: 2026-11-06 (America/New_York).
 
-Authoritative target: one installed desktop/mobile application connected to a persistent AI R&D agency on a user-provided VPS. The server owns state, credentials and authorized execution independently of client lifecycle. React remains the development/admin interface; browser evidence is not native-device acceptance. The first private-cloud alpha goal remains active and incomplete.
+Authoritative target: one installed desktop/mobile application connected to a persistent AI R&D agency on a user-provided VPS. The server owns state, credentials and authorized execution independently of client lifecycle. React remains the development/admin interface; browser evidence is not native-device acceptance. The first private-cloud alpha remains incomplete.
 
-## Current verified increment
+## E1 implementation continuation — 2026-11-06
+
+The user directed continued Windows development, authorized repair of the existing Visual Studio C++ installation and renewed the approved E1 implementation work. iPhone and Linux acceptance explicitly remain open.
+
+[The first authenticated API/stream boundary](E1_BOUNDARY.md) is implemented: persistent agency/epoch/device grants, JOSE signature/claim/MFA checks, live confidential introspection, bound workspace headers, durable revocation/logout, synchronous admission, abortive stream expiry/revocation/backpressure, bounded management/admission and redacted audit records. Stopped-server operator commands bootstrap the existing IdP owner/enrollment/reset. Real Keycloak/PostgreSQL account/realm/PKCE/refresh/recovery, IdP cleanup, native login/OS storage and HTTPS deployment remain unimplemented or unverified follow-ups. This is not completed E1 or remote release acceptance.
+
+The Windows installer returned5007 because passive repair was not elevated; normal RunAs elevation then returned “The operation was canceled by the user.” No repair success or native build is claimed. A prepared administrator helper records repair/workload steps without restarting Windows. Current native-client source remains an unfinished local prototype, with retained Flutter controller timeout and widget resource failure; it is not part of the accepted E1 server source manifest.
+
+The new security suite expands the retained85 cases to96. The first complete96-case run passed tests/typecheck/builds but fresh audit found three moderate transitive advisories. Compatible lockfile updates resolved the audit findings; final verification and independent exact-source review are recorded with this increment, preserving earlier negative receipts. See [E1_BOUNDARY](E1_BOUNDARY.md) for exact scope and remaining gates.
+
+## Prior verified communication increment
 
 [Durable communication](AGENT_COMMUNICATION.md) adds typed passive inbox/outbox delivery, read state, explicit mock-task activation, owner-authorized agent relay, bounded causal lineages, linked asynchronous results and restart/read projection repair. Migration3 preserves legacy tables/data; all existing forum modes, providers, stable identities, frozen snapshots, budgets and exact-action approvals remain.
 
@@ -39,3 +49,7 @@ The separately named original specification remains unread; the user adopted the
 ## Next work
 
 See [ALPHA_PROGRESS](ALPHA_PROGRESS.md) for the active continuation ledger. Finish current actual browser review/publication, then implement the approved security boundary and a measured real native-client spike. Continue safe work around hardware/tooling gates and retain precise missing evidence. E1/E2/E3 and the full end-to-end installed-device scenario remain open.
+
+## Accepted E1 boundary component checks
+
+Fresh final verification:96/96 tests pass, no failures/skips/cancellations; strict typecheck, frontend/backend builds and full audit pass; audit0 vulnerabilities; all57 source/config/test hashes match. Raw final receipts remain under ignored docs/local/verification-e1-boundary-release. [Independent review](E1_BOUNDARY_REVIEW.md) is scoped to the local API/stream component. Real IdP/native/HTTPS/Linux/production acceptance remains open. The unfinished Flutter prototype remains outside this server publication slice.

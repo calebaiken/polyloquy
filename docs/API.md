@@ -27,3 +27,7 @@ Agent creation/update emits `agent.created`/`agent.updated` through the existing
 ## Durable communication alpha
 
 The scoped communication/delivery/task endpoints, strict typed mentions, passive read semantics, explicit mock-only activation, idempotency, recovery and event types are specified in [AGENT_COMMUNICATION](AGENT_COMMUNICATION.md). These local endpoints preserve the existing Host/Origin and exact-action tool boundary. E1 must add the approved owner/device/resource authorization before remote use.
+
+## Authenticated boundary increment
+
+[E1_BOUNDARY](E1_BOUNDARY.md) specifies opt-in OIDC mode and persisted downgrade refusal, session/device routes, mandatory MFA assurance, exact agency/epoch/workspace headers, introspection and revocation, stream limits/freshness/abort behavior and operator setup. Loopback binding remains. This local implementation still needs actual Keycloak, native and deployment acceptance before remote use.
