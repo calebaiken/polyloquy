@@ -15,7 +15,7 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 | User criterion | Current alpha status |
 |---|---|
 | A: reproducible isolated Linux server | Not yet verified; Docker absent and WSL reports not installed on this Windows host. |
-| B: approved, implemented security | Design approved, implementation/real-IdP tests remain. No auth/permission code changed in the inbox increment. |
+| B: approved, implemented security | Design approved. API/stream boundary component passes96 tests and independent9.0 review. Real Keycloak protocol increment follows; full native/production security remains open. |
 | C: installed desktop and mobile | Not yet verified; Flutter3.47.8/Dart3.13.7 initialized locally at pinned737ba8f885; analytics disabled. Doctor detects Windows, C++ tools and WindowsSDK but reports the Visual Studio installation incomplete. Real build/install remains to attempt. iOS/macOS toolchain/device access not established. |
 | D: durable addressable async communication | First mock-only inbox/task slice passes85-test full suite, independent source/recovery review9.0/10 and [actual compiled browser review](AGENT_COMMUNICATION_UI_REVIEW.md), all seven design dimensions above8.5. Broader autonomous/live-provider activation remains follow-up work. |
 | E: device convergence without duplicate inference | E0's process proof is historical; actual installed secure-device scenario remains open. |
@@ -45,3 +45,15 @@ Continue with actual Keycloak/PostgreSQL setup and protocol tests, enrollment/re
 This objective remains incomplete. An incomplete platform/security gate is not a completed alpha.
 
 Final E1 boundary component verification:96/96 tests, strict typecheck, both builds and audit0 passed with57 hashes. The initial API/stream slice can be committed independently of the unfinished Flutter source. Repair remains blocked by Windows administrator consent; the helper is prepared, and no installer operation is currently inferred running after the canceled elevation. Continue the actual IdP/native implementation without weakening the alpha definition.
+
+## 2026-11-06 — Real Keycloak protocol continuation
+
+The first E1 boundary was published privately at b3ab0c32d83126e7efaed49638c4cc4639829ced. Its57 source hashes still match the96-test/typecheck/build/audit0 receipt. The [real Keycloak protocol increment](KEYCLOAK_PROTOCOL.md) adds a credential-free26.8.2 realm/client profile, isolated Windows ZIP launcher and opt-in reference driver. A corrected run passes11 real-server scenarios, including actual MFA/PKCE, JOSE plus confidential introspection into the unchanged API, refresh/code replay, concurrency, standard POST logout/live-stream cutoff and client disable. Local fixture teardown verifies deletion by404. The final clean-launcher replay also passes11/11 with confirmed teardown; its live stream closes in1035ms. Separate independent review and final hashes are required for publication. Earlier helper-native-memory failure remains overallFAIL with an explicit recovery/cleanup follow-up.
+
+The test launcher uses verified portable JDK25.0.5+8/Keycloak26.8.2 packages, fresh ignored H2 storage and explicit127.0.0.1 binding. It changes no installed toolchain, and its generated fixture credential file is restricted to the current Windows user and SYSTEM. These are local protocol checks with an HTTP form driver; they do not prove system-browser/native login, native token rotation/recovery/storage, HTTPS, PostgreSQL or Linux operations. Failed intermediate diagnostics, the expired test-admin session and cleanup follow-up remain evidence rather than being overwritten.
+
+The owner has said they will run the prepared Visual Studio administrator repair. That reply is intent, not a completed installer result; fresh vswhere still reports incomplete/canceled until actual repair evidence changes it. Continue E1 while waiting, preserve the uncommitted Flutter source, and attempt a real Windows build only after the repair result is verified. iPhone and Linux acceptance stay open.
+
+Next security work: real PostgreSQL/HTTPS realm provisioning, one-use owner setup/recovery and narrow IdP administration for durable installation cleanup; native maintained OIDC integration, atomic protected token/cache storage, refresh serialization and fresh approval handling; full installed-device convergence/restart tests. Do not expose a port publicly or enable broader tools under this local approval.
+
+[Final independent protocol review](KEYCLOAK_PROTOCOL_REVIEW.md) passes9.0/10 for this precise local increment, with15 independent probes, all four candidate hashes and all57 retained baseline hashes matching. The HTTP form driver is an independent reference for interoperability, not the native product implementation. Its owned Java runtime was deliberately stopped after verification; no production shutdown/supervision acceptance is claimed.

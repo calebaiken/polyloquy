@@ -31,7 +31,7 @@ The existing checkout and private [calebaiken/polyloquy repository](https://gith
 | A1 stable identities | Delivered: room-scoped versioned profiles, same-model independent agents, reusable selection, immutable run snapshots and attributed history |
 | B inbox foundation / issue3 | Local mock-only implementation and85-test source acceptance; typed delivery is passive, each explicit activation admits one run, results never auto-activate |
 | E0 runtime/sync | Retained actual child-process proof passes: both clients exit, server finishes with zero HTTP connections/one invocation, reconnecting clients converge,17 events replay in6 pages and uncertain-response retry does not duplicate inference |
-| E1 / issue6 | Concrete design approved; security implementation/actual IdP acceptance remain open |
+| E1 / issue6 | Approved API/stream boundary component verified96/96 with independent9.0 review; real Keycloak protocol increment in progress. Native and production security acceptance remain open |
 | E2 / issue8 | Flutter3.47.8/Dart3.13.7 initialized at pinned737ba8f885; analytics disabled. Doctor detects Windows and existing C++/SDK but reports Visual Studio installation incomplete. No installed native app or actual iPhone acceptance yet |
 | E3 / issue9 | Docker/Podman absent; WSL reports not installed. Isolated Linux installation, supervision and recovery remain unverified |
 | Wider agency | Search/objectives, project integration, proactive monitors and broader coordination remain roadmap work |
@@ -53,3 +53,7 @@ See [ALPHA_PROGRESS](ALPHA_PROGRESS.md) for the active continuation ledger. Fini
 ## Accepted E1 boundary component checks
 
 Fresh final verification:96/96 tests pass, no failures/skips/cancellations; strict typecheck, frontend/backend builds and full audit pass; audit0 vulnerabilities; all57 source/config/test hashes match. Raw final receipts remain under ignored docs/local/verification-e1-boundary-release. [Independent review](E1_BOUNDARY_REVIEW.md) is scoped to the local API/stream component. Real IdP/native/HTTPS/Linux/production acceptance remains open. The unfinished Flutter prototype remains outside this server publication slice.
+
+## Real identity-server protocol evidence
+
+The [Keycloak protocol increment](KEYCLOAK_PROTOCOL.md) supplies an exact26.8.2 configuration profile and opt-in real-server reference driver. Eleven corrected scenarios pass on isolated Windows loopback/H2, including real password/TOTP, PKCE, API introspection, rotation/reuse/concurrency, standard RP-initiated POST logout with bounded stream closure and client disable. The final clean launcher replay also passes11/11 with teardown/404 confirmation and1035ms stream closure. Earlier native-memory failure is retained separately, with recovered fixture cleanup confirmed. [Independent final review](KEYCLOAK_PROTOCOL_REVIEW.md) passes9.0/10 for this component, with15 independent probes and exact hash/ACL correspondence. The prior57-file API baseline remains unchanged. This is not system-browser, protected-native-storage, PostgreSQL, HTTPS, iPhone, Linux, production or complete E1 acceptance. Windows Visual Studio repair awaits an actual successful administrator installer result.
