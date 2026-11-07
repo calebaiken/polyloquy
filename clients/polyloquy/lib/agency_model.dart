@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import 'agency_api.dart';
+import 'session_authorization.dart';
 
 String commandKey() => List.generate(
   20,
@@ -44,8 +45,7 @@ class AgencyModel extends ChangeNotifier {
   final Map<String, String> _drafts = {};
   final Map<String, String> _selectedAgents = {};
   final Map<String, _PendingSubmission> _pending = {};
-  String get draftScope =>
-      jsonEncode([_api?.origin.toString(), roomId, threadId]);
+  String get draftScope => jsonEncode([_api?.namespace, roomId, threadId]);
   String get draft => _drafts[draftScope] ?? '';
   String get agentId =>
       _selectedAgents[draftScope] ?? _pending[draftScope]?.agentId ?? '';
@@ -105,7 +105,7 @@ class AgencyModel extends ChangeNotifier {
 
   Future<void> connect(String origin) async {
     final next = AgencyApi(origin);
-    if (_api?.origin == next.origin) {
+    if (_api?.namespace == next.namespace) {
       next.close();
       await foreground();
       return;
@@ -125,6 +125,37 @@ class AgencyModel extends ChangeNotifier {
     notice = '';
     connected = false;
     // Cached intents are bounded and origin-scoped; another connection cannot retry them.
+    await refresh();
+  }
+
+  /// Security transitions clear every memory projection and uncertain intent.
+  /// They never send a cached approval, draft or authority change.
+  void clearConnection({String message = ''}) {
+    _generation++;
+    unawaited(_events?.cancel());
+    _events = null;
+    _reconnect?.cancel();
+    _debounce?.cancel();
+    _api?.close();
+    _api = null;
+    _reloadAgain = false;
+    _failures = 0;
+    connected = false;
+    roomId = '';
+    threadId = '';
+    snapshot = {};
+    _drafts.clear();
+    _pending.clear();
+    _selectedAgents.clear();
+    notice = message;
+    error = '';
+    _changed();
+  }
+
+  Future<void> connectSecure(AgencyAuthorization authorization) async {
+    final next = AgencyApi.secure(authorization);
+    clearConnection();
+    _api = next;
     await refresh();
   }
 
@@ -286,7 +317,7 @@ class AgencyModel extends ChangeNotifier {
     if (!canSubmit) return;
     final scope = draftScope;
     final command = _PendingSubmission(
-      origin: _api!.origin.toString(),
+      origin: _api!.namespace,
       threadId: threadId,
       agentId: agentId,
       agentLabel: selectedAgent?['label'] as String? ?? agentId,
@@ -304,7 +335,7 @@ class AgencyModel extends ChangeNotifier {
 
   Future<void> _sendPending(String scope, _PendingSubmission command) async {
     await action((api) async {
-      if (api.origin.toString() != command.origin) {
+      if (api.namespace != command.origin) {
         throw const AgencyException(
           'Return to the original connection to retry this request.',
         );

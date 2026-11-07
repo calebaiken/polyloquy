@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'session_authorization.dart';
+
 typedef Json = Map<String, dynamic>;
 
 class AgencyException implements Exception {
@@ -12,11 +14,15 @@ class AgencyException implements Exception {
   String toString() => message;
 }
 
-/// Prototype transport is deliberately loopback-only until E1 is integrated.
+/// Development transport stays loopback-only; secure connections require the
+/// separate trusted pairing and verified native-session authorization path.
 /// Nothing in this class stores provider keys, schedules work or retries writes.
 class AgencyApi {
   final Uri origin;
   final HttpClient _client;
+  final AgencyAuthorization? _authorization;
+  final String? _authNamespace;
+  final Object? _authContext;
   final Set<HttpClient> _eventClients = {};
   final Map<HttpClient, Completer<void>> _eventSignals = {};
   bool _closed = false;
@@ -24,9 +30,49 @@ class AgencyApi {
 
   AgencyApi(String address, {HttpClient? client})
     : origin = _validateOrigin(address),
+      _authorization = null,
+      _authNamespace = null,
+      _authContext = null,
       _client = client ?? HttpClient() {
     _client.connectionTimeout = const Duration(seconds: 10);
     _client.idleTimeout = const Duration(seconds: 10);
+  }
+
+  AgencyApi.secure(AgencyAuthorization authorization, {HttpClient? client})
+    : origin = authorization.pairing.origin,
+      _authorization = authorization,
+      _authNamespace = authorization.pairing.namespace,
+      _authContext = authorization.authorizationContext,
+      _client = client ?? HttpClient() {
+    _client.connectionTimeout = const Duration(seconds: 10);
+    _client.idleTimeout = const Duration(seconds: 10);
+  }
+  String get namespace => _authNamespace ?? origin.toString();
+  bool get authenticated => _authorization != null;
+  Future<AuthorizationStamp?> _authorize() async {
+    final authorization = _authorization;
+    if (authorization == null) return null;
+    void check() {
+      if (_closed ||
+          authorization.pairing.namespace != _authNamespace ||
+          authorization.authorizationContext != _authContext) {
+        throw const AgencyException(
+          'Agency connection changed; reconnect deliberately',
+        );
+      }
+    }
+
+    check();
+    final stamp = await authorization.authorize();
+    check();
+    stamp.assertCurrent();
+    return AuthorizationStamp(
+      Map<String, String>.unmodifiable(stamp.headers),
+      () {
+        check();
+        stamp.assertCurrent();
+      },
+    );
   }
 
   static Uri _validateOrigin(String address) {
@@ -58,20 +104,41 @@ class AgencyApi {
       throw const AgencyException('Invalid API path');
     }
     HttpClientRequest? pending;
+    AuthorizationStamp? stamp;
     try {
+      stamp = await _authorize();
+      stamp?.assertCurrent();
+      if (_closed) throw const AgencyException('Connection closed');
       pending = await _client
           .openUrl(method, origin.resolve(path))
           .timeout(const Duration(seconds: 10));
       pending.followRedirects = false;
+      if (_closed) {
+        pending.abort();
+        throw const AgencyException('Connection closed');
+      }
+      stamp?.assertCurrent();
+      stamp?.headers.forEach(pending.headers.set);
       if (body != null) {
         pending.headers.contentType = ContentType.json;
         pending.add(utf8.encode(jsonEncode(body)));
       }
+      stamp?.assertCurrent();
       final response = await pending.close().timeout(
         const Duration(seconds: 15),
       );
+      stamp?.assertCurrent();
+      if (response.statusCode == 401) {
+        pending.abort();
+        _authorization?.reject(401);
+        throw const AgencyException(
+          'Session unavailable or revoked. Sign in again.',
+          401,
+        );
+      }
       final chunks = <int>[];
       await for (final chunk in response.timeout(const Duration(seconds: 15))) {
+        stamp?.assertCurrent();
         if (chunks.length + chunk.length > maxResponseBytes) {
           pending.abort();
           throw const AgencyException(
@@ -86,7 +153,15 @@ class AgencyApi {
       } catch (_) {
         throw const AgencyException('Server returned malformed JSON');
       }
+      stamp?.assertCurrent();
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        if (response.statusCode == 401 ||
+            response.statusCode == 409 &&
+                result is Map &&
+                result['error'] ==
+                    'Agency, restore epoch or workspace binding changed; pair and refresh authoritative state') {
+          _authorization?.reject(response.statusCode);
+        }
         throw AgencyException(
           result is Map && result['error'] is String
               ? (result['error'] as String).substring(
@@ -97,6 +172,7 @@ class AgencyApi {
           response.statusCode,
         );
       }
+      stamp?.assertCurrent();
       return result;
     } on AgencyException {
       rethrow;
@@ -238,6 +314,9 @@ class AgencyApi {
     ]);
     try {
       if (isStopped()) return;
+      final stamp = await openingOrCanceled(_authorize());
+      if (isStopped()) return;
+      stamp?.assertCurrent();
       final path = Uri(
         path: '/api/events',
         queryParameters: {'roomId': roomId, 'after': '$after'},
@@ -252,12 +331,18 @@ class AgencyApi {
         opening.timeout(const Duration(seconds: 10)),
       );
       pending.followRedirects = false;
+      stamp?.assertCurrent();
+      stamp?.headers.forEach(pending.headers.set);
       final response = await openingOrCanceled(
         pending.close().timeout(const Duration(seconds: 15)),
       );
+      stamp?.assertCurrent();
       if (response.statusCode != 200 ||
           response.headers.contentType?.mimeType != 'text/event-stream') {
         pending.abort();
+        if (response.statusCode == 401 || response.statusCode == 409) {
+          _authorization?.reject(response.statusCode);
+        }
         throw const AgencyException('Event stream unavailable');
       }
       var cursor = after;
@@ -324,6 +409,7 @@ class AgencyApi {
           }
           if (id > cursor) {
             cursor = id;
+            stamp?.assertCurrent();
             yield id;
           }
         }

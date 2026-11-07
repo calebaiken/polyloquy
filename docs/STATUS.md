@@ -1,8 +1,18 @@
 # Polyloquy — current development status
 
-Updated: 2026-11-06 (America/New_York).
+Updated: 2026-11-07 (America/New_York).
 
 Authoritative target: one installed desktop/mobile application connected to a persistent AI R&D agency on a user-provided VPS. The server owns state, credentials and authorized execution independently of client lifecycle. React remains the development/admin interface; browser evidence is not native-device acceptance. The first private-cloud alpha remains incomplete.
+
+## Native authentication source increment — 2026-11-07
+
+The [native authentication component](NATIVE_AUTH.md) integrates trusted initial setup export, pinned OIDC code/S256 validation, exact owner/client/agency/epoch binding, exclusive protected refresh storage, explicit restore, authenticated API/events and local sign-out into the Flutter UI. Token-free pending markers precede single refresh exchanges; uncertain outcomes require interactive login. Ordinary app closure preserves an active protected refresh record. The local-grant logout result does not establish IdP cleanup; production retirement wiring remains absent/default-off.
+
+Fresh exact-source verification passes49 client cases in ten serial processes, static analysis with zero issues, four rendered state/layout checks and114 backend cases with no skipped/cancelled cases. Typecheck, both builds and npm audit0 pass against69 source/config/test/script hashes;32 compiled outputs match before/after. Actual isolated Windows Credential Manager checks pass11/11 with cleanup and source hashes before/after. Pub advisory queries found no indexed matches across68 locked hosted packages. See the [security component review](NATIVE_AUTH_REVIEW.md) and [independent design review](NATIVE_AUTH_DESIGN_REVIEW.md) for their separate methods and acceptance limits.
+
+The source now reveals auth outcomes automatically, distinguishes authentication from agency-data admission, handles late cancellation without stale success or disabled retry controls, and retains storage ownership until old flows/cancellation settle. Rendered390/1280 and390 at2x text checks use actual system text/MaterialIcons fonts, simulated keyboard input and visible-rectangle assertions. They are headless components, not installed Windows/iPhone, actual system-browser, assistive-service or native performance acceptance. The signed local-HTTP OIDC fixture uses the maintained library and actual Node/SQLite API, not Keycloak.
+
+Visual Studio still reports incomplete with no administrator-helper receipts. No UAC retry or OS security-setting change occurred. Real Windows repair/build/install/launch/browser, iPhone signing/Keychain/callback, native-library Keycloak compatibility, complete owner flows, encrypted persistent cache, owner enrollment/recovery, shared-SSO-root isolation, TLS/host operations and Linux recovery remain open. Earlier dependency, fixture, process-startup, resource, large-text and feedback failures remain retained. Full E1 and the alpha remain incomplete.
 
 ## E1 implementation continuation — 2026-11-06
 

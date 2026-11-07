@@ -4,11 +4,15 @@ import 'package:flutter/material.dart';
 
 import 'agency_api.dart';
 import 'agency_model.dart';
+import 'agency_pairing.dart';
+import 'native_credential_store.dart';
+import 'native_session.dart';
 
 void main() => runApp(const PolyloquyApp());
 
 class PolyloquyApp extends StatelessWidget {
-  const PolyloquyApp({super.key});
+  final NativeSession Function(void Function())? sessionFactory;
+  const PolyloquyApp({super.key, this.sessionFactory});
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Polyloquy',
@@ -30,18 +34,32 @@ class PolyloquyApp extends StatelessWidget {
         border: OutlineInputBorder(),
       ),
       filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(minimumSize: const Size(44, 48)),
+        style: FilledButton.styleFrom(minimumSize: const Size(44, 48)).copyWith(
+          side: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.focused)
+                ? const BorderSide(color: Color(0xff121115), width: 2)
+                : null,
+          ),
+        ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(minimumSize: const Size(44, 48)),
+        style: OutlinedButton.styleFrom(minimumSize: const Size(44, 48))
+            .copyWith(
+              side: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.focused)
+                    ? const BorderSide(color: Color(0xfff3eee6), width: 2)
+                    : null,
+              ),
+            ),
       ),
     ),
-    home: const AgencyScreen(),
+    home: AgencyScreen(sessionFactory: sessionFactory),
   );
 }
 
 class AgencyScreen extends StatefulWidget {
-  const AgencyScreen({super.key});
+  final NativeSession Function(void Function())? sessionFactory;
+  const AgencyScreen({super.key, this.sessionFactory});
   @override
   State<AgencyScreen> createState() => _AgencyScreenState();
 }
@@ -51,6 +69,14 @@ class _AgencyScreenState extends State<AgencyScreen>
   final model = AgencyModel();
   final origin = TextEditingController(text: 'http://127.0.0.1:4317');
   final draft = TextEditingController();
+  final setup = TextEditingController();
+  NativeSession? _native;
+  bool _signing = false;
+  String _authError = '', _authNotice = '';
+  String _authStatus = '';
+  final _authFeedbackKey = GlobalKey();
+  int? _observingIdleAction;
+  int _authAction = 0;
   int tab = 0;
   @override
   void initState() {
@@ -80,9 +106,143 @@ class _AgencyScreenState extends State<AgencyScreen>
     WidgetsBinding.instance.removeObserver(this);
     model.removeListener(changed);
     model.dispose();
+    _authAction++;
+    unawaited(_native?.dispose().catchError((Object _) {}));
+    setup.dispose();
     origin.dispose();
     draft.dispose();
     super.dispose();
+  }
+
+  void _sessionInvalidated() {
+    _authNotice = '';
+    _authError =
+        _native?.cleanupWarning ??
+        (_signing ? '' : 'Session ended. Sign in again.');
+    model.clearConnection();
+    _showAuthFeedback(_authAction);
+  }
+
+  void _showAuthFeedback(int action) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || action != _authAction) return;
+      _observeSessionIdle(action);
+      final feedback = _authFeedbackKey.currentContext;
+      if (feedback != null) {
+        unawaited(
+          Scrollable.ensureVisible(
+            feedback,
+            alignment: 0.1,
+          ).catchError((Object _) {}),
+        );
+      }
+    });
+  }
+
+  void _observeSessionIdle(int action) {
+    final session = _native;
+    if (session == null || !session.busy || _observingIdleAction == action) {
+      return;
+    }
+    _observingIdleAction = action;
+    unawaited(
+      session
+          .waitForIdle()
+          .then((_) {
+            // Refresh current controls only; old results never change status/authority.
+            if (mounted && identical(session, _native)) setState(() {});
+          })
+          .catchError((Object _) {})
+          .whenComplete(() {
+            if (_observingIdleAction == action) _observingIdleAction = null;
+          }),
+    );
+  }
+
+  NativeSession _nativeSession() => _native ??=
+      (widget.sessionFactory?.call(_sessionInvalidated) ??
+      NativeSession(
+        nativeCredentialStore(),
+        onInvalidated: _sessionInvalidated,
+      ));
+  Future<void> _signIn({bool resume = false}) async {
+    final action = ++_authAction;
+    setState(() {
+      _signing = true;
+      _authError = '';
+      _authNotice = '';
+      _authStatus = resume ? 'Restoring the protected agency session…' : 'Signing in with your browser… Complete the browser step, or cancel below.';
+    });
+    _showAuthFeedback(action);
+    try {
+      final pairing = resume ? null : AgencyPairing.parse(setup.text.trim());
+      final session = _nativeSession();
+      if (resume) {
+        await session.restore();
+      } else {
+        await session.login(pairing!);
+      }
+      if (!mounted || action != _authAction) return;
+      setState(() => _authStatus = 'Loading authoritative agency data…');
+      await model.connectSecure(session);
+      if (!mounted || action != _authAction) return;
+      setState(() {
+        if (!session.signedIn) {
+          _authError =
+              'Session ended while loading agency data. Sign in again.';
+        } else if (!model.connected) {
+          _authNotice = 'Sign-in verified. Agency data is unavailable; use Refresh to retry loading it.';
+        } else {
+          _authNotice = 'Signed in to ${session.pairing.origin.host}.';
+        }
+      });
+    } catch (error) {
+      if (mounted && action == _authAction) {
+        setState(
+          () => _authError = error is AuthFailure
+              ? error.message
+              : 'Sign-in unavailable. Check your setup and unlock your device.',
+        );
+      }
+    } finally {
+      if (mounted && action == _authAction) {
+        setState(() => _signing = false);
+        _showAuthFeedback(action);
+      }
+    }
+  }
+
+  Future<void> _signOut() async {
+    final action = ++_authAction;
+    setState(() {
+      _signing = true;
+      _authError = '';
+      _authNotice = '';
+      _authStatus =
+          'Clearing this local session and checking agency revocation…';
+    });
+    _showAuthFeedback(action);
+    try {
+      final confirmed = await _native?.logout() ?? false;
+      if (!mounted || action != _authAction) return;
+      model.clearConnection();
+      setState(
+        () => _authNotice = confirmed
+            ? 'Signed out locally. This installation is revoked on the agency.'
+            : 'Signed out locally. Remote revocation is unconfirmed; use another owner device or your operator to revoke this installation.',
+      );
+    } catch (_) {
+      if (!mounted || action != _authAction) return;
+      model.clearConnection();
+      setState(
+        () => _authError = 'Session stopped. Protected storage could not be cleared; retry local sign-out.',
+      );
+    } finally {
+      if (mounted && action == _authAction) {
+        setState(() => _signing = false);
+        _showAuthFeedback(action);
+      }
+    }
   }
 
   Future<void> nameDialog(
@@ -390,7 +550,89 @@ class _AgencyScreenState extends State<AgencyScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const Text(
-          'LOCAL NATIVE SPIKE · authentication not integrated',
+          'Private agency',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Use setup from your own server. Sign-in opens your system browser; provider keys stay on the agency.',
+        ),
+        const SizedBox(height: 12),
+        if (_authError.isNotEmpty || _authNotice.isNotEmpty || _signing)
+          Padding(
+            key: _authFeedbackKey,
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                _signing
+                    ? _authStatus
+                    : _authError.isNotEmpty
+                    ? _authError
+                    : _authNotice,
+                style: TextStyle(
+                  color: _authError.isNotEmpty
+                      ? Theme.of(context).colorScheme.error
+                      : Theme.of(context).colorScheme.onSurface,
+                ),
+              ),
+            ),
+          ),
+        if (_native?.signedIn != true)
+          TextField(
+            controller: setup,
+            minLines: 2,
+            maxLines: 4,
+            enabled: !_signing && _native?.busy != true,
+            decoration: const InputDecoration(
+              labelText: 'Private agency setup',
+            ),
+          ),
+        if (_native?.signedIn == true)
+          Text('Signed in · ${_native!.pairing.origin.host}'),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            if (_native?.signedIn != true)
+              FilledButton(
+                onPressed: _signing || model.busy || _native?.busy == true
+                    ? null
+                    : () => _signIn(),
+                child: const Text('Sign in with browser'),
+              ),
+            if (_native?.signedIn != true)
+              OutlinedButton(
+                onPressed: _signing || model.busy || _native?.busy == true
+                    ? null
+                    : () => _signIn(resume: true),
+                child: const Text('Resume saved agency'),
+              ),
+            if (_native != null)
+              OutlinedButton(
+                onPressed: () => _signOut(),
+                child: Text(
+                  _signing
+                      ? 'Cancel sign-in / sign out'
+                      : 'Sign out and clear local data',
+                ),
+              ),
+          ],
+        ),
+        if (_native != null) ...[
+          const SizedBox(height: 8),
+          const Text(
+            'Sign-out immediately clears unsent drafts and pending request references on this app. Server work continues.',
+          ),
+        ],
+        const SizedBox(height: 12),
+        const Text(
+          'Development preview · native browser, storage and installation acceptance remain open. Actions remain limited to mock agents.',
+        ),
+        const Divider(height: 32),
+        const Text(
+          'LOCAL DEVELOPMENT · mock agents only',
           style: TextStyle(
             color: Color(0xffe0ba76),
             fontWeight: FontWeight.bold,
@@ -398,12 +640,12 @@ class _AgencyScreenState extends State<AgencyScreen>
         ),
         const SizedBox(height: 8),
         const Text(
-          'Loopback development server only. Secure remote pairing, encrypted persistent cache and full mobile parity remain open gates.',
+          'Use a loopback development server without signing in. Encrypted persistent cache and full mobile parity remain open gates.',
         ),
         const SizedBox(height: 16),
         TextField(
           controller: origin,
-          enabled: !model.busy,
+          enabled: !model.busy && !_signing && _native?.signedIn != true,
           keyboardType: TextInputType.url,
           decoration: const InputDecoration(labelText: 'Local agency origin'),
         ),
@@ -413,7 +655,11 @@ class _AgencyScreenState extends State<AgencyScreen>
           runSpacing: 8,
           children: [
             FilledButton(
-              onPressed: model.busy
+              onPressed:
+                  model.busy ||
+                      _signing ||
+                      _native?.signedIn == true ||
+                      _native?.busy == true
                   ? null
                   : () async {
                       try {
@@ -446,22 +692,20 @@ class _AgencyScreenState extends State<AgencyScreen>
   );
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Polyloquy'),
-      bottom: const PreferredSize(
-        preferredSize: Size.fromHeight(28),
-        child: Padding(
-          padding: EdgeInsets.only(bottom: 8),
-          child: Text('Your AI R&D agency, always online.'),
-        ),
-      ),
-    ),
+    appBar: AppBar(title: const Text('Polyloquy')),
     body: LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 960;
         final content = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: Text(
+                'Your AI R&D agency, always online.',
+                textAlign: TextAlign.center,
+              ),
+            ),
             connection(),
             if (!wide) card(navigation()),
             if (model.error.isNotEmpty)

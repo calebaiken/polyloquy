@@ -15,7 +15,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Polyloquy'), findsOneWidget);
         expect(
-          find.textContaining('authentication not integrated'),
+          find.textContaining('installation acceptance remain open'),
           findsOneWidget,
         );
         expect(find.textContaining('Disconnected'), findsOneWidget);
