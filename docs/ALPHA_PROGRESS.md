@@ -15,11 +15,11 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 | User criterion | Current alpha status |
 |---|---|
 | A: reproducible isolated Linux server | Not yet verified; Docker absent and WSL reports not installed on this Windows host. |
-| B: approved, implemented security | Design approved. API/stream boundary component passes96 tests and independent9.0 review. Real Keycloak protocol increment follows; full native/production security remains open. |
+| B: approved, implemented security | Design approved. API/stream boundary96 tests, Keycloak/H2 protocol11/11 and Windows/PostgreSQL protocol13/13, each with independent9.0 component review. Host-network isolation inconclusive; full native/production security remains open. |
 | C: installed desktop and mobile | Not yet verified; Flutter3.47.8/Dart3.13.7 initialized locally at pinned737ba8f885; analytics disabled. Doctor detects Windows, C++ tools and WindowsSDK but reports the Visual Studio installation incomplete. Real build/install remains to attempt. iOS/macOS toolchain/device access not established. |
 | D: durable addressable async communication | First mock-only inbox/task slice passes85-test full suite, independent source/recovery review9.0/10 and [actual compiled browser review](AGENT_COMMUNICATION_UI_REVIEW.md), all seven design dimensions above8.5. Broader autonomous/live-provider activation remains follow-up work. |
-| E: device convergence without duplicate inference | E0's process proof is historical; actual installed secure-device scenario remains open. |
-| F: regression/recovery | All77 retained cases plus8 new cases pass85/85 with no failures/skips/cancellations. Typecheck384MB, both builds and audit0 pass;54 source hashes match. Earlier OOM receipts remain preserved separately. |
+| E: device convergence without duplicate inference | E0's process proof is historical; unfinished Flutter source89ca6b4 adds actual two-Dart-client/Node/SQLite mock interoperability. Actual installed secure-device scenario remains open. |
+| F: regression/recovery | Recorded server baseline96/96, strict typecheck, both builds, audit0 and57 hashes; later source correspondence is not a full-suite rerun. Client source has14 cases in3 serial fresh processes, analysis0 and7 independent HTTP probes; installed recovery remains open. Earlier OOM receipts remain preserved separately. |
 | G/H/I: docs, GitHub and review | In progress; records retain implemented/verified/planned/blocked distinctions. |
 
 Initial measured resource sample: roughly 1.4 GB physical RAM available, 8.5 GB disk free; subsequent Windows commit availability roughly 0.6 GB. Serial bounded validation is required. Do not kill unowned processes or delete durable evidence to obtain headroom.
@@ -28,10 +28,10 @@ The first full inbox attempt passed80/81; the legacy-v1 test's artificial schema
 
 ## Continuation instructions
 
-- Browser review is complete: real desktop1280/mobile390 controls, keyboard activation, scoped drafts and exact agent relay passed, with two completed runs/two invocations, zero console errors and no horizontal overflow. Publish verified inbox/security-approval records to the same private main branch. Do not close E1/E2/E3 or the alpha goal based on that commit.
-- Implement the approved E1 design incrementally with maintained OIDC/JWT components, persistent agency/epoch/device grants and fail-closed route/stream authorization. Keep default loopback protections and model/tool controls. Pin and exercise an actual IdP; JWT fixture tests alone do not establish rotation/revocation behavior.
-- Build a real shared Flutter client spike in this repository, then attempt native Windows build/install. Investigate the incomplete existing Visual Studio through observed build failures before declaring it a hard gate. iOS requires actual authorized macOS/Xcode/signing/device access; an optional question about existing hardware/Linux access is pending.
-- Docker/Podman/WSL are unavailable. Plan/test portable Linux operations when an isolated environment is available; avoid purchasing/provisioning or enabling a public port without approval. Existing Java23.0.1 is present, PostgreSQL binaries are absent; verify actual supported IdP runtime requirements before reuse.
+- Preserve the privately published inbox, E1 boundary, real Keycloak profile/protocol and unfinished Flutter source. Keep revision-linked reports and remote readback current; do not close E1/E2/E3 or the alpha goal based on a component commit.
+- Build on the reviewed13-case Windows/PostgreSQL component with trusted transport/host isolation, one-use owner setup/recovery, narrow IdP administration and durable cleanup. Preserve default loopback protections, model/tool controls and the existing57-file API baseline. HTTP reference-driver results do not establish native behavior.
+- Extend the shared Flutter source with maintained native OIDC/protected storage after checking platform/library requirements. The owner intends to run the prepared C++ repair; verify actual receipts/inventory before native Windows build/install. iOS requires actual authorized macOS/Xcode/signing/device access.
+- Docker/Podman/WSL remain unavailable. Linux operations need a proper isolated environment; avoid purchases/provisioning or public ports without approval. Pinned portable JDK25.0.5+8, Keycloak26.8.2 and PostgreSQL18.6 packages are verified locally. An isolated Windows database check does not establish Linux operations.
 - Local SDK lives outside the app repository in the workspace tooling directory; invoke it by explicit path without modifying global PATH. Resource headroom varies sharply. Run heavy work serially; preserve logs, stop only owned fixtures and retain all implementation/acceptance distinctions.
 
 ## 2026-11-06 — Windows continuation and approved E1 implementation

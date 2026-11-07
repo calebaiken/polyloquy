@@ -7,10 +7,13 @@ import { jwtVerify, createRemoteJWKSet } from 'jose';
 import { realmProfile, ownerScope, installationClient, introspectionClient, apiClientId, keycloakVersion } from './keycloak-profile.mjs';
 
 const check = (condition, message) => { if (!condition) { const error = Error(message); error.safeMessage = message; throw error; } };
-check(process.argv[2] === '--loopback-lab' && process.argv.length === 4, 'Explicit --loopback-lab and bootstrap credential file required');
+check(['--loopback-lab', '--postgres-lab'].includes(process.argv[2]) && process.argv.length === 4, 'Explicit lab mode and bootstrap credential file required');
+const postgresMode = process.argv[2] === '--postgres-lab';
 const base = 'http://127.0.0.1:18181';
 const credentials = JSON.parse(readFileSync(resolve(process.argv[3]), 'utf8'));
 check(typeof credentials.username === 'string' && typeof credentials.password === 'string', 'Invalid local bootstrap credential file');
+check(postgresMode ? credentials.database?.mode === 'postgresql' : !credentials.database, 'Lab mode does not match bootstrap database binding');
+const postgres = postgresMode ? (await import('./postgres-lab.mjs')).postgresLab(resolve(process.argv[3])) : undefined;
 const realm = `polyloquy-e1-${randomUUID()}`;
 const issuer = `${base}/realms/${realm}`;
 const redirect = 'http://127.0.0.1:18282/callback';
@@ -20,9 +23,9 @@ const receiptRoot = resolve('docs/local', `keycloak-lab-${new Date().toISOString
 mkdirSync(receiptRoot, { recursive: false });
 const report = { startedAt: new Date().toISOString(), realm, version: keycloakVersion,
   evidenceClass: 'actual Keycloak with HTTP form driver and real Polyloquy API; not native or production',
-  transport: 'loopback HTTP', database: 'isolated H2 dev-file; PostgreSQL acceptance OPEN',
-  sourceFiles: Object.fromEntries(['scripts/keycloak-profile.mjs', 'scripts/verify-keycloak.mjs', 'server/security.ts', 'server/app.ts'].map(file => [file, createHash('sha256').update(readFileSync(file)).digest('hex')])),
-  checks: [], cleanup: 'not attempted', remaining: ['PostgreSQL', 'trusted HTTPS', 'system browser and native client', 'OS credential/cache storage', 'iPhone', 'isolated Linux operations'] };
+  transport: 'loopback HTTP', database: postgresMode ? 'actual isolated PostgreSQL18.6, verified by SQL realm/pool readback; not production' : 'isolated H2 dev-file; PostgreSQL acceptance OPEN',
+  sourceFiles: Object.fromEntries(['scripts/keycloak-profile.mjs', 'scripts/verify-keycloak.mjs', 'server/security.ts', 'server/app.ts', ...(postgresMode ? ['scripts/postgres-lab.mjs', 'scripts/start-keycloak-postgres-lab.ps1'] : [])].map(file => [file, createHash('sha256').update(readFileSync(file)).digest('hex')])),
+  checks: [], cleanup: 'not attempted', remaining: [...(postgresMode ? ['production PostgreSQL operations, TLS and backup/restore'] : ['PostgreSQL']), 'trusted HTTPS', 'system browser and native client', 'OS credential/cache storage', 'iPhone', 'isolated Linux operations'] };
 function save() { writeFileSync(join(receiptRoot, 'report.json'), JSON.stringify(report, null, 2)); }
 save();
 async function caseOf(name, method) {
@@ -176,6 +179,10 @@ try {
     ownerId = (await admin(`realms/${realm}/users?username=owner&exact=true`))[0].id;
     return { observedVersion: info.systemInfo.version, registration: false, accessSeconds: 300, idleSeconds: 86400, absoluteSeconds: 2592000, refreshReuse: 0, nativeClient: 'public, exact callback, S256, minimum ACR2, no alternate grants' };
   });
+  if (postgres) {
+    await caseOf('actual PostgreSQL realm persistence, constrained role and bounded JDBC pool', () => postgres.inspect(realm, 1));
+    await caseOf('actual PostgreSQL rejects wrong password and cluster role creation', () => postgres.refusedAuthority());
+  }
   let first;
   await caseOf('actual password plus TOTP enrollment, PKCE code, signed nonce and MFA claims', async () => {
     const auth = await authorization(); const response = await exchange(auth); check(response.status === 200, 'Code exchange failed'); first = response.json();
@@ -290,7 +297,9 @@ finally {
       check(/^polyloquy-e1-[a-f0-9-]{36}$/.test(realm), 'Refuse nonfixture realm cleanup');
       await admin(`realms/${realm}`, 'DELETE');
       const after = await request(`${base}/admin/realms/${realm}`, { headers: { authorization: `Bearer ${adminToken}` } });
-      check(after.status === 404, 'Fixture deletion not confirmed'); report.cleanup = 'PASS: created disposable realm deleted; absence confirmed';
+      check(after.status === 404, 'Fixture deletion not confirmed');
+      if (postgres) report.postgresCleanup = await postgres.inspect(realm, 0);
+      report.cleanup = 'PASS: created disposable realm deleted; absence confirmed' + (postgres ? ' through HTTP and PostgreSQL SQL readback' : '');
     } catch (error) { report.cleanup = 'FAIL: temporary fixture realm retained or absence unconfirmed; trusted operator cleanup required'; report.cleanupFailure = error.safeMessage ?? 'Identity transport/response unavailable; no credential-bearing details recorded'; report.result = 'FAIL'; process.exitCode = 1; }
   }
   report.finishedAt = new Date().toISOString(); save(); console.log(JSON.stringify({ result: report.result, checks: report.checks.map(({ name, status }) => ({ name, status })), cleanup: report.cleanup, report: join(receiptRoot, 'report.json') }));

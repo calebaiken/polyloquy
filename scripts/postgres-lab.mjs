@@ -1,0 +1,76 @@
+// Read-only PostgreSQL evidence and refused-authority probes for the disposable Windows lab.
+// Credentials are child environment values, never process arguments or report fields.
+import { readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, relative, isAbsolute } from 'node:path';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+
+const ensure = (condition, message) => { if (!condition) throw Error(message); };
+export function postgresLab(bootstrapPath) {
+  ensure(process.platform === 'win32', 'This fixture requires Windows');
+  const root = realpathSync(dirname(bootstrapPath));
+  ensure(/^keycloak-postgres-runtime-[a-f0-9-]{36}$/.test(root.split(/[\\/]/).at(-1)), 'Not a disposable PostgreSQL fixture');
+  const within = path => {
+    const actual = realpathSync(path), tail = relative(root, actual);
+    ensure(tail && !tail.startsWith('..') && !isAbsolute(tail), 'Fixture path escaped its private root');
+    return actual;
+  };
+  const config = JSON.parse(readFileSync(within(bootstrapPath), 'utf8')).database;
+  ensure(config?.mode === 'postgresql' && config.version === '18.6' && config.host === '127.0.0.1' && config.port === 15432 &&
+    config.name === 'polyloquy_identity_lab' && config.username === 'polyloquy_identity' && config.applicationName === 'polyloquy-keycloak-lab', 'Unexpected PostgreSQL fixture binding');
+  const executable = within(join(root, 'database/pgsql/bin/psql.exe'));
+  const { password } = JSON.parse(readFileSync(within(join(root, 'postgres-credential.json')), 'utf8'));
+  ensure(typeof password === 'string' && /^[a-f0-9]{64}$/.test(password), 'Malformed synthetic database credential');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('PG')));
+  Object.assign(env, { PGPASSWORD: password, PGCONNECT_TIMEOUT: '5', PGSSLMODE: 'disable', PGAPPNAME: 'polyloquy-postgres-verifier' });
+  const args = ['-X', '-w', '-h', config.host, '-p', String(config.port), '-U', config.username, '-d', config.name, '-At', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose'];
+  function execute(sql, overrides = {}) {
+    return new Promise(resolve => {
+      const child = execFile(executable, args, { env: { ...env, ...overrides }, timeout: 15000, maxBuffer: 131072, windowsHide: true }, (error, stdout, stderr) => {
+        resolve({ ok: !error, code: error?.code, stdout: stdout.trim(), stderr });
+      });
+      child.stdin.on('error', () => {}); child.stdin.end(sql + '\n');
+    });
+  }
+  async function query(sql) {
+    const result = await execute(sql);
+    ensure(result.ok, 'PostgreSQL readback failed; raw credential-bearing diagnostics suppressed');
+    try { return JSON.parse(result.stdout); } catch { throw Error('Malformed PostgreSQL readback'); }
+  }
+  return {
+    async inspect(realm, expectedRows) {
+      ensure(/^polyloquy-e1-[a-f0-9-]{36}$/.test(realm) && [0, 1].includes(expectedRows), 'Refuse nonfixture realm readback');
+      const result = await query(`SELECT json_build_object(
+        'version', current_setting('server_version'), 'serverAddress', inet_server_addr(), 'serverPort', inet_server_port(),
+        'database', current_database(), 'user', current_user, 'listen', current_setting('listen_addresses'),
+        'passwordEncryption', current_setting('password_encryption'), 'maxConnections', current_setting('max_connections'),
+        'fsync', current_setting('fsync'), 'synchronousCommit', current_setting('synchronous_commit'), 'fullPageWrites', current_setting('full_page_writes'), 'readOnly', current_setting('transaction_read_only'),
+        'superuser', r.rolsuper, 'createDb', r.rolcreatedb, 'createRole', r.rolcreaterole, 'replication', r.rolreplication, 'bypassRls', r.rolbypassrls,
+        'databaseOwner', (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()),
+        'realmRows', (SELECT count(*) FROM public.realm WHERE name = '${realm}'),
+        'schemaTables', (SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'),
+        'keycloakConnections', (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND usename = current_user AND application_name = 'polyloquy-keycloak-lab'),
+        'tls', (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()))
+        FROM pg_roles r WHERE r.rolname = current_user;`);
+      ensure(/^18\.6(?:\s|$)/.test(result.version) && result.serverAddress === config.host && result.serverPort === config.port &&
+        result.database === config.name && result.user === config.username && result.databaseOwner === config.username, 'PostgreSQL server or database binding mismatch');
+      ensure(result.listen === config.host && result.passwordEncryption === 'scram-sha-256' && result.maxConnections === '12' &&
+        result.fsync === 'on' && result.synchronousCommit === 'on' && result.fullPageWrites === 'on' && result.readOnly === 'off', 'Unexpected PostgreSQL durability or listener settings');
+      ensure(['superuser', 'createDb', 'createRole', 'replication', 'bypassRls'].every(key => result[key] === false), 'Keycloak database role has excessive cluster authority');
+      ensure(result.realmRows === expectedRows && result.schemaTables > 50 && result.keycloakConnections >= 1 && result.keycloakConnections <= 3 && result.tls === false, 'Keycloak data/pool not observed in the bound loopback PostgreSQL database');
+      return result;
+    },
+    async refusedAuthority() {
+      const wrong = await execute('SELECT 1;', { PGPASSWORD: 'deliberately-wrong-fixture-password' });
+      ensure(!wrong.ok && /password authentication failed/i.test(wrong.stderr), 'Wrong PostgreSQL password was not explicitly refused');
+      const role = `polyloquy_forbidden_${randomUUID().replaceAll('-', '')}`;
+      const before = await query(`SELECT json_build_object('roles', count(*)) FROM pg_roles WHERE rolname = '${role}';`);
+      ensure(before.roles === 0, 'Random forbidden-role fixture already exists');
+      const privilege = await execute(`BEGIN; CREATE ROLE ${role} NOSUPERUSER; ROLLBACK;`);
+      const after = await query(`SELECT json_build_object('roles', count(*)) FROM pg_roles WHERE rolname = '${role}';`);
+      ensure(after.roles === 0, 'Forbidden-role probe left a cluster role');
+      ensure(!privilege.ok && /42501/.test(privilege.stderr) && /permission denied to create role/i.test(privilege.stderr), 'Keycloak role creation was not explicitly refused for insufficient privilege');
+      return { wrongPassword: 'rejected by password authentication', createRole: 'permission denied, SQLSTATE42501', probeRoleRowsBefore: 0, probeRoleRowsAfter: 0, rollbackProtected: true, passwordFallback: false };
+    },
+  };
+}
