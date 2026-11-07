@@ -63,6 +63,10 @@ export class Store {
       this.db.exec('CREATE TABLE security_devices(id TEXT PRIMARY KEY,client_id TEXT NOT NULL UNIQUE,data TEXT NOT NULL CHECK(json_valid(data)))');
       this.db.prepare('INSERT INTO migrations VALUES(4,?)').run(new Date().toISOString());
     });
+    if (Number(row?.version ?? 0) < 5) this.tx(() => {
+      this.db.exec("CREATE TABLE security_cleanup(device_id TEXT PRIMARY KEY REFERENCES security_devices(id),data TEXT NOT NULL CHECK(json_valid(data))); CREATE INDEX security_cleanup_due ON security_cleanup(json_extract(data,'$.state'),json_extract(data,'$.nextAttemptAt')); CREATE UNIQUE INDEX security_devices_idp_binding ON security_devices(json_extract(data,'$.idpClientId')) WHERE json_extract(data,'$.idpClientId') IS NOT NULL;");
+      this.db.prepare('INSERT INTO migrations VALUES(5,?)').run(new Date().toISOString());
+    });
   }
   tx<T>(fn: () => T): T {
     if (this.transactionDepth) return fn();

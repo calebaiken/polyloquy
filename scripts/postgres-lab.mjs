@@ -38,6 +38,11 @@ export function postgresLab(bootstrapPath) {
     try { return JSON.parse(result.stdout); } catch { throw Error('Malformed PostgreSQL readback'); }
   }
   return {
+    async clientSessionCounts(clientIds) {
+      ensure(Array.isArray(clientIds)&&clientIds.length>=1&&clientIds.length<=16&&clientIds.every(id=>typeof id==='string'&&/^[a-f0-9-]{36}$/.test(id)), 'Refuse unbounded or malformed client-session readback');
+      const rows=clientIds.map(id=>`('${id}')`).join(',');
+      return query(`SELECT json_agg(json_build_object('clientId', requested.id, 'sessions', (SELECT count(*) FROM public.offline_client_session s WHERE s.client_id=requested.id))) FROM (VALUES ${rows}) AS requested(id);`);
+    },
     async inspect(realm, expectedRows) {
       ensure(/^polyloquy-e1-[a-f0-9-]{36}$/.test(realm) && [0, 1].includes(expectedRows), 'Refuse nonfixture realm readback');
       const result = await query(`SELECT json_build_object(

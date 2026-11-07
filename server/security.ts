@@ -4,9 +4,10 @@ import { performance } from 'node:perf_hooks';
 import { createRemoteJWKSet, customFetch, jwtVerify, type JWTPayload } from 'jose';
 import { z } from 'zod';
 import { DomainError, Store } from './storage.js';
+import { cleanupJob, enqueueDeviceCleanup } from './device-cleanup.js';
 
 export interface AgencyIdentity { id: string; protocolVersion: 1; epoch: string; accountId: string; workspaceId: string; issuer: string; subject: string }
-export interface DeviceGrant { id: string; clientId: string; epoch: string; state: 'active'|'revoked'; label: string; createdAt: string; revokedAt?: string; idpCleanup?: 'pending' }
+export interface DeviceGrant { id: string; clientId: string; epoch: string; state: 'active'|'revoked'; label: string; createdAt: string; revokedAt?: string; idpClientId?: string; idpCleanup?: 'pending'|'complete' }
 export interface OidcOptions { issuer: string; audience: string; introspectionClientId: string; introspectionSecret: string; mfaAcr?: string; /** Only injected by isolated tests; never read from environment. */ testLoopback?: boolean }
 export interface Principal { identity: AgencyIdentity; deviceId: string; claims: JWTPayload; token: string; freshUntil: number }
 const identityKey='agency-security-v1';
@@ -22,12 +23,45 @@ export function bootstrapOwner(store:Store,raw:unknown):AgencyIdentity {
 }
 export function agencyIdentity(store:Store):AgencyIdentity|undefined{return store.get<{identity:AgencyIdentity}>('settings',identityKey)?.identity;}
 export function enrollOperatorDevice(store:Store,raw:unknown):DeviceGrant {
-  const input=z.object({clientId:z.string().regex(clientPattern),label:z.string().trim().min(1).max(80)}).strict().parse(raw);
+  const input=z.object({clientId:z.string().regex(clientPattern),label:z.string().trim().min(1).max(80),idpClientId:z.uuid().optional()}).strict().parse(raw);
   const identity=agencyIdentity(store);if(!identity)throw new DomainError(409,'Bootstrap the owner first');
   if(Number(store.db.prepare("SELECT COUNT(*) AS count FROM security_devices WHERE json_extract(data,'$.state')='active'").get()?.count)>=16)throw new DomainError(409,'Active installation limit reached; revoke an existing device first');
   if(store.db.prepare('SELECT id FROM security_devices WHERE client_id=?').get(input.clientId))throw new DomainError(409,'Installation client ID has already been used');
+  if(input.idpClientId&&store.db.prepare("SELECT id FROM security_devices WHERE json_extract(data,'$.idpClientId')=?").get(input.idpClientId))throw new DomainError(409,'Installation identity resource is already bound');
   const grant:DeviceGrant={id:randomUUID(),...input,epoch:identity.epoch,state:'active',createdAt:new Date().toISOString()};
   return store.tx(()=>{store.db.prepare('INSERT INTO security_devices(id,client_id,data) VALUES(?,?,?)').run(grant.id,grant.clientId,JSON.stringify(grant));store.event('security.device_enrolled',{deviceId:grant.id,clientId:grant.clientId});return grant;});
+}
+/** Trusted stopped-server operator only; a previously supplied provider UUID cannot be changed. */
+export function bindOperatorDeviceClient(store:Store,raw:unknown):DeviceGrant {
+  const input=z.object({deviceId:z.uuid(),idpClientId:z.uuid()}).strict().parse(raw);
+  const identity=agencyIdentity(store);if(!identity)throw new DomainError(409,'Owner is not bound');
+  return store.tx(()=>{
+    const row=store.db.prepare('SELECT client_id,data FROM security_devices WHERE id=?').get(input.deviceId);
+    if(!row)throw new DomainError(404,'Device not found');const device=JSON.parse(String(row.data)) as DeviceGrant;
+    if(device.id!==input.deviceId||row.client_id!==device.clientId)throw new DomainError(409,'Installation identity record is inconsistent');
+    if(device.idpClientId&&device.idpClientId!==input.idpClientId)throw new DomainError(409,'Installation identity binding is immutable');
+    if(store.db.prepare("SELECT id FROM security_devices WHERE json_extract(data,'$.idpClientId')=? AND id<>?").get(input.idpClientId,device.id))throw new DomainError(409,'Installation identity resource is already bound');
+    device.idpClientId=input.idpClientId;store.db.prepare('UPDATE security_devices SET data=? WHERE id=?').run(JSON.stringify(device),device.id);
+    if(device.state==='revoked')enqueueDeviceCleanup(store,device,identity);
+    store.event('security.device_identity_bound',{deviceId:device.id});return device;
+  });
+}
+/** Deliberate stopped-server retry; neither target binding nor phase is changed. */
+export function retryOperatorDeviceCleanup(store:Store,raw:unknown) {
+  const input=z.object({deviceId:z.uuid()}).strict().parse(raw),identity=agencyIdentity(store);
+  if(!identity)throw new DomainError(409,'Owner is not bound');
+  return store.tx(()=>{
+    const job=cleanupJob(store,input.deviceId),row=store.db.prepare('SELECT client_id,data FROM security_devices WHERE id=?').get(input.deviceId);
+    const device=row?JSON.parse(String(row.data)) as DeviceGrant:undefined;
+    if(!job||!device)throw new DomainError(404,'Installation cleanup not found');
+    if(job.state==='complete')return {deviceId:device.id,state:job.state,phase:job.phase};
+    if(device.id!==input.deviceId||device.state!=='revoked'||!device.idpClientId||device.idpClientId!==job.idpClientId||device.clientId!==job.clientId||row?.client_id!==job.clientId||device.epoch!==job.deviceEpoch||identity.id!==job.agencyId||identity.issuer!==job.issuer||identity.subject!==job.ownerSubject)
+      throw new DomainError(409,'Resolve the immutable installation binding before retry');
+    const next={...job,state:'pending' as const,attempts:0,nextAttemptAt:Date.now(),lastError:undefined,updatedAt:new Date().toISOString()};
+    store.db.prepare('UPDATE security_cleanup SET data=? WHERE device_id=?').run(JSON.stringify(next),device.id);
+    store.event('security.idp_cleanup_retry_requested',{deviceId:device.id,phase:job.phase,actor:'local_operator'});
+    return {deviceId:device.id,state:next.state,phase:next.phase};
+  });
 }
 export function resetSecurityEpoch(store:Store):AgencyIdentity {
   const identity=agencyIdentity(store);if(!identity)throw new DomainError(409,'Owner is not bound');
@@ -35,8 +69,9 @@ export function resetSecurityEpoch(store:Store):AgencyIdentity {
     const next={...identity,epoch:randomUUID()};store.put('settings',{id:identityKey,identity:next});
     for(const row of store.db.prepare('SELECT data FROM security_devices').all()){
       const device=JSON.parse(String(row.data)) as DeviceGrant;
-      device.state='revoked';device.revokedAt=new Date().toISOString();device.idpCleanup='pending';
+      if(device.state==='active'){device.state='revoked';device.revokedAt=new Date().toISOString();device.idpCleanup='pending';}
       store.db.prepare('UPDATE security_devices SET data=? WHERE id=?').run(JSON.stringify(device),device.id);
+      enqueueDeviceCleanup(store,device,identity);
     }
     store.event('security.epoch_reset',{agencyId:identity.id,epoch:next.epoch});return next;
   });
@@ -101,13 +136,17 @@ export class AgencySecurity {
     const time=principal.claims.auth_time;const now=Math.floor(Date.now()/1000);
     if(principal.claims.acr!==(this.options.mfaAcr??'2')||typeof time!=='number'||!Number.isInteger(time)||time>now||now-time>300)throw new DomainError(403,'Recent MFA reauthentication is required');
   }
-  devices(){return {items:this.store.db.prepare("SELECT data FROM security_devices ORDER BY (json_extract(data,'$.state')='active') DESC,rowid DESC LIMIT 100").all().map(row=>JSON.parse(String(row.data)) as DeviceGrant),limit:100,historyTruncated:Number(this.store.db.prepare('SELECT COUNT(*) AS count FROM security_devices').get()?.count)>100};}
+  devices(){return {items:this.store.db.prepare("SELECT data FROM security_devices ORDER BY (json_extract(data,'$.state')='active') DESC,rowid DESC LIMIT 100").all().map(row=>{
+    const {idpClientId:internalBinding,...device}=JSON.parse(String(row.data)) as DeviceGrant;void internalBinding;
+    const cleanup=cleanupJob(this.store,device.id);
+    return {...device,...(cleanup?{cleanupStatus:{state:cleanup.state,phase:cleanup.phase,attempts:cleanup.totalAttempts,nextAttemptAt:cleanup.nextAttemptAt,reason:cleanup.lastError}}:{})};
+  }),limit:100,historyTruncated:Number(this.store.db.prepare('SELECT COUNT(*) AS count FROM security_devices').get()?.count)>100};}
   revoke(id:string,principal:Principal){
     this.assertActive(principal);const row=this.store.db.prepare('SELECT data FROM security_devices WHERE id=?').get(id);if(!row)throw new DomainError(404,'Device not found');const device=JSON.parse(String(row.data)) as DeviceGrant;
     if(device.state==='active'){
-      this.store.tx(()=>{device.state='revoked';device.revokedAt=new Date().toISOString();device.idpCleanup='pending';this.store.db.prepare('UPDATE security_devices SET data=? WHERE id=?').run(JSON.stringify(device),id);this.store.event('security.device_revoked',{deviceId:id,accountId:principal.identity.accountId,actorDeviceId:principal.deviceId,idpCleanup:'pending'});});
+      this.store.tx(()=>{device.state='revoked';device.revokedAt=new Date().toISOString();device.idpCleanup='pending';this.store.db.prepare('UPDATE security_devices SET data=? WHERE id=?').run(JSON.stringify(device),id);enqueueDeviceCleanup(this.store,device,principal.identity);this.store.event('security.device_revoked',{deviceId:id,accountId:principal.identity.accountId,actorDeviceId:principal.deviceId,idpCleanup:'pending'});});
       this.events.emit('revoked',id);
-    }
-    return {revoked:true,idpCleanup:'pending' as const};
+    }else if(device.idpCleanup!=='complete')this.store.tx(()=>enqueueDeviceCleanup(this.store,device,principal.identity));
+    return {revoked:true,idpCleanup:device.idpCleanup??'pending'};
   }
 }

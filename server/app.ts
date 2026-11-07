@@ -13,13 +13,16 @@ import { ToolBroker } from './tools.js';
 import { getAdapter } from './providers/index.js';
 import { Communications } from './communications.js';
 import { AgencySecurity, agencyIdentity, type OidcOptions, type Principal } from './security.js';
+import { DeviceCleanupWorker, type DeviceRetirementAdapter } from './device-cleanup.js';
 
-export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean; exclusive?:boolean; port?:number; oidc?:OidcOptions }
+export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean; exclusive?:boolean; port?:number; oidc?:OidcOptions; idpCleanup?:DeviceRetirementAdapter }
 const idParams=z.object({id:z.string().min(1).max(100)});
 export async function createApp(options:AppOptions={}) {
   const store=new Store(options.dbPath??resolve('data/forum.sqlite'),options.exclusive??true);
   let security:AgencySecurity|undefined;
   try{if(options.oidc)security=new AgencySecurity(store,options.oidc);else if(agencyIdentity(store))throw new Error('This agency requires OIDC; local development downgrade is forbidden');}catch(error){store.close();throw error;}
+  if(options.idpCleanup&&(!security||options.idpCleanup.issuer!==security.issuer)){store.close();throw new Error('Installation cleanup must use this authenticated agency issuer');}
+  const cleanupWorker=options.idpCleanup?new DeviceCleanupWorker(store,options.idpCleanup,()=>agencyIdentity(store)):undefined;
   const registry=new Registry(store);const broker=new ToolBroker(store,options.workspaceRoot??resolve('data/workspaces'));
   const engine=new Engine(store,registry,broker);
   const communications=new Communications(store,engine);
@@ -176,7 +179,7 @@ export async function createApp(options:AppOptions={}) {
     await app.register(fastifyStatic,{root:webRoot});
     app.setNotFoundHandler((req,reply)=>req.url.startsWith('/api/')?reply.code(404).send({error:'API route not found'}):reply.sendFile('index.html'));
   }
-  app.addHook('onClose',async()=>{for(const close of [...streams])close();await engine.stop();communications.close();store.close();});
-  if(options.startScheduler!==false)engine.start();
-  return {app,store,registry,engine,broker,agents:engine.agents,communications,security};
+  app.addHook('onClose',async()=>{for(const close of [...streams])close();try{const stopped=await cleanupWorker?.stop();if(stopped?.pendingOperations)store.event('security.idp_cleanup_shutdown_uncertain',{pendingOperations:stopped.pendingOperations});}finally{try{await engine.stop();}finally{communications.close();store.close();}}});
+  if(options.startScheduler!==false){engine.start();cleanupWorker?.start();}
+  return {app,store,registry,engine,broker,agents:engine.agents,communications,security,cleanupWorker};
 }

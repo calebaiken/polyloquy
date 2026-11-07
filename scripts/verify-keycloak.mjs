@@ -7,8 +7,9 @@ import { jwtVerify, createRemoteJWKSet } from 'jose';
 import { realmProfile, ownerScope, installationClient, introspectionClient, apiClientId, keycloakVersion } from './keycloak-profile.mjs';
 
 const check = (condition, message) => { if (!condition) { const error = Error(message); error.safeMessage = message; throw error; } };
-check(['--loopback-lab', '--postgres-lab'].includes(process.argv[2]) && process.argv.length === 4, 'Explicit lab mode and bootstrap credential file required');
-const postgresMode = process.argv[2] === '--postgres-lab';
+check(['--loopback-lab', '--postgres-lab', '--postgres-retirement-lab'].includes(process.argv[2]) && process.argv.length === 4, 'Explicit lab mode and bootstrap credential file required');
+const retirementMode=process.argv[2]==='--postgres-retirement-lab';
+const postgresMode = process.argv[2] === '--postgres-lab'||retirementMode;
 const base = 'http://127.0.0.1:18181';
 const credentials = JSON.parse(readFileSync(resolve(process.argv[3]), 'utf8'));
 check(typeof credentials.username === 'string' && typeof credentials.password === 'string', 'Invalid local bootstrap credential file');
@@ -24,7 +25,7 @@ mkdirSync(receiptRoot, { recursive: false });
 const report = { startedAt: new Date().toISOString(), realm, version: keycloakVersion,
   evidenceClass: 'actual Keycloak with HTTP form driver and real Polyloquy API; not native or production',
   transport: 'loopback HTTP', database: postgresMode ? 'actual isolated PostgreSQL18.6, verified by SQL realm/pool readback; not production' : 'isolated H2 dev-file; PostgreSQL acceptance OPEN',
-  sourceFiles: Object.fromEntries(['scripts/keycloak-profile.mjs', 'scripts/verify-keycloak.mjs', 'server/security.ts', 'server/app.ts', ...(postgresMode ? ['scripts/postgres-lab.mjs', 'scripts/start-keycloak-postgres-lab.ps1'] : [])].map(file => [file, createHash('sha256').update(readFileSync(file)).digest('hex')])),
+  sourceFiles: Object.fromEntries(['scripts/keycloak-profile.mjs', 'scripts/verify-keycloak.mjs', 'server/security.ts', 'server/app.ts', ...(postgresMode ? ['scripts/postgres-lab.mjs', 'scripts/start-keycloak-postgres-lab.ps1'] : []),...(retirementMode?['scripts/keycloak-retirement-profile.mjs','scripts/verify-device-retirement.mjs','server/device-cleanup.ts','server/keycloak-device-admin.ts','server/storage.ts']:[])].map(file => [file, createHash('sha256').update(readFileSync(file)).digest('hex')])),
   checks: [], cleanup: 'not attempted', remaining: [...(postgresMode ? ['production PostgreSQL operations, TLS and backup/restore'] : ['PostgreSQL']), 'trusted HTTPS', 'system browser and native client', 'OS credential/cache storage', 'iPhone', 'isolated Linux operations'] };
 function save() { writeFileSync(join(receiptRoot, 'report.json'), JSON.stringify(report, null, 2)); }
 save();
@@ -193,7 +194,7 @@ try {
     check(access.protectedHeader.typ === 'JWT' && access.payload.typ === 'Bearer', 'Access-token format incompatible with boundary');
     return { passwordAlone: 'no code', otpEnrollment: 'completed through real Keycloak form', accessSignature: 'RS256 verified with actual JWKS', idNonce: 'matched', achievedAcr: '2' };
   });
-  await caseOf('actual token is admitted by the unchanged Polyloquy boundary', async () => {
+  await caseOf('actual token is admitted by the Polyloquy boundary', async () => {
     const { Store } = await import('../server/storage.ts');
     const { bootstrapOwner, enrollOperatorDevice } = await import('../server/security.ts');
     const { createApp } = await import('../server/app.ts');
@@ -280,6 +281,10 @@ try {
       return { logoutProtocol: 'OIDC RP-initiated POST with id_token_hint in body', idpLogout: 302, postLogoutState: 'matched', foreignLogoutRedirect: 400, apiAfterLogout: 401, streamClosedMs: Math.ceil(elapsed), thresholdMs: 5000 };
     } finally { abort.abort(); reader.releaseLock(); }
   });
+  if(retirementMode){
+    const {verifyDeviceRetirement}=await import('./verify-device-retirement.mjs');
+    app=await verifyDeviceRetirement({app,setApp:next=>{app=next;},issuer,realm,ownerId,clientId,clientInternalId,apiSecret,session,receiptRoot,redirect,admin,request,authorization,exchange,token,caseOf,check,postgres});
+  }
   await caseOf('actual client disable rejects still-signed access tokens through live introspection', async () => {
     const auth = await authorization(); const response = await exchange(auth); check(response.status === 200, 'Disable setup login failed'); const initial = response.json();
     const headers = { ...session, authorization: `Bearer ${initial.access_token}` };
