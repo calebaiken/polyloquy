@@ -1,0 +1,359 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+typedef Json = Map<String, dynamic>;
+
+class AgencyException implements Exception {
+  final String message;
+  final int? status;
+  const AgencyException(this.message, [this.status]);
+  @override
+  String toString() => message;
+}
+
+/// Prototype transport is deliberately loopback-only until E1 is integrated.
+/// Nothing in this class stores provider keys, schedules work or retries writes.
+class AgencyApi {
+  final Uri origin;
+  final HttpClient _client;
+  final Set<HttpClient> _eventClients = {};
+  final Map<HttpClient, Completer<void>> _eventSignals = {};
+  bool _closed = false;
+  static const maxResponseBytes = 4 * 1024 * 1024;
+
+  AgencyApi(String address, {HttpClient? client})
+    : origin = _validateOrigin(address),
+      _client = client ?? HttpClient() {
+    _client.connectionTimeout = const Duration(seconds: 10);
+    _client.idleTimeout = const Duration(seconds: 10);
+  }
+
+  static Uri _validateOrigin(String address) {
+    final value = Uri.tryParse(address);
+    if (value == null ||
+        value.scheme != 'http' ||
+        !['127.0.0.1', 'localhost', '::1'].contains(value.host) ||
+        value.userInfo.isNotEmpty ||
+        value.hasQuery ||
+        value.hasFragment ||
+        (value.path.isNotEmpty && value.path != '/') ||
+        !value.hasPort) {
+      throw const AgencyException(
+        'This development prototype accepts an explicit HTTP loopback origin and port only. Remote pairing requires E1.',
+      );
+    }
+    return value.replace(path: '/');
+  }
+
+  Future<dynamic> request(
+    String path, {
+    String method = 'GET',
+    Json? body,
+  }) async {
+    if (_closed) throw const AgencyException('Connection closed');
+    if (!path.startsWith('/api/') ||
+        path.startsWith('//') ||
+        Uri.parse(path).hasAuthority) {
+      throw const AgencyException('Invalid API path');
+    }
+    HttpClientRequest? pending;
+    try {
+      pending = await _client
+          .openUrl(method, origin.resolve(path))
+          .timeout(const Duration(seconds: 10));
+      pending.followRedirects = false;
+      if (body != null) {
+        pending.headers.contentType = ContentType.json;
+        pending.add(utf8.encode(jsonEncode(body)));
+      }
+      final response = await pending.close().timeout(
+        const Duration(seconds: 15),
+      );
+      final chunks = <int>[];
+      await for (final chunk in response.timeout(const Duration(seconds: 15))) {
+        if (chunks.length + chunk.length > maxResponseBytes) {
+          pending.abort();
+          throw const AgencyException(
+            'Response exceeds the prototype cache limit. Refresh a smaller discussion.',
+          );
+        }
+        chunks.addAll(chunk);
+      }
+      final dynamic result;
+      try {
+        result = jsonDecode(utf8.decode(chunks));
+      } catch (_) {
+        throw const AgencyException('Server returned malformed JSON');
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw AgencyException(
+          result is Map && result['error'] is String
+              ? (result['error'] as String).substring(
+                  0,
+                  (result['error'] as String).length.clamp(0, 1500),
+                )
+              : 'Request failed (${response.statusCode})',
+          response.statusCode,
+        );
+      }
+      return result;
+    } on AgencyException {
+      rethrow;
+    } catch (_) {
+      pending?.abort();
+      throw const AgencyException(
+        'Server unavailable. Cached reading and unsent drafts remain local; writes are never retried automatically.',
+      );
+    }
+  }
+
+  Future<Json> snapshot({String roomId = '', String threadId = ''}) async {
+    final query = Uri(
+      queryParameters: {
+        if (roomId.isNotEmpty) 'roomId': roomId,
+        if (threadId.isNotEmpty) 'threadId': threadId,
+      },
+    ).query;
+    final result = await request('/api/state?$query');
+    if (result is! Map<String, dynamic> ||
+        result['eventCursor'] is! int ||
+        (result['eventCursor'] as int) < 0) {
+      throw const AgencyException('Invalid server snapshot');
+    }
+    for (final key in [
+      'rooms',
+      'threads',
+      'agents',
+      'messages',
+      'runs',
+      'models',
+      'approvals',
+      'artifacts',
+    ]) {
+      if (result[key] is! List ||
+          (result[key] as List).any(
+            (item) => item is! Map || item['id'] is! String,
+          )) {
+        throw const AgencyException('Invalid server entities');
+      }
+    }
+    if (roomId.isNotEmpty) {
+      for (final key in [
+        'threads',
+        'agents',
+        'messages',
+        'runs',
+        'approvals',
+        'artifacts',
+      ]) {
+        if ((result[key] as List).any((item) => item['roomId'] != roomId)) {
+          throw const AgencyException('Out-of-scope snapshot rejected');
+        }
+      }
+    }
+    if (threadId.isNotEmpty &&
+        (result['messages'] as List).any(
+          (item) => item['threadId'] != threadId,
+        )) {
+      throw const AgencyException('Out-of-scope discussion rejected');
+    }
+    return result;
+  }
+
+  /// Existing durable room events are invalidation signals; always upsert snapshots,
+  /// never concatenate accumulated text or dispatch from an event/model response.
+  Stream<int> events(String roomId, int after) {
+    final connection = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
+    StreamSubscription<int>? upstream;
+    late StreamController<int> controller;
+    var stopping = false;
+    final canceled = Completer<void>();
+    Future<void> stop() async {
+      stopping = true;
+      if (!canceled.isCompleted) canceled.complete();
+      _eventClients.remove(connection);
+      _eventSignals.remove(connection);
+      // Interrupt an outstanding read before awaiting generator cancellation.
+      connection.close(force: true);
+      try {
+        await upstream?.cancel();
+      } catch (_) {
+        // An intentional abort may complete the HTTP read with an error.
+      }
+    }
+
+    controller = StreamController<int>(
+      onListen: () {
+        if (_closed) {
+          controller.addError(const AgencyException('Connection closed'));
+          unawaited(controller.close());
+          connection.close(force: true);
+          return;
+        }
+        _eventClients.add(connection);
+        _eventSignals[connection] = canceled;
+        upstream =
+            _readEvents(
+              connection,
+              roomId,
+              after,
+              canceled.future,
+              () => stopping,
+            ).listen(
+              controller.add,
+              onError: (Object error, StackTrace stack) {
+                if (!stopping && !controller.isClosed) {
+                  if (!_closed) controller.addError(error, stack);
+                  unawaited(controller.close());
+                }
+              },
+              onDone: () {
+                if (!controller.isClosed) unawaited(controller.close());
+              },
+              cancelOnError: true,
+            );
+      },
+      onPause: () => upstream?.pause(),
+      onResume: () => upstream?.resume(),
+      onCancel: stop,
+    );
+    return controller.stream;
+  }
+
+  Stream<int> _readEvents(
+    HttpClient connection,
+    String roomId,
+    int after,
+    Future<void> canceled,
+    bool Function() isStopped,
+  ) async* {
+    var finished = false;
+    Future<T> openingOrCanceled<T>(Future<T> operation) => Future.any<T>([
+      operation,
+      canceled.then<T>(
+        (_) => throw const AgencyException('Event stream canceled'),
+      ),
+    ]);
+    try {
+      if (isStopped()) return;
+      final path = Uri(
+        path: '/api/events',
+        queryParameters: {'roomId': roomId, 'after': '$after'},
+      );
+      final opening = connection.getUrl(origin.resolveUri(path));
+      unawaited(
+        opening.then<void>((request) {
+          if (isStopped() || finished) request.abort();
+        }, onError: (Object _) {}),
+      );
+      final pending = await openingOrCanceled(
+        opening.timeout(const Duration(seconds: 10)),
+      );
+      pending.followRedirects = false;
+      final response = await openingOrCanceled(
+        pending.close().timeout(const Duration(seconds: 15)),
+      );
+      if (response.statusCode != 200 ||
+          response.headers.contentType?.mimeType != 'text/event-stream') {
+        pending.abort();
+        throw const AgencyException('Event stream unavailable');
+      }
+      var cursor = after;
+      var frameId = '';
+      var frame = '';
+      var rawFrameBytes = 0, rawLineBytes = 0;
+      var previousCarriageReturn = false;
+      final bounded = response.transform(
+        StreamTransformer<List<int>, List<int>>.fromHandlers(
+          handleData: (chunk, sink) {
+            for (final byte in chunk) {
+              if (++rawFrameBytes > maxResponseBytes) {
+                pending.abort();
+                sink.addError(
+                  const AgencyException('Event frame exceeds limit'),
+                );
+                return;
+              }
+              if (previousCarriageReturn && byte == 10) {
+                previousCarriageReturn = false;
+                continue;
+              }
+              if (byte == 10 || byte == 13) {
+                if (rawLineBytes == 0) rawFrameBytes = 0;
+                rawLineBytes = 0;
+                previousCarriageReturn = byte == 13;
+              } else {
+                previousCarriageReturn = false;
+                rawLineBytes++;
+              }
+            }
+            sink.add(chunk);
+          },
+        ),
+      );
+      await for (final line
+          in bounded.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (line.length > maxResponseBytes ||
+            frame.length + line.length > maxResponseBytes) {
+          pending.abort();
+          throw const AgencyException('Event frame exceeds limit');
+        }
+        if (line.startsWith('id:')) frameId = line.substring(3).trim();
+        if (line.startsWith('data:')) frame += '${line.substring(5).trim()}\n';
+        if (line.isNotEmpty) continue;
+        if (frame.isNotEmpty) {
+          final dynamic event;
+          try {
+            event = jsonDecode(frame);
+          } catch (_) {
+            pending.abort();
+            throw const AgencyException('Malformed event; refresh snapshot');
+          }
+          final id = int.tryParse(frameId);
+          if (event is! Map ||
+              id == null ||
+              id < 0 ||
+              id > 9007199254740991 ||
+              id != event['id'] ||
+              event['roomId'] != roomId ||
+              event['type'] is! String) {
+            pending.abort();
+            throw const AgencyException('Event scope/identity mismatch');
+          }
+          if (id > cursor) {
+            cursor = id;
+            yield id;
+          }
+        }
+        frame = '';
+        frameId = '';
+      }
+    } finally {
+      finished = true;
+      _eventClients.remove(connection);
+      _eventSignals.remove(connection);
+      connection.close(force: true);
+    }
+  }
+
+  void close() {
+    _closed = true;
+    final connections = List<HttpClient>.of(_eventClients);
+    final signals = List<Completer<void>>.of(_eventSignals.values);
+    _eventClients.clear();
+    _eventSignals.clear();
+    for (final signal in signals) {
+      if (!signal.isCompleted) signal.complete();
+    }
+    for (final connection in connections) {
+      connection.close(force: true);
+    }
+    _client.close(force: true);
+  }
+}
+
+List<Json> rows(Json snapshot, String key) => (snapshot[key] as List? ?? [])
+    .map((item) => Map<String, dynamic>.from(item as Map))
+    .toList(growable: false);

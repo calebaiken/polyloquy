@@ -1,0 +1,386 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:polyloquy/agency_api.dart';
+
+void main() {
+  test('development origin guard rejects remote, ambiguous and credential-bearing origins', () {
+    for (final address in [
+      'https://example.com',
+      'http://example.com:4317',
+      'http://127.0.0.1',
+      'http://user:secret@127.0.0.1:4317',
+      'http://127.0.0.1:4317/other',
+      'http://127.0.0.1:4317/?token=secret',
+    ]) {
+      expect(() => AgencyApi(address), throwsA(isA<AgencyException>()));
+    }
+    final api = AgencyApi('http://127.0.0.1:4317');
+    api.close();
+  });
+
+  test('snapshot and stream reject foreign scope and malformed frames without mutation', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final listener = server.listen((request) async {
+      if (request.uri.path == '/api/events') {
+        request.response.headers.contentType = ContentType(
+          'text',
+          'event-stream',
+        );
+        request.response.write(
+          'id: 2\ndata: ${jsonEncode({'id': 2, 'roomId': 'foreign', 'type': 'run.updated'})}\n\n',
+        );
+      } else {
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'eventCursor': 1,
+            'rooms': [],
+            'models': [],
+            'threads': [],
+            'agents': [],
+            'messages': [
+              {'id': 'x', 'roomId': 'foreign', 'threadId': 't'},
+            ],
+            'runs': [],
+            'approvals': [],
+            'artifacts': [],
+          }),
+        );
+      }
+      await request.response.close();
+    });
+    final api = AgencyApi('http://127.0.0.1:${server.port}');
+    try {
+      await expectLater(
+        api.snapshot(roomId: 'room', threadId: 't'),
+        throwsA(isA<AgencyException>()),
+      );
+      await expectLater(
+        api.events('room', 0).toList(),
+        throwsA(isA<AgencyException>()),
+      );
+      await expectLater(
+        api.request('http://elsewhere/api/state'),
+        throwsA(isA<AgencyException>()),
+      );
+    } finally {
+      api.close();
+      await listener.cancel();
+      await server.close(force: true);
+    }
+  });
+
+  test('a quiet event stream cancels promptly while ordinary API access stays usable', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final connected = Completer<void>();
+    final listener = server.listen((request) async {
+      if (request.uri.path == '/api/events') {
+        request.response.headers.contentType = ContentType(
+          'text',
+          'event-stream',
+        );
+        request.response.done.catchError((Object _) {});
+        request.response.write(': quiet connection\n\n');
+        await request.response.flush();
+        connected.complete();
+      } else {
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode({'ok': true}));
+        await request.response.close();
+      }
+    });
+    final api = AgencyApi('http://127.0.0.1:${server.port}');
+    final stream = api.events('room', 0).listen((_) {}, onError: (Object _) {});
+    try {
+      await connected.future.timeout(const Duration(seconds: 5));
+      await stream.cancel().timeout(const Duration(seconds: 2));
+      expect(await api.request('/api/health'), {'ok': true});
+    } finally {
+      api.close();
+      await server.close(force: true);
+      await listener.cancel();
+    }
+  });
+
+  test('event byte limits reject an unterminated line before line decoding can grow without bound', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final listener = server.listen((request) async {
+      request.response.headers.contentType = ContentType(
+        'text',
+        'event-stream',
+      );
+      request.response.done.catchError((Object _) {});
+      final chunk = List<int>.filled(64 * 1024, 120);
+      try {
+        for (var i = 0; i < 65; i++) {
+          request.response.add(chunk);
+          await request.response.flush();
+        }
+      } catch (_) {
+        /* The client intentionally aborts the oversized stream. */
+      }
+    });
+    final api = AgencyApi('http://127.0.0.1:${server.port}');
+    try {
+      await expectLater(
+        api.events('room', 0).first.timeout(const Duration(seconds: 5)),
+        throwsA(isA<AgencyException>()),
+      );
+    } finally {
+      api.close();
+      await server.close(force: true);
+      await listener.cancel();
+    }
+  });
+
+  test('immediate stream cancellation finishes before connection or response headers arrive', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final listener = server.listen((request) {
+      request.response.done.catchError((Object _) {});
+    });
+    final api = AgencyApi('http://127.0.0.1:${server.port}');
+    try {
+      for (var i = 0; i < 30; i++) {
+        final subscription = api
+            .events('room', 0)
+            .listen((_) {}, onError: (Object _) {});
+        if (i.isOdd) await Future<void>.delayed(Duration.zero);
+        await subscription.cancel().timeout(const Duration(seconds: 2));
+      }
+    } finally {
+      api.close();
+      await server.close(force: true);
+      await listener.cancel();
+    }
+  });
+
+  test('whole agency close terminates streams while opening without waiting for headers', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final listener = server.listen((request) {
+      request.response.done.catchError((Object _) {});
+    });
+    try {
+      for (final waitTurn in [false, true]) {
+        final api = AgencyApi('http://127.0.0.1:${server.port}');
+        final done = Completer<void>();
+        final errors = <Object>[];
+        final subscription = api
+            .events('room', 0)
+            .listen((_) {}, onError: errors.add, onDone: done.complete);
+        if (waitTurn) await Future<void>.delayed(Duration.zero);
+        api.close();
+        await done.future.timeout(const Duration(seconds: 2));
+        await subscription.cancel();
+        expect(errors, isEmpty);
+      }
+    } finally {
+      await server.close(force: true);
+      await listener.cancel();
+    }
+  });
+
+  test('closing an active or paused event connection is safe and cancellation finishes', () async {
+    for (final paused in [false, true]) {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final first = Completer<void>();
+      final listener = server.listen((request) async {
+        request.response.bufferOutput = false;
+        request.response.headers.contentType = ContentType(
+          'text',
+          'event-stream',
+        );
+        request.response.done.catchError((Object _) {});
+        request.response.write(
+          'id: 1\ndata: {"id":1,"roomId":"room","type":"ready"}\n\n',
+        );
+        await request.response.flush();
+      });
+      final api = AgencyApi('http://127.0.0.1:${server.port}');
+      final subscription = api.events('room', 0).listen((_) {
+        if (!first.isCompleted) first.complete();
+      }, onError: (Object _) {});
+      try {
+        await first.future.timeout(const Duration(seconds: 5));
+        if (paused) subscription.pause();
+        expect(api.close, returnsNormally);
+        await subscription.cancel().timeout(const Duration(seconds: 2));
+      } finally {
+        api.close();
+        await server.close(force: true);
+        await listener.cancel();
+      }
+    }
+  });
+
+  test('Dart clients interoperate with the actual independent Node/SQLite runtime, converge after both close and retry one execution', () async {
+    final appRoot = Directory.current.parent.parent.absolute;
+    final entry = File('${appRoot.path}/dist/server/main.js');
+    expect(
+      entry.existsSync(),
+      isTrue,
+      reason: 'Build the existing TypeScript server first',
+    );
+    final temp = await Directory.systemTemp.createTemp('polyloquy-dart-');
+    final portProbe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = portProbe.port;
+    await portProbe.close();
+    final env = <String, String>{
+      'FORUM_DATA_DIR': temp.path,
+      'FORUM_PORT': '$port',
+      'NODE_OPTIONS': '',
+    };
+    for (final name in [
+      'SystemRoot',
+      'WINDIR',
+      'TEMP',
+      'TMP',
+      'PATH',
+      'PATHEXT',
+      'ComSpec',
+    ]) {
+      if (Platform.environment[name] != null) {
+        env[name] = Platform.environment[name]!;
+      }
+    }
+    final process = await Process.start(
+      'node',
+      ['--max-old-space-size=96', entry.path],
+      workingDirectory: appRoot.path,
+      environment: env,
+      includeParentEnvironment: false,
+    );
+    var diagnostic = '';
+    final output = process.stdout.transform(utf8.decoder).listen((text) {
+      diagnostic = (diagnostic + text).substring(
+        0,
+        (diagnostic + text).length.clamp(0, 2000),
+      );
+    });
+    final errors = process.stderr.transform(utf8.decoder).listen((_) {});
+    var desktop = AgencyApi('http://127.0.0.1:$port');
+    var mobile = AgencyApi('http://127.0.0.1:$port');
+    try {
+      final deadline = DateTime.now().add(const Duration(seconds: 15));
+      while (true) {
+        try {
+          await desktop.snapshot();
+          break;
+        } catch (_) {
+          if (DateTime.now().isAfter(deadline)) {
+            fail('Owned server did not start: $diagnostic');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+      final room = await desktop.request(
+        '/api/rooms',
+        method: 'POST',
+        body: {'name': 'Dart client interoperability'},
+      ) as Json;
+      final roomId = room['id'] as String;
+      final thread = await desktop.request(
+        '/api/rooms/$roomId/threads',
+        method: 'POST',
+        body: {'title': 'Shared installed-client contract'},
+      ) as Json;
+      final threadId = thread['id'] as String;
+      final agent = await desktop.request(
+        '/api/rooms/$roomId/agents',
+        method: 'POST',
+        body: {'modelId': 'mock-alpha', 'label': 'Dart agency researcher'},
+      ) as Json;
+      final models = await desktop.request('/api/models') as List;
+      final model = Map<String, dynamic>.from(
+        models.firstWhere((item) => item['id'] == 'mock-alpha') as Map,
+      );
+      model.remove(
+        'credentialConfigured',
+      ); // Read-only credential status is not writable metadata.
+      model['latencyMs'] = 1800;
+      await desktop.request(
+        '/api/models/mock-alpha',
+        method: 'PUT',
+        body: model,
+      );
+      final before = await desktop.snapshot(roomId: roomId, threadId: threadId);
+      final streamEvent = mobile
+          .events(roomId, before['eventCursor'] as int)
+          .first;
+      final command = <String, dynamic>{
+        'requestKey': 'dart-interop-unique-command',
+        'prompt': 'Verify shared native transport without live model billing',
+        'mode': 'manual',
+        'participants': [
+          {'agentId': agent['id']},
+        ],
+        'limits': {'maxInvocations': 1, 'maxRetries': 0},
+      };
+      final run = await desktop.request(
+        '/api/threads/$threadId/runs',
+        method: 'POST',
+        body: command,
+      ) as Json;
+      expect(
+        await streamEvent.timeout(const Duration(seconds: 5)),
+        greaterThan(before['eventCursor'] as int),
+      );
+      desktop.close();
+      mobile.close();
+      await Future<void>.delayed(const Duration(seconds: 3));
+      desktop = AgencyApi('http://127.0.0.1:$port');
+      mobile = AgencyApi('http://127.0.0.1:$port');
+      final first = await desktop.snapshot(roomId: roomId, threadId: threadId);
+      final second = await mobile.snapshot(roomId: roomId, threadId: threadId);
+      expect(first, equals(second));
+      expect(rows(first, 'runs').single['state'], 'completed');
+      expect(rows(first, 'runs').single['invocations'], 1);
+      final retried = await desktop.request(
+        '/api/threads/$threadId/runs',
+        method: 'POST',
+        body: command,
+      ) as Json;
+      expect(retried['id'], run['id']);
+      expect(
+        rows(
+          await desktop.snapshot(roomId: roomId, threadId: threadId),
+          'runs',
+        ).length,
+        1,
+      );
+      expect(
+        rows(
+          first,
+          'messages',
+        ).where((message) => message['origin'] == 'agent').single['agentId'],
+        agent['id'],
+      );
+    } finally {
+      desktop.close();
+      mobile.close();
+      process.kill();
+      await process.exitCode.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {
+          process.kill(ProcessSignal.sigkill);
+          return -1;
+        },
+      );
+      await output.cancel();
+      await errors.cancel();
+      expect(
+        temp.uri.pathSegments.where((part) => part.isNotEmpty).last,
+        startsWith('polyloquy-dart-'),
+      );
+      expect(
+        temp.absolute.path.startsWith(
+          Directory.systemTemp.absolute.path + Platform.pathSeparator,
+        ),
+        isTrue,
+      );
+      await temp.delete(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(seconds: 60)));
+}

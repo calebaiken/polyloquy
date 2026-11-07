@@ -1,0 +1,365 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:polyloquy/agency_model.dart';
+
+void main() {
+  test('uncertain writes preserve the same command until explicit retry; reconnect never submits drafts', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final keys = <String>[];
+    var invocations = 0;
+    final seen = <String>{};
+    final listener = server.listen((request) async {
+      if (request.uri.path == '/api/events') {
+        request.response.headers.contentType = ContentType(
+          'text',
+          'event-stream',
+        );
+        request.response.write(': connected\n\n');
+        await request.response.flush();
+        return;
+      }
+      request.response.headers.contentType = ContentType.json;
+      if (request.method == 'POST') {
+        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+        keys.add(body['requestKey'] as String);
+        if (seen.add(body['requestKey'] as String)) invocations++;
+        if (keys.length == 1) {
+          final socket = await request.response.detachSocket(
+            writeHeaders: false,
+          );
+          socket.destroy();
+          return;
+        }
+        request.response.write(jsonEncode({'id': 'one-admitted-run'}));
+      } else {
+        final room = request.uri.queryParameters['roomId'];
+        final thread = request.uri.queryParameters['threadId'];
+        request.response.write(
+          jsonEncode({
+            'eventCursor': 0,
+            'rooms': [
+              {'id': 'room', 'name': 'Room'},
+            ],
+            'threads': room == null
+                ? []
+                : [
+                    {'id': 'thread-a', 'roomId': room},
+                    {'id': 'thread-b', 'roomId': room},
+                  ],
+            'models': [
+              {'id': 'mock', 'provider': 'mock'},
+            ],
+            'agents': room == null
+                ? []
+                : [
+                    {
+                      'id': 'agent',
+                      'roomId': room,
+                      'modelId': 'mock',
+                      'enabled': true,
+                    },
+                  ],
+            'messages': thread == null ? [] : <Object>[],
+            'runs': [],
+            'approvals': [],
+            'artifacts': [],
+          }),
+        );
+      }
+      await request.response.close();
+    });
+    final model = AgencyModel();
+    try {
+      await model.connect('http://127.0.0.1:${server.port}');
+      await model.selectRoom('room');
+      await model.selectThread('thread-a');
+      model.selectAgent('agent');
+      model.setDraft('An explicit owner work request');
+      await model.submit();
+      expect(model.draft, 'An explicit owner work request');
+      expect(keys.length, 1);
+      expect(model.error, isNotEmpty);
+      await model.foreground();
+      expect(keys.length, 1);
+      expect(model.draft, 'An explicit owner work request');
+      model.selectAgent('agent');
+      await model.retryPending();
+      expect(keys.length, 2);
+      expect(keys[0], keys[1]);
+      expect(invocations, 1);
+      expect(model.draft, '');
+      model.setDraft('First draft');
+      await model.selectThread('thread-b');
+      expect(model.draft, '');
+      model.setDraft('Other draft');
+      await model.selectThread('thread-a');
+      expect(model.draft, 'First draft');
+      expect(keys.length, 2);
+    } finally {
+      model.dispose();
+      await listener.cancel();
+      await server.close(force: true);
+    }
+  });
+
+  test('original uncertain intent survives discussion and agent changes without replacing the new draft', () async {
+    final agency = await _RecordingAgency.start();
+    final model = agency.model;
+    try {
+      await model.connect(agency.origin);
+      await model.selectRoom('room');
+      await model.selectThread('thread-0');
+      model.selectAgent('agent-a');
+      model.setDraft('Original request');
+      await model.submit();
+      expect(agency.calls.length, 1);
+      expect(model.hasPendingSubmission, isTrue);
+      final key = agency.calls.first.body['requestKey'];
+      await model.connect(agency.origin);
+      expect(model.hasPendingSubmission, isTrue);
+      expect(agency.calls.length, 1);
+      await model.selectThread('thread-1');
+      model.selectAgent('agent-b');
+      model.setDraft('Other discussion draft');
+      await model.selectThread('thread-0');
+      expect(model.agentId, 'agent-a');
+      model.selectAgent('agent-b');
+      model.setDraft('New request for Beta');
+      expect(model.canSubmit, isFalse);
+      await model.submit();
+      expect(agency.calls.length, 1);
+      expect(model.pendingAgentLabel, 'Alpha');
+      expect(model.pendingPrompt, 'Original request');
+      await model.retryPending();
+      expect(agency.calls.length, 2);
+      expect(agency.calls.last.path, '/api/threads/thread-0/runs');
+      expect(agency.calls.last.body['requestKey'], key);
+      expect(agency.calls.last.body['participants'], [
+        {'agentId': 'agent-a'},
+      ]);
+      expect(agency.calls.last.body['prompt'], 'Original request');
+      expect(model.draft, 'New request for Beta');
+      expect(model.agentId, 'agent-b');
+      expect(model.hasPendingSubmission, isFalse);
+      await model.submit();
+      expect(agency.calls.length, 3);
+      expect(agency.calls.last.body['requestKey'], isNot(key));
+      expect(agency.calls.last.body['participants'], [
+        {'agentId': 'agent-b'},
+      ]);
+      expect(model.draft, '');
+      await model.selectThread('thread-1');
+      expect(model.agentId, 'agent-b');
+      expect(model.draft, 'Other discussion draft');
+    } finally {
+      await agency.close();
+    }
+  });
+
+  test('draft eviction retains unresolved intents and reaching the pending limit refuses a new command', () async {
+    final agency = await _RecordingAgency.start(
+      loseResponses: 20,
+      threadCount: 22,
+    );
+    final model = agency.model;
+    try {
+      await model.connect(agency.origin);
+      await model.selectRoom('room');
+      for (var i = 0; i < 20; i++) {
+        printOnFailure(
+          'Pending-cap iteration $i: selecting discussion; ${agency.calls.length} HTTP commands observed',
+        );
+        await model.selectThread('thread-$i');
+        model.selectAgent('agent-a');
+        model.setDraft('Original $i');
+        printOnFailure('Pending-cap iteration $i: submitting original request');
+        await model.submit();
+        printOnFailure('Pending-cap iteration $i: request returned');
+      }
+      expect(agency.calls.length, 20);
+      final firstKey = agency.calls.first.body['requestKey'];
+      printOnFailure(
+        'Pending-cap originals recorded; selecting the new discussion',
+      );
+      await model.selectThread('thread-20');
+      printOnFailure('Pending-cap selected new discussion');
+      model.selectAgent('agent-b');
+      model.setDraft('New unsent draft');
+      expect(model.pendingLimitReached, isTrue);
+      await model.submit();
+      expect(agency.calls.length, 20);
+      await model.selectThread('thread-0');
+      printOnFailure('Pending-cap returned to original discussion');
+      expect(model.hasPendingSubmission, isTrue);
+      expect(model.pendingPrompt, 'Original 0');
+      await model.retryPending();
+      printOnFailure('Pending-cap original retry returned');
+      expect(agency.calls.length, 21);
+      expect(agency.calls.last.body['requestKey'], firstKey);
+      expect(agency.calls.last.body['prompt'], 'Original 0');
+      await model.selectThread('thread-20');
+      expect(model.pendingLimitReached, isFalse);
+      expect(model.draft, 'New unsent draft');
+      expect(model.canSubmit, isTrue);
+    } finally {
+      await agency.close();
+    }
+  });
+
+  test('development controls reject live and malformed runs before sending a command', () async {
+    final agency = await _RecordingAgency.start(
+      loseResponses: 0,
+      runs: [
+        {
+          'id': 'live',
+          'roomId': 'room',
+          'models': [
+            {'id': 'paid', 'provider': 'openai'},
+          ],
+          'participants': [
+            {'modelId': 'paid'},
+          ],
+        },
+        {
+          'id': 'malformed',
+          'roomId': 'room',
+          'models': [
+            {'provider': 'mock'},
+          ],
+          'participants': [{}],
+        },
+        {
+          'id': 'mock',
+          'roomId': 'room',
+          'models': [
+            {'id': 'mock', 'provider': 'mock'},
+          ],
+          'participants': [
+            {'modelId': 'mock'},
+          ],
+        },
+      ],
+    );
+    final model = agency.model;
+    try {
+      await model.connect(agency.origin);
+      await model.selectRoom('room');
+      await model.control('live', 'resume');
+      await model.control('malformed', 'resume');
+      expect(agency.calls, isEmpty);
+      await model.control('mock', 'resume');
+      expect(agency.calls.single.path, '/api/runs/mock/control');
+      expect(agency.calls.single.body, {'action': 'resume'});
+    } finally {
+      await agency.close();
+    }
+  });
+}
+
+class _RecordingAgency {
+  final HttpServer server;
+  final int loseResponses, threadCount;
+  final List<Map<String, dynamic>> runs;
+  final model = AgencyModel();
+  final calls = <({String path, Map<String, dynamic> body})>[];
+  late final StreamSubscription<HttpRequest> listener;
+  _RecordingAgency(
+    this.server,
+    this.loseResponses,
+    this.threadCount,
+    this.runs,
+  );
+  String get origin => 'http://127.0.0.1:${server.port}';
+  static Future<_RecordingAgency> start({
+    int loseResponses = 1,
+    int threadCount = 2,
+    List<Map<String, dynamic>> runs = const [],
+  }) async {
+    final agency = _RecordingAgency(
+      await HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+      loseResponses,
+      threadCount,
+      runs,
+    );
+    agency.listener = agency.server.listen(agency.handle);
+    return agency;
+  }
+
+  Future<void> handle(HttpRequest request) async {
+    if (request.uri.path == '/api/events') {
+      request.response.headers.contentType = ContentType(
+        'text',
+        'event-stream',
+      );
+      request.response.done.catchError((Object _) {});
+      request.response.write(': quiet connection\n\n');
+      try {
+        await request.response.flush();
+      } catch (_) {}
+      return;
+    }
+    request.response.headers.contentType = ContentType.json;
+    if (request.method == 'POST') {
+      final body = jsonDecode(
+        await utf8.decoder.bind(request).join(),
+      ) as Map<String, dynamic>;
+      calls.add((path: request.uri.path, body: body));
+      if (calls.length <= loseResponses) {
+        (await request.response.detachSocket(writeHeaders: false)).destroy();
+        return;
+      }
+      request.response.write(jsonEncode({'id': 'admitted'}));
+    } else {
+      final room = request.uri.queryParameters['roomId'];
+      request.response.write(
+        jsonEncode({
+          'eventCursor': 0,
+          'rooms': [
+            {'id': 'room', 'name': 'Room'},
+          ],
+          'threads': room == null
+              ? []
+              : List.generate(
+                  threadCount,
+                  (i) => {'id': 'thread-$i', 'roomId': room},
+                ),
+          'models': [
+            {'id': 'mock', 'provider': 'mock'},
+          ],
+          'agents': room == null
+              ? []
+              : [
+                  {
+                    'id': 'agent-a',
+                    'roomId': room,
+                    'modelId': 'mock',
+                    'label': 'Alpha',
+                    'enabled': true,
+                  },
+                  {
+                    'id': 'agent-b',
+                    'roomId': room,
+                    'modelId': 'mock',
+                    'label': 'Beta',
+                    'enabled': true,
+                  },
+                ],
+          'messages': [],
+          'runs': room == null ? [] : runs,
+          'approvals': [],
+          'artifacts': [],
+        }),
+      );
+    }
+    await request.response.close();
+  }
+
+  Future<void> close() async {
+    model.dispose();
+    await server.close(force: true);
+    await listener.cancel();
+  }
+}
