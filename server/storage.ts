@@ -32,11 +32,12 @@ export class Store {
         }
       }
     }
+    let opened:DatabaseSync|undefined;
     try {
-      this.db = new DatabaseSync(path);
+      this.db = opened = new DatabaseSync(path);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
       this.migrate();
-    } catch (error) { this.releaseLock(); throw error; }
+    } catch (error) { try { opened?.close(); } catch { /* Preserve the original migration/open failure. */ } this.releaseLock(); throw error; }
   }
   private migrate() {
     this.db.exec('CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -66,6 +67,12 @@ export class Store {
     if (Number(row?.version ?? 0) < 5) this.tx(() => {
       this.db.exec("CREATE TABLE security_cleanup(device_id TEXT PRIMARY KEY REFERENCES security_devices(id),data TEXT NOT NULL CHECK(json_valid(data))); CREATE INDEX security_cleanup_due ON security_cleanup(json_extract(data,'$.state'),json_extract(data,'$.nextAttemptAt')); CREATE UNIQUE INDEX security_devices_idp_binding ON security_devices(json_extract(data,'$.idpClientId')) WHERE json_extract(data,'$.idpClientId') IS NOT NULL;");
       this.db.prepare('INSERT INTO migrations VALUES(5,?)').run(new Date().toISOString());
+    });
+    if (Number(row?.version ?? 0) < 6) this.tx(() => {
+      // No silent adoption of an unversioned prototype or foreign table. A
+      // conflict rolls back this migration and requires deliberate operator repair.
+      this.db.exec("CREATE TABLE security_enrollments(id TEXT PRIMARY KEY,request_key TEXT NOT NULL UNIQUE,client_id TEXT NOT NULL UNIQUE,data TEXT NOT NULL CHECK(json_valid(data))); CREATE UNIQUE INDEX security_enrollments_device ON security_enrollments(json_extract(data,'$.deviceId')); CREATE UNIQUE INDEX security_enrollments_idp ON security_enrollments(json_extract(data,'$.idpClientId')) WHERE json_extract(data,'$.idpClientId') IS NOT NULL; CREATE INDEX security_enrollments_actor_state ON security_enrollments(json_extract(data,'$.actorDeviceId'),json_extract(data,'$.state')); CREATE INDEX security_enrollments_state ON security_enrollments(json_extract(data,'$.state'));");
+      this.db.prepare('INSERT INTO migrations VALUES(6,?)').run(new Date().toISOString());
     });
   }
   tx<T>(fn: () => T): T {

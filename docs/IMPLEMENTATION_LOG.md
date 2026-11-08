@@ -153,3 +153,39 @@ Separate review drove platform-wide S256, optional nbf validation, duplicate set
 Final49 Flutter cases pass in ten fresh serial processes, analysis0, and four rendered checks bind the final source to14 PNGs covering390/1280,390 at2x and synthetic wait/cancel/retry. Actual isolated Windows Credential Manager passes11 checks with cleanup and captured-before/after hashes. Fresh backend114/114/typecheck/both builds/audit0 bind69 source files and32 unchanged compiled outputs. The OIDC test uses real signed tokens/pinned-library HTTP plus the actual independent Node/SQLite API; it is not real Keycloak/native-browser acceptance. Pub advisory queries return no indexed matches for68 locked hosted packages. Independent security/design conclusions and raw-artifact digests belong to their separate review documents.
 
 Retain the first full backend113/114 failure (child process returned null status), unchanged focused3/3 and full114/114 recovery without increasing the15-second child limit. Retain package/symlink failures, fixture/JWK and Node shutdown diagnosis, analysis lints, v2 null aggregate bookkeeping (per-file counts intact), resource pressure, mobile feedback and2x overflow negatives. No unrelated process was terminated; the guarded orphan-cleanup receipt stopped zero processes because recorded workers had already exited naturally. Final Windows inventory is still incomplete with zero repair receipts; no UAC retry or Developer Mode change occurred. E1, installed Windows/iPhone, encrypted persistent cache/full owner parity, actual native Keycloak, TLS/host operations, owner enrollment/recovery, shared-session isolation, Linux and the complete alpha remain open.
+
+## 2026-11-08 UTC — local owner invitation and HTTP component
+
+Added normal schema6 enrollment migration, constrained same-owner invitation
+reservations, opaque pending-owner proof, trusted profile readback and atomic
+single-use admission. Stopped-operator paths share capacity/history checks.
+Inviter revocation and epoch reset retire unconsumed invitations atomically,
+remove verifiers and clear committed delivery caches while retaining immutable
+targets and unresolved creation facts. A consumed grant remains independent of
+its inviter's later revocation. Trusted injected adapters enable bounded HTTP
+issue/status/delivery/retire and one exact raw pending-claim route; main remains
+loopback-only without enrollment adapter or credential activation. Fatal UTF8,
+decoded duplicate keys,4096-byte bodies, finite HTTP/coordinator admission and
+genuine final-send receipt checks preserve the normal active-grant boundary.
+
+The earlier targeted112 and current full203 backend tests pass with zero failure, skip or
+cancellation. Full TypeScript384MiB, both builds and npm audit0 pass;82 frozen
+inputs and57 output hashes match. Independent review passes14 own signed HTTP
+groups and11 preauthored internal lifecycle cases and scores9.0/10 only for this
+local component. Its medium partial-startup leak finding drove shared idempotent
+teardown; actual fault/reopen and engine-stop fault controls confirm cleanup.
+Complete-request disconnect releases HTTP leases while domain I/O ownership
+persists. Independent parents/observed children exited and all16 HTTP scratch
+directories, locks and loopback listeners were cleaned up.
+
+Preserve initial memory-floor refusals, earlier192MiB compiler OOM, this
+increment's first four TypeScript errors, and the first independent HTTP run's
+11PASS/two reference assertion failures. The corrected reference accepts the
+proper missing-invitation404 boundary and passes14 groups without candidate
+changes. A scripted audit launcher was rejected by automatic review; a separately
+allowed direct read-only bounded npm command returned0 vulnerabilities. No
+resource or authentication deadline was weakened. Actual narrow IdP creation,
+profile compatibility, uncertain resource cleanup, owner bootstrap/recovery,
+native onboarding/protected persistence and browser/Windows/iPhone/Linux/TLS/
+cache/shared-session/full-alpha acceptance remain open. See the component and
+independent review documents for exact limits and evidence hashes.

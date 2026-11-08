@@ -14,20 +14,41 @@ import { getAdapter } from './providers/index.js';
 import { Communications } from './communications.js';
 import { AgencySecurity, agencyIdentity, type OidcOptions, type Principal } from './security.js';
 import { DeviceCleanupWorker, type DeviceRetirementAdapter } from './device-cleanup.js';
+import {EnrollmentHttp,type EnrollmentAdapters} from './enrollment-http.js';
 
-export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean; exclusive?:boolean; port?:number; oidc?:OidcOptions; idpCleanup?:DeviceRetirementAdapter }
+export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean; exclusive?:boolean; port?:number; oidc?:OidcOptions; idpCleanup?:DeviceRetirementAdapter; /** Trusted server adapters only; no main/environment activation. */ enrollment?:EnrollmentAdapters }
 const idParams=z.object({id:z.string().min(1).max(100)});
 export async function createApp(options:AppOptions={}) {
   const store=new Store(options.dbPath??resolve('data/forum.sqlite'),options.exclusive??true);
+  const streams=new Set<()=>void>();
   let security:AgencySecurity|undefined;
-  try{if(options.oidc)security=new AgencySecurity(store,options.oidc);else if(agencyIdentity(store))throw new Error('This agency requires OIDC; local development downgrade is forbidden');}catch(error){store.close();throw error;}
-  if(options.idpCleanup&&(!security||options.idpCleanup.issuer!==security.issuer)){store.close();throw new Error('Installation cleanup must use this authenticated agency issuer');}
-  const cleanupWorker=options.idpCleanup?new DeviceCleanupWorker(store,options.idpCleanup,()=>agencyIdentity(store)):undefined;
+  let enrollment:EnrollmentHttp|undefined;
+  let cleanupWorker:DeviceCleanupWorker|undefined;
+  let stopEngine:(()=>Promise<void>)|undefined,closeCommunications:(()=>void)|undefined,partialApp:ReturnType<typeof Fastify>|undefined;
+  let shutdown:Promise<void>|undefined;
+  const teardown=()=>shutdown??=Promise.resolve().then(async()=>{
+    const failures:string[]=[];
+    const attempt=async(phase:string,action:()=>unknown)=>{try{await action();}catch{failures.push(phase);}};
+    await attempt('enrollment',()=>enrollment?.close());
+    for(const close of [...streams])await attempt('stream',close);
+    await attempt('identity_cleanup',async()=>{const stopped=await cleanupWorker?.stop();if(stopped?.pendingOperations)store.event('security.idp_cleanup_shutdown_uncertain',{pendingOperations:stopped.pendingOperations});});
+    await attempt('engine',()=>stopEngine?.());
+    await attempt('communications',()=>closeCommunications?.());
+    await attempt('store',()=>store.close());
+    if(failures.length)throw new Error('Application shutdown incomplete: '+failures.join(','));
+  });
+  try{
+  if(options.oidc)security=new AgencySecurity(store,options.oidc);else if(agencyIdentity(store))throw new Error('This agency requires OIDC; local development downgrade is forbidden');
+  if(options.idpCleanup&&(!security||options.idpCleanup.issuer!==security.issuer))throw new Error('Installation cleanup must use this authenticated agency issuer');
+  if(options.enrollment){if(!security)throw new Error('Enrollment requires authenticated agency security');enrollment=new EnrollmentHttp(security,options.enrollment);}
+  cleanupWorker=options.idpCleanup?new DeviceCleanupWorker(store,options.idpCleanup,()=>agencyIdentity(store)):undefined;
   const registry=new Registry(store);const broker=new ToolBroker(store,options.workspaceRoot??resolve('data/workspaces'));
   const engine=new Engine(store,registry,broker);
+  stopEngine=()=>engine.stop();
   const communications=new Communications(store,engine);
+  closeCommunications=()=>communications.close();
   const app=Fastify({logger:false,bodyLimit:2000000,requestTimeout:15000,forceCloseConnections:true});
-  const streams=new Set<()=>void>();
+  partialApp=app;
   const streamOwners=new Map<()=>void,string>();
   const principals=new WeakMap<object,Principal>();
   let admissionTokens=32;let admissionUpdated=performance.now();let lastThrottleAudit=-Infinity;
@@ -49,7 +70,11 @@ export async function createApp(options:AppOptions={}) {
     if(security){
       const sampled=performance.now();admissionTokens=Math.min(32,admissionTokens+(sampled-admissionUpdated)*0.008);admissionUpdated=sampled;
       if(admissionTokens<1){if(sampled-lastThrottleAudit>5000){lastThrottleAudit=sampled;store.event('security.auth_throttled',{method:req.method,route:req.routeOptions.url});}reply.header('Retry-After','1');throw new DomainError(429,'Authentication admission limit reached');}admissionTokens--;
-      if(['access_token','refresh_token','token'].some(key=>Object.hasOwn(req.query as object,key)))throw new DomainError(400,'Credentials must not appear in URLs');
+      if(['access_token','refresh_token','token','ticket','enrollment_ticket'].some(key=>Object.hasOwn(req.query as object,key)))throw new DomainError(400,'Credentials must not appear in URLs');
+      if(enrollment?.matches(req)){try{enrollment.admit(req,reply);}catch(error){if(error instanceof DomainError&&error.statusCode===429)reply.header('Retry-After','1');throw error;}}
+      // This one literal route performs genuine pending-owner verification in
+      // its handler. It never receives an ordinary active Principal here.
+      if(enrollment?.isPendingClaim(req))return;
       let principal:Principal;
       try{principal=await security.authenticate(req.headers.authorization);}catch(error){store.event('security.auth_denied',{requestId:req.id,method:req.method,route:req.routeOptions.url});throw error;}
       if(req.url!=='/api/session')security.assertBinding(principal,req.headers);
@@ -58,7 +83,7 @@ export async function createApp(options:AppOptions={}) {
   });
   app.addHook('preHandler',(req,_reply,done)=>{
     try{
-      const principal=principals.get(req);if(!security){done();return;}if(!principal)throw new DomainError(401,'Authenticated principal required');
+      const principal=principals.get(req);if(!security||enrollment?.isPendingClaim(req)){done();return;}if(!principal)throw new DomainError(401,'Authenticated principal required');
       security.assertActive(principal);
       if(req.method!=='GET'&&req.method!=='HEAD')store.event('security.command_attempt',{requestId:req.id,accountId:principal.identity.accountId,deviceId:principal.deviceId,method:req.method,route:req.routeOptions.url});
       security.assertActive(principal); // Audit subscribers cannot invalidate the grant between check and handler.
@@ -68,21 +93,27 @@ export async function createApp(options:AppOptions={}) {
   app.addHook('onSend',(req,reply,payload,done)=>{
     try{const principal=principals.get(req);
       if(principal&&security&&reply.statusCode<400&&!['/api/session/logout','/api/devices/:id/revoke'].includes(req.routeOptions.url??''))security.assertActive(principal);
+      if(reply.statusCode<400)enrollment?.assertResponse(req);
       done(null,payload);
     }catch(error){done(error as Error);}
   });
   app.addHook('onResponse',(req,reply,done)=>{
+    enrollment?.finish(req,reply.statusCode);
     const principal=principals.get(req);
     if(principal&&req.method!=='GET'&&req.method!=='HEAD')store.event('security.command_result',{requestId:req.id,accountId:principal.identity.accountId,deviceId:principal.deviceId,method:req.method,route:req.routeOptions.url,statusCode:reply.statusCode});
     done();
   });
-  app.setErrorHandler((error,_req,reply)=>{
+  app.addHook('onError',(req,_reply,_error,done)=>{enrollment?.release(req);done();});
+  app.addHook('onRequestAbort',(req,done)=>{enrollment?.finish(req,499);done();});
+  app.setErrorHandler((error,req,reply)=>{
+    if(error instanceof ZodError&&enrollment?.matches(req))return reply.code(400).send({error:'Invalid enrollment request'});
     if(error instanceof ZodError)return reply.code(400).send({error:error.issues.map(i=>`${i.path.join('.')}: ${i.message}`).join('; ').slice(0,1500)});
     if(error instanceof DomainError)return reply.code(error.statusCode).send({error:error.message});
     // No upstream body, request headers, environment, stack, or credential-bearing URLs in client errors/logs.
     const status=(error as {statusCode?:number}).statusCode;
     return reply.code(status&&status>=400&&status<500?status:500).send({error:status&&status<500?'Invalid request':'Internal operation failed'});
   });
+  enrollment?.register(app);
   const models=()=>registry.models().map(m=>({...m,credentialConfigured:m.provider==='mock'||!!process.env[m.credentialEnv??({openai:'OPENAI_API_KEY',anthropic:'ANTHROPIC_API_KEY',gemini:'GEMINI_API_KEY'}[m.provider]??'')]}));
   app.get('/api/session',async req=>{
     const principal=principals.get(req);if(!security||!principal)throw new DomainError(404,'Authenticated session not configured');
@@ -162,9 +193,10 @@ export async function createApp(options:AppOptions={}) {
     const send=(event:AuditEvent)=>{if(!closed&&event.roomId===roomId&&event.id>cursor){if(!authorized()){close(true);return;}const frame=`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;if(reply.raw.writableLength+(security?Buffer.byteLength(frame):0)>1024*1024){close(true);return;}cursor=event.id;reply.raw.write(frame);}};
     const beat=setInterval(()=>{if(!closed){if(!authorized()){close(true);return;}reply.raw.write(': heartbeat\n\n');}},15000);beat.unref();
     let renewing=false;
-    const watch=security&&principal?setInterval(()=>{
+    const streamSecurity=security;
+    const watch=streamSecurity&&principal?setInterval(()=>{
       if(!authorized()){close(true);return;}
-      if(renewing)return;renewing=true;void security.renew(principal).catch(()=>close(true)).finally(()=>{renewing=false;});
+      if(renewing)return;renewing=true;void streamSecurity.renew(principal).catch(()=>close(true)).finally(()=>{renewing=false;});
     },1000):undefined;watch?.unref();
     const revoked=(id:string)=>{if(id===principal?.deviceId)close(true);};
     const close=(abort=false)=>{if(closed)return;closed=true;clearInterval(beat);if(watch)clearInterval(watch);security?.events.off('revoked',revoked);store.events.off('event',send);streams.delete(close);streamOwners.delete(close);if(abort)reply.raw.destroy();else reply.raw.end();};
@@ -179,7 +211,14 @@ export async function createApp(options:AppOptions={}) {
     await app.register(fastifyStatic,{root:webRoot});
     app.setNotFoundHandler((req,reply)=>req.url.startsWith('/api/')?reply.code(404).send({error:'API route not found'}):reply.sendFile('index.html'));
   }
-  app.addHook('onClose',async()=>{for(const close of [...streams])close();try{const stopped=await cleanupWorker?.stop();if(stopped?.pendingOperations)store.event('security.idp_cleanup_shutdown_uncertain',{pendingOperations:stopped.pendingOperations});}finally{try{await engine.stop();}finally{communications.close();store.close();}}});
+  app.addHook('onClose',async()=>teardown());
   if(options.startScheduler!==false){engine.start();cleanupWorker?.start();}
   return {app,store,registry,engine,broker,agents:engine.agents,communications,security,cleanupWorker};
+  }catch(error){
+    // Close any partially registered plugins too. Each teardown phase runs even
+    // if another fails, and cleanup cannot replace the original startup error.
+    try{await partialApp?.close();}catch{/* Retain primary startup failure. */}
+    try{await teardown();}catch{/* All cleanup phases were attempted. */}
+    throw error;
+  }
 }

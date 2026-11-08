@@ -4,6 +4,29 @@ Updated: 2026-11-07 (America/New_York).
 
 Authoritative target: one installed desktop/mobile application connected to a persistent AI R&D agency on a user-provided VPS. The server owns state, credentials and authorized execution independently of client lifecycle. React remains the development/admin interface; browser evidence is not native-device acceptance. The first private-cloud alpha remains incomplete.
 
+## Local owner enrollment increment — 2026-11-08 UTC
+
+The [owner enrollment component](E1_ENROLLMENT_COMPONENT.md) adds schema6,
+shared active/pending capacity and immutable installation history, atomic
+inviter/epoch invalidation and once-delivered tickets with hash-only durable
+verifiers. Its
+[HTTP integration](E1_ENROLLMENT_HTTP.md) requires trusted fixed-issuer adapters;
+ordinary startup activates no administration credentials or enrollment routes.
+Only the exact pending-claim endpoint can bypass ordinary active-grant admission,
+and it requires genuine same-owner proof before one atomic consume/grant.
+
+Current source passes203 backend tests, full TypeScript, both builds and audit0.
+The [independent component review](E1_ENROLLMENT_REVIEW.md) passes14 signed HTTP
+groups and11 internal lifecycle cases, scores9.0/10 and binds82 source/control
+inputs plus57 compiled outputs. Earlier type/reference failures are retained.
+Partial startup and disconnect cleanup were exercised directly. These local
+results do not prove actual constrained Keycloak provisioning/reconciliation,
+owner bootstrap/recovery, native claim-before-protected-persist, installed
+Windows/iPhone, Linux/TLS/cache/shared-SSO or complete alpha acceptance. The old
+69-input/114-test native backend receipt is historical; the native runner still
+needs explicit current correspondence integration. Native client/lab drafts
+remain separate, and the administrator C++ repair remains unconfirmed.
+
 ## Native authentication source increment — 2026-11-07
 
 The [native authentication component](NATIVE_AUTH.md) integrates trusted initial setup export, pinned OIDC code/S256 validation, exact owner/client/agency/epoch binding, exclusive protected refresh storage, explicit restore, authenticated API/events and local sign-out into the Flutter UI. Token-free pending markers precede single refresh exchanges; uncertain outcomes require interactive login. Ordinary app closure preserves an active protected refresh record. The local-grant logout result does not establish IdP cleanup; production retirement wiring remains absent/default-off.
