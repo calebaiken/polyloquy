@@ -1,0 +1,51 @@
+# Shared local-file permit parser; no service, network or credential operation.
+function Wait-NativeStartupPermit {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)][string]$CancellationFile,
+        [Parameter(Mandatory=$true)][Guid]$NativeRunId,
+        [Parameter(Mandatory=$true)][int]$WrapperPid,
+        [Parameter(Mandatory=$true)][ValidateSet(2,3)][int]$Sequence,
+        [Parameter(Mandatory=$true)][object]$Clock,
+        [Parameter(Mandatory=$true)][string]$JournalFile
+    )
+    $control=[IO.Path]::GetFullPath($CancellationFile)
+    $runDirectory=Split-Path -Parent $control
+    if($WrapperPid -le 0 -or [IO.Path]::GetFileName($control) -cne 'stop-requested' -or [IO.Path]::GetFileName($runDirectory) -cne ('native-keycloak-run-'+$NativeRunId.ToString())){throw 'Owned startup control binding mismatch.'}
+    $permit=Join-Path $runDirectory ('startup-permit-'+$Sequence+'.json')
+    $consumed=Join-Path $runDirectory ('startup-permit-'+$Sequence+'.consumed.json')
+    if(Test-Path -LiteralPath $consumed){throw 'Owned startup permit already consumed.'}
+    if((Get-Item -LiteralPath $JournalFile).Length -gt 4096){throw 'Owned startup journal size invalid.'}
+    try{$journal=Get-Content -LiteralPath $JournalFile -Raw | ConvertFrom-Json}catch{throw 'Owned startup journal JSON invalid.'}
+    $journalHash=(Get-FileHash -LiteralPath $JournalFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    if(@($journal.PSObject.Properties.Name).Count -ne 4 -or ($journal.version -isnot [long] -and $journal.version -isnot [int]) -or $journal.version -ne 1 -or $journal.nativeRunId -cne $NativeRunId.ToString() -or ($journal.wrapperPid -isnot [int] -and $journal.wrapperPid -isnot [long]) -or $journal.wrapperPid -ne $WrapperPid -or $journal.phases -isnot [array] -or $journal.phases.Count -ne $Sequence){throw 'Owned startup journal binding mismatch.'}
+    $names=@('prepare','postgres','identity')
+    $previous=[long]0
+    for($i=0;$i -lt $Sequence;$i++){
+        $row=$journal.phases[$i]
+        if(@($row.PSObject.Properties.Name).Count -ne 3 -or ($row.sequence -isnot [int] -and $row.sequence -isnot [long]) -or $row.sequence -ne ($i+1) -or $row.phase -cne $names[$i] -or ($row.elapsedMs -isnot [int] -and $row.elapsedMs -isnot [long]) -or $row.elapsedMs -lt $previous -or ($i -eq 0 -and $row.elapsedMs -ne 0)){throw 'Owned startup journal entry invalid.'}
+        $previous=[long]$row.elapsedMs
+    }
+    $phaseStart=[long]$journal.phases[-1].elapsedMs
+    $lastTick=$phaseStart
+    function Assert-CurrentPermitRequest {
+        if(Test-Path -LiteralPath $control){throw 'Owned native fixture startup cancelled.'}
+        $tick=$Clock.ElapsedMilliseconds
+        if($tick -lt $lastTick){throw 'Owned startup clock moved backwards.'}
+        if($tick-$phaseStart -ge 10000){throw 'Owned startup permit deadline exceeded.'}
+        if((Get-FileHash -LiteralPath $JournalFile -Algorithm SHA256).Hash.ToLowerInvariant() -cne $journalHash){throw 'Owned startup journal changed while waiting.'}
+        Set-Variable -Name lastTick -Value $tick -Scope 1
+    }
+    Assert-CurrentPermitRequest
+    while(-not (Test-Path -LiteralPath $permit)){
+        Assert-CurrentPermitRequest
+        Start-Sleep -Milliseconds 100
+    }
+    if((Get-Item -LiteralPath $permit).Length -gt 4096){throw 'Owned startup permit size invalid.'}
+    try{$binding=Get-Content -LiteralPath $permit -Raw | ConvertFrom-Json}catch{throw 'Owned startup permit JSON invalid.'}
+    $integerTypes=($binding.version -is [int] -or $binding.version -is [long]) -and ($binding.wrapperPid -is [int] -or $binding.wrapperPid -is [long]) -and ($binding.sequence -is [int] -or $binding.sequence -is [long]) -and ($binding.phaseStartedMs -is [int] -or $binding.phaseStartedMs -is [long]) -and ($binding.maxAgeMs -is [int] -or $binding.maxAgeMs -is [long])
+    if(@($binding.PSObject.Properties.Name).Count -ne 7 -or -not $integerTypes -or $binding.version -ne 2 -or $binding.nativeRunId -cne $NativeRunId.ToString() -or $binding.wrapperPid -ne $WrapperPid -or $binding.sequence -ne $Sequence -or $binding.phaseStartedMs -ne $phaseStart -or $binding.maxAgeMs -ne 10000 -or $binding.journalSha256 -isnot [string] -or $binding.journalSha256 -cne $journalHash){throw 'Owned startup permit binding mismatch.'}
+    Assert-CurrentPermitRequest
+    # Atomic, non-overwriting consumption also refuses two simultaneous readers.
+    [IO.File]::Move($permit,$consumed,$false)
+}
