@@ -1,8 +1,8 @@
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync,realpathSync,lstatSync } from 'node:fs';
+import { resolve,dirname,relative,isAbsolute,sep,join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z, ZodError } from 'zod';
 import type { Agent, Approval, Artifact, AuditEvent, Job, Message, ReplayPage, Room, Run, Thread, UsageRecord } from '../shared/types.js';
@@ -17,12 +17,20 @@ import { DeviceCleanupWorker, type DeviceRetirementAdapter } from './device-clea
 import {EnrollmentHttp,type EnrollmentAdapters} from './enrollment-http.js';
 
 export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean; exclusive?:boolean; port?:number; oidc?:OidcOptions; idpCleanup?:DeviceRetirementAdapter; /** Trusted server adapters only; no main/environment activation. */ enrollment?:EnrollmentAdapters }
+export interface OwnedEnrollmentAdapters extends EnrollmentAdapters {privateDirectories:readonly string[];close:()=>{pendingOperations:number}|Promise<{pendingOperations:number}>}
+export interface EnrollmentFactoryContext {privateDirectory:(path:string)=>string}
+export interface AppOptions {
+ /** Trusted server code only. Called after security exists, using this Store.
+  * The returned owner closes its credential resources on startup failure too. */
+ enrollmentFactory?:(security:AgencySecurity,context:EnrollmentFactoryContext)=>OwnedEnrollmentAdapters|Promise<OwnedEnrollmentAdapters>;
+}
 const idParams=z.object({id:z.string().min(1).max(100)});
 export async function createApp(options:AppOptions={}) {
   const store=new Store(options.dbPath??resolve('data/forum.sqlite'),options.exclusive??true);
   const streams=new Set<()=>void>();
   let security:AgencySecurity|undefined;
   let enrollment:EnrollmentHttp|undefined;
+  let closeEnrollmentAdapters:OwnedEnrollmentAdapters['close']|undefined;
   let cleanupWorker:DeviceCleanupWorker|undefined;
   let stopEngine:(()=>Promise<void>)|undefined,closeCommunications:(()=>void)|undefined,partialApp:ReturnType<typeof Fastify>|undefined;
   let shutdown:Promise<void>|undefined;
@@ -30,6 +38,14 @@ export async function createApp(options:AppOptions={}) {
     const failures:string[]=[];
     const attempt=async(phase:string,action:()=>unknown)=>{try{await action();}catch{failures.push(phase);}};
     await attempt('enrollment',()=>enrollment?.close());
+    await attempt('enrollment_adapters',async()=>{
+      if(!closeEnrollmentAdapters)return;
+      const result=await closeEnrollmentAdapters();
+      if(!result||!Number.isSafeInteger(result.pendingOperations)||result.pendingOperations!==0){
+        store.event('security.enrollment_adapter_shutdown_uncertain',{pendingOperations:result&&Number.isSafeInteger(result.pendingOperations)&&result.pendingOperations>=0?result.pendingOperations:'unknown'});
+        throw new Error('Enrollment administration shutdown unsettled');
+      }
+    });
     for(const close of [...streams])await attempt('stream',close);
     await attempt('identity_cleanup',async()=>{const stopped=await cleanupWorker?.stop();if(stopped?.pendingOperations)store.event('security.idp_cleanup_shutdown_uncertain',{pendingOperations:stopped.pendingOperations});});
     await attempt('engine',()=>stopEngine?.());
@@ -38,9 +54,26 @@ export async function createApp(options:AppOptions={}) {
     if(failures.length)throw new Error('Application shutdown incomplete: '+failures.join(','));
   });
   try{
+  if(options.enrollment&&options.enrollmentFactory)throw new Error('Select one trusted enrollment adapter source');
   if(options.oidc)security=new AgencySecurity(store,options.oidc);else if(agencyIdentity(store))throw new Error('This agency requires OIDC; local development downgrade is forbidden');
   if(options.idpCleanup&&(!security||options.idpCleanup.issuer!==security.issuer))throw new Error('Installation cleanup must use this authenticated agency issuer');
-  if(options.enrollment){if(!security)throw new Error('Enrollment requires authenticated agency security');enrollment=new EnrollmentHttp(security,options.enrollment);}
+  if(options.enrollmentFactory){
+    if(!security)throw new Error('Enrollment requires authenticated agency security');
+    // Keep server administration custody outside model-tool, static-web and
+    // ordinary application-data trees, including aliases of existing parents.
+    const canonical=(input:string)=>{let parent=resolve(input);const rest:string[]=[];for(;;){try{lstatSync(parent);break;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;const next=dirname(parent);if(next===parent)throw new Error('Enrollment custody path unavailable');rest.unshift(parent.slice(next.length).replace(/^[\\/]+/,''));parent=next;}}return resolve(join(realpathSync(parent),...rest));};
+    const within=(root:string,path:string)=>{const part=relative(root,path);return part===''||!isAbsolute(part)&&part!=='..'&&!part.startsWith('..'+sep);};
+    const roots=()=>[canonical(options.workspaceRoot??resolve('data/workspaces')),canonical(options.webRoot??resolve('dist/web')),...(options.dbPath===':memory:'?[]:[canonical(dirname(options.dbPath??resolve('data/forum.sqlite')))])];
+    const lexicalRoots=[resolve(options.workspaceRoot??'data/workspaces'),resolve(options.webRoot??'dist/web'),...(options.dbPath===':memory:'?[]:[resolve(dirname(options.dbPath??'data/forum.sqlite'))])];
+    const pathKey=(path:string)=>process.platform==='win32'?path.toLowerCase():path;
+    const approved=new Set<string>();
+    const privateDirectory=(path:string)=>{if(typeof path!=='string'||!isAbsolute(path))throw new Error('Enrollment custody path unavailable');const lexical=resolve(path),value=canonical(path);if(lexicalRoots.some(root=>within(root,lexical)||within(lexical,root))||roots().some(root=>within(root,value)||within(value,root)))throw new Error('Enrollment custody overlaps an exposed or ordinary data directory');approved.add(pathKey(value));return value;};
+    const owned=await options.enrollmentFactory(security,Object.freeze({privateDirectory}));
+    if(!owned||typeof owned.close!=='function')throw new Error('Enrollment administration ownership unavailable');
+    closeEnrollmentAdapters=()=>owned.close();
+    if(!Array.isArray(owned.privateDirectories)||owned.privateDirectories.length>4||owned.privateDirectories.some(path=>typeof path!=='string'||!isAbsolute(path)||!approved.has(pathKey(canonical(path)))||privateDirectory(path)!==canonical(path))||owned.privateDirectories.length!==approved.size)throw new Error('Enrollment custody paths were not admitted before allocation');
+    enrollment=new EnrollmentHttp(security,owned);
+  }else if(options.enrollment){if(!security)throw new Error('Enrollment requires authenticated agency security');enrollment=new EnrollmentHttp(security,options.enrollment);}
   cleanupWorker=options.idpCleanup?new DeviceCleanupWorker(store,options.idpCleanup,()=>agencyIdentity(store)):undefined;
   const registry=new Registry(store);const broker=new ToolBroker(store,options.workspaceRoot??resolve('data/workspaces'));
   const engine=new Engine(store,registry,broker);
@@ -208,7 +241,17 @@ export async function createApp(options:AppOptions={}) {
   });
   const webRoot=options.webRoot??resolve('dist/web');
   if(existsSync(resolve(webRoot,'index.html'))) {
-    await app.register(fastifyStatic,{root:webRoot});
+    const lexicalRoot=resolve(webRoot),canonicalRoot=realpathSync(webRoot);
+    const inside=(root:string,path:string)=>{const part=relative(root,path);return part!==''&&!isAbsolute(part)&&part!=='..'&&!part.startsWith('..'+sep);};
+    const safeFile=(path:string)=>{
+      try{
+        const absolute=resolve(path);if(!inside(lexicalRoot,absolute)||!inside(canonicalRoot,realpathSync(absolute)))return false;
+        let current=lexicalRoot;for(const part of relative(lexicalRoot,absolute).split(sep)){current=join(current,part);if(lstatSync(current).isSymbolicLink())return false;}
+        const metadata=lstatSync(absolute);return metadata.isFile()&&metadata.nlink===1;
+      }catch{return false;}
+    };
+    if(!safeFile(resolve(webRoot,'index.html')))throw new Error('Static index must be an ordinary file within its configured root');
+    await app.register(fastifyStatic,{root:webRoot,onFile:(path:string)=>{if(!safeFile(path))throw new DomainError(404,'Static file unavailable');}});
     app.setNotFoundHandler((req,reply)=>req.url.startsWith('/api/')?reply.code(404).send({error:'API route not found'}):reply.sendFile('index.html'));
   }
   app.addHook('onClose',async()=>teardown());

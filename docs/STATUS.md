@@ -1,10 +1,38 @@
 # Polyloquy — current development status
 
-Updated: 2026-11-07 (America/New_York).
+Updated: 2026-11-08 (America/New_York).
 
 Authoritative target: one installed desktop/mobile application connected to a persistent AI R&D agency on a user-provided VPS. The server owns state, credentials and authorized execution independently of client lifecycle. React remains the development/admin interface; browser evidence is not native-device acceptance. The first private-cloud alpha remains incomplete.
 
 ## Local owner enrollment increment — 2026-11-08 UTC
+
+The [administration component](E1_ENROLLMENT_ADMINISTRATION.md)
+adds fixed-realm registration/profile transport, separate protected RAT custody,
+pending-orphan cleanup and an owned application factory. Its corrected V5 source
+passes35 targeted tests and238 full regression cases, strict TypeScript, both
+builds and a fresh audit0. The separate
+[component review](E1_ENROLLMENT_ADMIN_REVIEW.md) passes six independent
+adversarial groups and scores9.0/10 in its bounded scope. Full-v4 completed with
+zero failures, skips, cancellations or todos and no source drift. Full-v1 had237
+passing results and two test-process allocation failures; full-v2/v3 were refused
+before launch. These earlier attempts and source findings remain retained.
+Complete-suite execution requires512MiB physical/2048MiB available
+commit; authentication and provider limits are unchanged. Live provider roles,
+compatibility, active retirement, native onboarding and full E1 remain open.
+The historical203-test frame below belongs to37c3023. Current-schema evidence
+must bind the new full238-test execution before native-lab execution. The local
+schema3 admission draft now implements the separately
+derived method. The corrected V5 builder fixture run passes75 structural cases;
+the separate reviewer passes42 independent selections and scores this structural
+component9.0/10. Independent source review found recursive-selection and deadline
+gaps, corrected after reproduced failures; original-path handling is preserved
+through the main call site. The earlier independent701MiB-commit refusal and
+missed-callsite source correction remain recorded. The native lab's main program
+and installed-client acceptance remain unverified. A separate exact old
+85-input/57-output reconstruction passed the legacy admission check and three
+independent historical/current-source controls; it is not another203-test run or
+coverage of the changed application. Current schema3 admission is a separate
+evidence gate. No successful backend manifest is inferred from fake fixtures.
 
 The [owner enrollment component](E1_ENROLLMENT_COMPONENT.md) adds schema6,
 shared active/pending capacity and immutable installation history, atomic
@@ -15,7 +43,7 @@ ordinary startup activates no administration credentials or enrollment routes.
 Only the exact pending-claim endpoint can bypass ordinary active-grant admission,
 and it requires genuine same-owner proof before one atomic consume/grant.
 
-Current source passes203 backend tests, full TypeScript, both builds and audit0.
+Published37c3023 passes203 backend tests, full TypeScript, both builds and audit0.
 The [independent component review](E1_ENROLLMENT_REVIEW.md) passes14 signed HTTP
 groups and11 internal lifecycle cases, scores9.0/10 and binds82 source/control
 inputs plus57 compiled outputs. Earlier type/reference failures are retained.
