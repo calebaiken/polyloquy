@@ -9,6 +9,7 @@ import { realmProfile, ownerScope, installationClient, introspectionClient, apiC
 import { exportNativeSetup } from './export-native-setup.mjs';
 import { postgresLab } from './postgres-lab.mjs';
 import { nativeSessionSql } from './native-keycloak-sql.mjs';
+import { ownerOtpCredentialId, parseNativeLoginForm } from './native-keycloak-forms.mjs';
 import { createApp } from '../dist/server/app.js';
 import { Store } from '../dist/server/storage.js';
 import { bootstrapOwner, enrollOperatorDevice } from '../dist/server/security.js';
@@ -28,16 +29,6 @@ async function unusedCallbackPort() {
     const port = socket.address().port;
     await new Promise((ok, fail) => socket.close(error => error ? fail(error) : ok()));
     return port;
-}
-const unescape = value => value.replaceAll('&amp;', '&').replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>');
-function attributes(source) {
-    const result = {};
-    for (const m of source.matchAll(/([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-        const name = m[1].toLowerCase();
-        ensure(!Object.hasOwn(result, name), 'duplicate_form_attribute');
-        result[name] = unescape(m[2] ?? m[3]);
-    }
-    return result;
 }
 function totp(secret, step) { const counter = Buffer.alloc(8); counter.writeBigUInt64BE(BigInt(step)); const digest = createHmac('sha1', Buffer.from(secret, 'utf8')).update(counter).digest(), offset = digest.at(-1) & 15; return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, '0'); }
 ensure(totp('12345678901234567890', 1) === '287082', 'totp_reference');
@@ -64,7 +55,7 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
     const ownerPassword = remember(randomBytes(32).toString('base64url')), control = remember(randomBytes(32).toString('base64url'));
     const realm = `polyloquy-e1-${randomUUID()}`, issuer = `${base}/realms/${realm}`;
     const roles = new Map(), releases = new Set(), jobs = new Set(), launchControllers = new Set();
-    let adminToken, adminUntil = 0, ownerId, otpSecret, lastOtpStep = -1, createdRealm = false, runtime, bridge, closed = false, seedStore, loginBusy = false, closing, cleanupComplete = false, apiInternalId, realmId, sqlObserver;
+    let adminToken, adminUntil = 0, ownerId, otpSecret, enrolledOtpId, lastOtpStep = -1, createdRealm = false, runtime, bridge, closed = false, seedStore, loginBusy = false, closing, cleanupComplete = false, apiInternalId, realmId, sqlObserver;
     const counters = { adminRequests: 0, authorizations: 0, passwordPosts: 0, otpPosts: 0, callbackDeliveries: 0, badStateResponses: 0, nonceMutations: 0, bridgeRefusals: 0 };
     const report = { runId, realm, keycloakVersion, scope: 'Actual provider/Windows SDK fixture; injected HTTP forms, not OS browser/native installation', counters, checks: [], cleanup: 'NOT_ATTEMPTED' };
     const originalMockInvoke = mock.invoke;
@@ -119,22 +110,8 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
         ensure(response.status >= 200 && response.status < 300, 'fixture_admin_operation');
         return response.text ? response.json() : undefined;
     }
-    function parseForm(html, role, predicate) {
-        for (const match of html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/g)) {
-            const attrs = attributes(match[1]), inputs = [...match[2].matchAll(/<input\b([^>]*)>/g)].map(m => attributes(m[1]));
-            if (!predicate(inputs))
-                continue;
-            ensure(attrs.method?.toLowerCase() === 'post' && typeof attrs.action === 'string', 'form_post_action');
-            const action = new URL(attrs.action, issuer), q = action.searchParams;
-            ensure(action.origin === base && ['authenticate', 'required-action'].some(name => action.pathname === `/realms/${realm}/login-actions/${name}`) && !action.username && !action.password && !action.hash, 'form_action');
-            ensure([...q.keys()].every(k => ['session_code', 'execution', 'client_id', 'tab_id', 'client_data'].includes(k)) && [...new Set(q.keys())].every(k => q.getAll(k).length === 1) && q.get('client_id') === role.clientId && ['session_code', 'execution', 'tab_id'].every(k => q.get(k)), 'form_query_binding');
-            const named = inputs.filter(i => i.name);
-            ensure(new Set(named.map(i => i.name)).size === named.length, 'duplicate_form_field');
-            const hidden = named.filter(i => i.type === 'hidden');
-            ensure(hidden.every(i => ['credentialId', 'totpSecret', 'mode', 'userLabel'].includes(i.name)), 'unknown_hidden_authority');
-            return { action: action.href, inputs, body: Object.fromEntries(hidden.map(i => [i.name, i.value ?? ''])) };
-        }
-        throw Error('Native fixture refused: expected_form');
+    function parseForm(html, role, stage) {
+        return parseNativeLoginForm(html, {issuer, clientId: role.clientId, stage, enrolledOtpId});
     }
     class FormSession {
         cookies = new Map();
@@ -166,7 +143,9 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
             }
             return response;
         }
-        async submit(page, role, predicate, values) { const form = parseForm(page.text, role, predicate); return this.follow(await this.request(form.action, formPost({ ...form.body, ...values })), role); }
+        async submit(form, role, values) {
+            return this.follow(await this.request(form.action, formPost({ ...form.body, ...values })), role);
+        }
     }
     async function nextOtp(signal) {
         let step = Math.floor(Date.now() / 30000);
@@ -189,24 +168,34 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
         const formSession = new FormSession(signal);
         let page = await formSession.follow(await formSession.request(url), role);
         ensure(!page.callback, 'factors_required');
+        const passwordForm = parseForm(page.text, role, 'password');
         counters.passwordPosts++;
-        page = await formSession.submit(page, role, inputs => inputs.some(i => i.name === 'password'), { username: 'owner', password: ownerPassword });
+        page = await formSession.submit(passwordForm, role, { username: 'owner', password: ownerPassword });
         ensure(!page.callback, 'otp_required');
-        if (/name=["']totpSecret["']/.test(page.text)) {
-            const form = parseForm(page.text, role, inputs => inputs.some(i => i.name === 'totpSecret'));
+        const enrolling = /name=["']totpSecret["']/.test(page.text);
+        if (enrolling) {
+            const form = parseForm(page.text, role, 'enrollment');
             ensure(!otpSecret && typeof form.body.totpSecret === 'string' && form.body.totpSecret.length > 10, 'single_otp_enrollment');
             otpSecret = remember(form.body.totpSecret);
+            const totpCode = await nextOtp(signal);
             counters.otpPosts++;
-            page = await formSession.follow(await formSession.request(form.action, formPost({ ...form.body, totp: await nextOtp(signal), userLabel: 'Disposable native library lab' })), role);
+            page = await formSession.submit(form, role, { totp: totpCode, userLabel: 'Disposable native library lab' });
         }
         else {
             ensure(otpSecret, 'otp_previously_enrolled');
+            const form = parseForm(page.text, role, 'otp');
+            const otp = await nextOtp(signal);
             counters.otpPosts++;
-            page = await formSession.submit(page, role, inputs => inputs.some(i => i.name === 'otp'), { otp: await nextOtp(signal) });
+            page = await formSession.submit(form, role, { otp });
         }
         ensure(page.callback?.searchParams.get('code') && !page.callback.searchParams.has('error') && page.callback.searchParams.get('iss') === issuer && page.callback.searchParams.get('state') === url.searchParams.get('state'), 'real_code_result');
         const callback = page.callback;
         remember(callback.searchParams.get('code'));
+        if (enrolling) {
+            // Bind later OTP forms to the sole credential of this fixture's canonical owner.
+            const metadata = await admin('realms/' + realm + '/users/' + encodeURIComponent(ownerId) + '/credentials');
+            enrolledOtpId = remember(ownerOtpCredentialId(metadata));
+        }
         const callbackOptions = { redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) };
         if (role.variant === 'bad_state_then_valid') {
             const wrong = new URL(callback);
@@ -276,7 +265,7 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
                 const session = new FormSession(AbortSignal.timeout(15000));
                 const page = await session.follow(await session.request(url), role);
                 ensure(!page.callback, 'incomplete_auth_control_callback');
-                parseForm(page.text, role, inputs => inputs.some(i => i.name === 'password'));
+                parseForm(page.text, role, 'password');
                 session.cookies.clear();
                 report.authSessionControl = 'ACTUAL_PASSWORD_FORM_FETCHED_NO_CREDENTIAL_OR_CALLBACK';
             });
@@ -415,7 +404,9 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
         ensure(typeof apiSecret === 'string' && apiSecret.length >= 24, 'server_introspection_secret');
         await admin(`realms/${realm}/users`, 'POST', { username: 'owner', enabled: true, firstName: 'Disposable', lastName: 'NativeOwner', email: 'native-fixture@invalid.example', emailVerified: true, credentials: [{ type: 'password', value: ownerPassword, temporary: false }] });
         const owners = await admin(`realms/${realm}/users?username=owner&exact=true`);
-        ensure(owners.length === 1, 'single_owner');
+        ensure(owners.length === 1 && owners[0]?.username === 'owner' &&
+            typeof owners[0].id === 'string' && owners[0].id.length === 36 &&
+            /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(owners[0].id), 'single_owner');
         ownerId = owners[0].id;
         const dbPath = join(root, 'native-agency.sqlite'), store = new Store(dbPath);
         seedStore = store;
