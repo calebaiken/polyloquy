@@ -12,6 +12,10 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Private HTTPS setup check, November 19, 2026
+
+The [pre-sign-in check](NATIVE_AUTH.md#check-the-private-https-endpoints-before-sign-in) accepts a trusted public setup export and reports whether Node on the client machine can reach the protected agency route and read the pinned issuer metadata and public signing keys. Windows testing used an exported SQLite grant, the real agency authentication handler and a disposable HTTPS provider fixture. The expected anonymous denial appeared once in the agency audit. The eight preflight cases and the existing setup and authentication cases passed together, 22/22. The installed client’s browser MFA, the owner’s private deployment, iPhone and Linux acceptance remain open.
+
 | User criterion | Current alpha status |
 |---|---|
 | A: reproducible isolated Linux server | Not yet verified; Docker absent and WSL reports not installed on this Windows host. |
