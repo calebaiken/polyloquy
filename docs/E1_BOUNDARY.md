@@ -39,7 +39,7 @@ Revocation/expiry means subsequent commands and stream delivery are denied. Prev
 
 ## Rotate the epoch on a restored agency copy
 
-Keep the source agency and its original backup intact. Stage a consistent SQLite backup as `forum.sqlite` in a fresh, private directory. Set `FORUM_DATA_DIR` explicitly to that directory and leave its service stopped. A copy of the main file alone can omit committed transactions still in the write-ahead log. The preparation of the backup, its encryption and custody, and the recovery of the identity provider are separate operator responsibilities.
+The [encrypted agency backup command](ENCRYPTED_AGENCY_BACKUP.md) captures a consistent SQLite snapshot and rotates its epoch as part of a restore. To use the guarded operator directly with a separately prepared snapshot, keep the source agency and original backup intact. Stage the consistent snapshot as `forum.sqlite` in a fresh, private directory. Set `FORUM_DATA_DIR` explicitly to that directory and leave its service stopped. A copy of the main file alone can omit committed transactions still in the write-ahead log. Key custody and recovery of the identity provider require separate operator procedures.
 
 Use the public agency ID and epoch recorded for the snapshot in a local JSON file. For example, `restore-check.json` can contain
 

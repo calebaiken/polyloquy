@@ -93,6 +93,11 @@ async function assertPrivateDirectory(directory:string,created:boolean){
   child.stdin.end(JSON.stringify({path:directory,created}));
  });
 }
+/** Protect an operator-created empty directory before it receives private data. */
+export async function protectNewOperatorDirectory(directory:string) {
+ if (custodyNames(directory).length) throw unavailable();
+ await assertPrivateDirectory(directory,true);
+}
 function custodyNames(directory:string){
  const handle=opendirSync(directory),names:string[]=[];
  try{for(let entry=handle.readSync();entry&&names.length<3;entry=handle.readSync())names.push(entry.name);}finally{handle.closeSync();}

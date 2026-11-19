@@ -83,8 +83,7 @@ export const epochResetGuardSchema = z.strictObject({
 type EpochResetGuard = z.infer<typeof epochResetGuardSchema>;
 
 // The guarded operator works only on a current, already-bound staged database.
-export function inspectEpochResetTarget(db: DatabaseSync, guard: EpochResetGuard): AgencyIdentity {
-  const expected = epochResetGuardSchema.parse(guard);
+export function inspectBoundSnapshot(db: DatabaseSync): AgencyIdentity {
   const migrations = db.prepare('SELECT version FROM migrations ORDER BY version LIMIT 7').all();
   if (migrations.length !== 6 || !migrations.every((row, index) => row.version === index + 1)) {
     throw new DomainError(409, 'Recovery requires the current database schema');
@@ -93,7 +92,14 @@ export function inspectEpochResetTarget(db: DatabaseSync, guard: EpochResetGuard
   if (typeof row?.data !== 'string') throw new DomainError(409, 'Owner is not bound');
   const record = JSON.parse(row.data);
   const identity = agencyIdentitySchema.parse(record.identity);
-  if (record.id !== identityKey || identity.id !== expected.expectedAgencyId || identity.epoch !== expected.expectedEpoch) {
+  if (record.id !== identityKey) throw new DomainError(409, 'Invalid agency binding');
+  return identity;
+}
+
+export function inspectEpochResetTarget(db: DatabaseSync, guard: EpochResetGuard): AgencyIdentity {
+  const expected = epochResetGuardSchema.parse(guard);
+  const identity = inspectBoundSnapshot(db);
+  if (identity.id !== expected.expectedAgencyId || identity.epoch !== expected.expectedEpoch) {
     throw new DomainError(409, 'Staged agency or epoch differs from the recovery intent');
   }
   return identity;
