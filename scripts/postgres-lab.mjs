@@ -38,6 +38,54 @@ export function postgresLab(bootstrapPath) {
     try { return JSON.parse(result.stdout); } catch { throw Error('Malformed PostgreSQL readback'); }
   }
   return {
+    async ownerFactorMetadata(realm,ownerId,originalOtpId) {
+      const id=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+      ensure([ownerId,originalOtpId].every(v=>typeof v==='string'&&id.test(v))&&typeof realm==='string'&&
+        realm.startsWith('polyloquy-e1-')&&id.test(realm.slice('polyloquy-e1-'.length)),'Unbound owner factor observer');
+      return query(`WITH r AS(SELECT id FROM public.realm WHERE name='${realm}'),o AS(
+        SELECT id FROM public.user_entity WHERE realm_id IN(SELECT id FROM r) AND username='owner' AND enabled AND id='${ownerId}')
+        SELECT json_build_object('realms',(SELECT count(*) FROM r),'owners',(SELECT count(*) FROM o),
+          'originalOtp',(SELECT count(*) FROM public.credential WHERE user_id IN(SELECT id FROM o) AND type='otp' AND id='${originalOtpId}'),
+          'otherOtp',(SELECT count(*) FROM public.credential WHERE user_id IN(SELECT id FROM o) AND type='otp' AND id<>'${originalOtpId}'),
+          'passwords',(SELECT count(*) FROM public.credential WHERE user_id IN(SELECT id FROM o) AND type='password'))
+        WHERE current_setting('transaction_read_only')='on' AND current_database()='polyloquy_identity_lab'
+        AND current_user='polyloquy_identity' AND inet_server_addr()='127.0.0.1'::inet AND inet_server_port()=15432;`,
+        {PGOPTIONS:'-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=1000'});
+    },
+    async recoveryOfflineControls(recoveryId) {
+      ensure(typeof recoveryId==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(recoveryId),'Invalid recovery authority');
+      return query(`WITH m AS(SELECT id FROM public.realm WHERE name='master'),
+        u AS(SELECT id,username FROM public.user_entity WHERE realm_id IN(SELECT id FROM m))
+        SELECT json_build_object('masterRealms',(SELECT count(*) FROM m),'masterUsers',(SELECT count(*) FROM u),
+          'recoveryTemporary',(SELECT count(*) FROM u JOIN public.user_attribute a ON a.user_id=u.id
+            WHERE u.username='polyloquy-bootstrap-${recoveryId}' AND a.name='is_temporary_admin' AND a.value='true'),
+          'masterUserSessions',(SELECT count(*) FROM public.offline_user_session WHERE realm_id IN(SELECT id FROM m)),
+          'masterClientSessions',(SELECT count(*) FROM public.offline_client_session WHERE realm_id IN(SELECT id FROM m)),
+          'otherConnections',(SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()))
+        WHERE current_setting('transaction_read_only')='on' AND current_database()='polyloquy_identity_lab'
+        AND current_user='polyloquy_identity' AND inet_server_addr()='127.0.0.1'::inet AND inet_server_port()=15432;`,
+        {PGOPTIONS:'-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=1000'});
+    },
+    async ownerRecoverySessionCounts(realm,ownerId) {
+      const id=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+      const prefix='polyloquy-e1-';
+      ensure(typeof realm==='string'&&realm.startsWith(prefix)&&id.test(realm.slice(prefix.length))&&
+        typeof ownerId==='string'&&id.test(ownerId),'Unbound recovery owner or realm');
+      // The isolated realm must contain exactly the single canonical owner.
+      // Count the entire realm, including client rows whose parent is gone.
+      return query(`WITH r AS(SELECT id FROM public.realm WHERE name='${realm}'),
+        o AS(SELECT id FROM public.user_entity WHERE realm_id IN(SELECT id FROM r)),
+        c AS(SELECT id FROM public.client WHERE realm_id IN(SELECT id FROM r))
+        SELECT json_build_object('realms',(SELECT count(*) FROM r),'realmUsers',(SELECT count(*) FROM o),
+          'owner',(SELECT count(*) FROM o WHERE id='${ownerId}'),
+          'ownerOtp',(SELECT count(*) FROM public.credential WHERE user_id='${ownerId}' AND type='otp'),
+          'ownerPasswords',(SELECT count(*) FROM public.credential WHERE user_id='${ownerId}' AND type='password'),
+          'userSessions',(SELECT count(*) FROM public.offline_user_session WHERE realm_id IN(SELECT id FROM r) OR user_id='${ownerId}'),
+          'clientSessions',(SELECT count(*) FROM public.offline_client_session WHERE realm_id IN(SELECT id FROM r) OR client_id IN(SELECT id FROM c)))
+        WHERE current_setting('transaction_read_only')='on' AND current_database()='polyloquy_identity_lab'
+        AND current_user='polyloquy_identity' AND inet_server_addr()='127.0.0.1'::inet AND inet_server_port()=15432;`,
+        {PGOPTIONS:'-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=1000'});
+    },
     async bootstrapCounts({runId, realm, ownerId, adminId}) {
       const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
       ensure([runId, ownerId, adminId].every(v => typeof v === 'string' && uuid.test(v)) &&

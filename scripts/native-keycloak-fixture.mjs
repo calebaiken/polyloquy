@@ -1,7 +1,7 @@
 // Opt-in disposable provider fixture. Never imported by production startup.
 import { randomBytes, randomUUID, createHmac, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { readFileSync, writeFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { createServer } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
@@ -12,6 +12,8 @@ import { nativeSessionSql } from './native-keycloak-sql.mjs';
 import { ownerOtpCredentialId, parseNativeLoginForm } from './native-keycloak-forms.mjs';
 import { retirementName, bootstrapBindingFlags, boundTemporaryId, checkBootstrapCounts } from './native-bootstrap-retirement.mjs';
 import { bootstrapIssuer, verifyBootstrapGrant } from './native-bootstrap-grant.mjs';
+import { copyFreshRecoveryAgency } from './native-owner-recovery-copy.mjs';
+import { withStoppedRecoveryFence } from './native-owner-recovery-fence.mjs';
 import { createApp } from '../dist/server/app.js';
 import { Store } from '../dist/server/storage.js';
 import { agencyIdentity, bootstrapOwner, enrollOperatorDevice } from '../dist/server/security.js';
@@ -61,7 +63,7 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
     let adminToken, adminUntil = 0, ownerId, otpSecret, enrolledOtpId, lastOtpStep = -1, createdRealm = false, runtime, bridge, closed = false, seedStore, loginBusy = false, closing, cleanupComplete = false, apiInternalId, realmId, sqlObserver;
     const counters = { adminRequests: 0, authorizations: 0, passwordPosts: 0, otpPosts: 0, callbackDeliveries: 0, badStateResponses: 0, nonceMutations: 0, bridgeRefusals: 0 };
     const report = { runId, realm, keycloakVersion, scope: 'Actual provider/Windows SDK fixture; injected HTTP forms, not OS browser/native installation', counters, checks: [], cleanup: 'NOT_ATTEMPTED' };
-    let retirementId, retirementAttempted = false, bootstrapIdentity;
+    let retirementId, retirementAttempted = false, bootstrapIdentity, recoveryScope, recoveryCopy;
     const originalMockInvoke = mock.invoke;
     let releaseMock;
     const mockGate = new Promise(ok => { releaseMock = ok; });
@@ -489,6 +491,15 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
         const dbPath = join(root, 'native-agency.sqlite'), store = new Store(dbPath);
         seedStore = store;
         bootstrapIdentity = bootstrapOwner(store, { issuer, subject: ownerId });
+        if (existsSync(join(root,'native-owner-recovery-intent.json'))) {
+            const purpose=JSON.parse(readFileSync(within(join(root,'native-owner-recovery-intent.json')),'utf8'));
+            ensure(bootstrapRetirement&&purpose.kind==='Fresh disposable owner factor recovery'&&purpose.runId===runId&&
+                purpose.wrapperPid===expectedWrapperPid&&purpose.recoveryId!==runId&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(purpose.recoveryId),
+                'recovery_scope');
+            recoveryScope={runId,recoveryId:purpose.recoveryId,issuer,ownerId,agencyId:bootstrapIdentity.id,
+                accountId:bootstrapIdentity.accountId,workspaceId:bootstrapIdentity.workspaceId,epoch:bootstrapIdentity.epoch};
+            writeFileSync(join(root,'native-owner-recovery-target.json'),JSON.stringify(recoveryScope)+'\n',{flag:'wx'});
+        }
         for (const [name, variant] of [['A', 'normal'], ['B', 'normal'], ['state', 'bad_state_then_valid'], ['nonce', 'wrong_nonce'], ['owner', 'wrong_owner'], ['pending', 'normal']]) {
             const clientId = `polyloquy-device-${randomUUID()}`, redirectUri = `http://127.0.0.1:${await unusedCallbackPort()}/callback`;
             await admin(`realms/${realm}/clients`, 'POST', installationClient(clientId, redirectUri));
@@ -521,6 +532,36 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
             releaseMock() { report.checks.push({ mock: 'CLIENTS_OBSERVED_CLOSED_RESPONSE_RELEASE', at: performance.now() }); releaseMock(); safeSave(); },
             async readback() { const rows = [...runtime.store.db.prepare("SELECT json_extract(data,'$.state') AS state,COUNT(*) AS count FROM security_devices GROUP BY state").all()]; const counts = Object.fromEntries(['rooms', 'runs', 'messages', 'usage', 'jobs', 'requests'].map(table => [table, runtime.store.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count])); return { devices: rows, counts, invocations: runtime.store.list('runs').reduce((sum, r) => sum + r.invocations, 0), runs: runtime.store.list('runs').map(r => ({ id: r.id, state: r.state, invocations: r.invocations })) }; },
             retireBootstrap, confirmBootstrapRetired, close: cleanup,
+            async recoveryFactorMetadata(){
+                ensure(recoveryScope&&enrolledOtpId&&recoveryCopy,'fresh_recovery_factor_readback');
+                return pg.ownerFactorMetadata(realm,ownerId,enrolledOtpId);
+            },
+            async stageLostOwnerCopy(){
+                ensure(recoveryScope&&!recoveryCopy&&!loginBusy&&jobs.size===0&&report.setupReady&&counters.callbackDeliveries>=2,
+                    'fresh_recovery_baseline');
+                await confirmBootstrapRetired();
+                const providerBefore=await pg.ownerRecoverySessionCounts(realm,ownerId);
+                ensure(providerBefore.owner===1&&providerBefore.realmUsers===1&&providerBefore.ownerOtp===1&&
+                    providerBefore.ownerPasswords===1&&providerBefore.userSessions>=2&&providerBefore.clientSessions>=2,
+                    'durable_owner_sessions_before_maintenance');
+                bridge.closeAllConnections();
+                await new Promise((ok,fail)=>bridge.close(err=>err?fail(err):ok()));
+                bridge=undefined;
+                await runtime.app.close();
+                runtime=undefined;
+                recoveryCopy=await copyFreshRecoveryAgency(root,recoveryScope);
+                return {database:recoveryCopy,providerBefore,expectedAgencyId:recoveryScope.agencyId,expectedAccountId:recoveryScope.accountId,
+                    expectedEpoch:recoveryScope.epoch};
+            },
+            async requestOfflineRecovery(auditEventId){
+                ensure(recoveryCopy&&recoveryScope&&!runtime&&!bridge,'recovery_copy_required');
+                await withStoppedRecoveryFence(recoveryCopy,auditEventId,async fence=>{
+                    ensure(['agencyId','accountId','workspaceId','issuer','ownerId'].every(k=>fence[k]===recoveryScope[k])&&
+                        fence.previousEpoch===recoveryScope.epoch&&fence.epoch!==recoveryScope.epoch,'recovery_fence_required');
+                    writeFileSync(join(root,'native-owner-recovery-maintenance.json'),JSON.stringify({runId,
+                        recoveryId:recoveryScope.recoveryId,auditEventId})+'\n',{flag:'wx'});
+                });
+            },
         };
     }
     catch {

@@ -35,8 +35,9 @@ async function ps(code) { const { stdout } = await exec('pwsh', ['-NoLogo', '-No
 const options = {};
 for (let index = 2; index < process.argv.length; index++) {
     const flag = process.argv[index];
-    ensure(['--execute', '--bootstrap-retirement', '--flutter-root', '--identity-archives', '--compiled-run', '--compiled-report-sha256','--backend-receipt','--backend-receipt-sha256'].includes(flag) && !Object.hasOwn(options, flag.slice(2)), 'arguments');
-    if (flag === '--execute' || flag === '--bootstrap-retirement')
+    ensure(['--execute', '--bootstrap-retirement', '--recover-owner-sessions', '--recovery-operator-root','--recovery-operator-receipt',
+        '--recovery-operator-sha256','--flutter-root', '--identity-archives', '--compiled-run', '--compiled-report-sha256','--backend-receipt','--backend-receipt-sha256'].includes(flag) && !Object.hasOwn(options, flag.slice(2)), 'arguments');
+    if (['--execute','--bootstrap-retirement','--recover-owner-sessions'].includes(flag))
         options[flag.slice(2)] = true;
     else {
         const value = process.argv[++index];
@@ -48,11 +49,17 @@ ensure(process.platform === 'win32' && options['flutter-root'], 'explicit_window
 ensure(options['backend-receipt']&&/^[a-f0-9]{64}$/.test(options['backend-receipt-sha256']??''),'explicit_backend_receipt_and_hash');
 const flutter = realpathSync(options['flutter-root']);
 const bootstrapRetirement = options['bootstrap-retirement'] === true;
+const recoverOwner=options['recover-owner-sessions']===true;
+const operatorOptions=['recovery-operator-root','recovery-operator-receipt','recovery-operator-sha256'];
+ensure(recoverOwner ? bootstrapRetirement&&operatorOptions.every(k=>options[k])&&/^[a-f0-9]{64}$/.test(options['recovery-operator-sha256']) :
+    operatorOptions.every(k=>!options[k]),'EXPLICIT_RECOVERY_OPERATOR_BINDING');
 const runId = randomUUID(), folder = join(app, 'docs/local', `native-keycloak-run-${runId}`);
 mkdirSync(folder);
 const report = { runId, baseRevision: null, scope: 'Actual SDK/Keycloak/PostgreSQL/Windows test targets; form bridge, no installed browser or cross-device release acceptance', policy, spawns: [], resources: [], cases: [], requiredLedger: Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`NK${String(i + 1).padStart(2, '0')}`, { result: 'NOT_RUN', observations: [] }])), status: 'IN_PROGRESS', limitations: ['System-browser/installed Windows NOT_RUN', 'iPhone NOT_RUN', 'Linux NOT_RUN', 'IdP client/session retirement NOT_RUN', 'Wire-level refresh response loss NOT_RUN', 'Shared-SSO retirement isolation NOT_RUN', 'Session root SQL aggregate absence NOT_RUN', 'OS listener/network-isolation readback NOT_RUN'], cleanup: 'NOT_STARTED' };
 const children = new Set(), binaryHashes = new Map();
 if (bootstrapRetirement) report.scenario = 'BOOTSTRAP_RETIREMENT';
+if(recoverOwner)report.scenario='OWNER_RECOVERY_SESSIONS';
+let recoveryOperator;
 let fixture, wrapper, runtimeRoot, clientConfig, clientLauncher, artifactRefused = false, fixtureSetupAttempted = false;
 const save = () => { fixture?.guardArtifact(report); writeFileSync(join(folder, 'report.json'), JSON.stringify(report, null, 2) + '\n'); };
 save();
@@ -324,6 +331,11 @@ try {
     const files = ['scripts/verify-native-keycloak.mjs', 'scripts/native-keycloak-correspondence.mjs','scripts/native-keycloak-backend-v3.mjs','tests/native-keycloak-backend-v3.test.mjs','tests/native-keycloak-correspondence.test.mjs','scripts/native-keycloak-startup.mjs','scripts/native-keycloak-startup.ps1','tests/native-keycloak-startup.test.mjs','tests/native-keycloak-startup.test.ps1', 'tests/native-keycloak-postgres-archive.test.ps1', 'scripts/native-keycloak-env.mjs', 'scripts/native-keycloak-ownership.ps1', 'tests/native-keycloak-ownership.test.ps1', 'tests/native-keycloak-env.test.mjs', 'scripts/native-keycloak-fixture.mjs', 'scripts/native-keycloak-forms.mjs', 'tests/native-keycloak-forms.test.mjs', 'scripts/native-keycloak-policy.mjs', 'scripts/native-keycloak-frames.mjs', 'scripts/native-keycloak-sql.mjs', 'tests/native-keycloak-frames.test.mjs', 'tests/native-keycloak-sql.test.mjs', 'scripts/start-native-keycloak-lab.ps1', 'scripts/postgres-lab.mjs', 'scripts/keycloak-profile.mjs', 'scripts/export-native-setup.mjs', 'clients/polyloquy/lab/native_keycloak_lab.dart', 'clients/polyloquy/pubspec.lock'];
     files.push('scripts/native-bootstrap-retirement.mjs', 'tests/native-bootstrap-retirement.test.mjs');
     files.push('scripts/native-bootstrap-grant.mjs', 'tests/native-bootstrap-grant.test.mjs', 'tests/native-keycloak-extraction-space.test.ps1');
+    files.push('scripts/native-owner-recovery-copy.mjs','scripts/native-owner-recovery-fence.mjs');
+    if(recoverOwner)files.push('scripts/native-owner-recovery-provider.mjs','scripts/native-owner-recovery-runtime.ps1',
+        'scripts/native-owner-recovery-command.ps1','scripts/recover-native-owner.mjs','scripts/native-owner-sessions.mjs',
+        'scripts/native-owner-recovery-rehearsal.mjs','scripts/native-recovery-operator-correspondence.mjs',
+        'tests/native-recovery-operator-correspondence.test.mjs','tests/native-owner-recovery.test.mjs');
     files.push('node_modules/jose/package.json');
     function freezeJose(dir) {
         for (const entry of readdirSync(join(app,dir),{withFileTypes:true})) {
@@ -351,6 +363,13 @@ try {
     report.compiledBackend = Object.fromEntries(backend.map(file => [file, sha(join(app, file))]));
     save();
     report.backendCorrespondence=await validateBackendCorrespondence({root:app,receiptPath:options['backend-receipt'],expectedSha256:options['backend-receipt-sha256']});
+    if(recoverOwner){
+        const {validateRecoveryOperatorReceipt}=await import('./native-recovery-operator-correspondence.mjs');
+        recoveryOperator=await validateRecoveryOperatorReceipt({root:options['recovery-operator-root'],
+            receiptPath:options['recovery-operator-receipt'],expectedSha256:options['recovery-operator-sha256']});
+        report.recoveryOperator={sourceRevision:recoveryOperator.sourceRevision,fingerprint:recoveryOperator.fingerprint,
+            receiptSha256:options['recovery-operator-sha256']};
+    }
     Object.assign(report.inputs,Object.fromEntries(report.backendCorrespondence.frozenInputs.map(item=>[item.path,item.sha256])));
     for(const item of report.backendCorrespondence.evidenceFiles)binaryHashes.set(item.path,item.sha256);
     binaryHashes.set(report.backendCorrespondence.receiptPath,report.backendCorrespondence.receiptSha256);
@@ -405,7 +424,7 @@ try {
         const wrapperExecutable=realpathSync((await ps('(Get-Command pwsh).Source')));
         binaryHashes.set(wrapperExecutable,sha(wrapperExecutable));
         await resource('provider_startup', policy.provider);
-        wrapper = ownedProcess(wrapperExecutable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(app, 'scripts/start-native-keycloak-lab.ps1'), '-JavaArchive', join(archives, 'jdk25.zip'), '-KeycloakArchive', join(archives, 'keycloak-26.8.2.zip'), '-PostgresArchive', join(archives, 'postgresql-18.6-5-windows-x64-binaries.zip'), '-CancellationFile', cancellationFile, '-NativeRunId', runId, ...(bootstrapRetirement ? ['-BootstrapRetirement'] : [])], { label: 'identity-wrapper', seconds: 1800, onDeadline: () => { writeFileSync(cancellationFile, 'Owned outer deadline\n'); void stopOwnedJava().catch(() => { }); }, environment: { ...env(), KC_HTTP_ACCESS_LOG_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_NAME: 'native-probe-http-access', KC_HTTP_ACCESS_LOG_FILE_SUFFIX: '.log', KC_HTTP_ACCESS_LOG_FILE_ROTATE: 'false', KC_HTTP_ACCESS_LOG_PATTERN: accessLogPattern } });
+        wrapper = ownedProcess(wrapperExecutable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(app, 'scripts/start-native-keycloak-lab.ps1'), '-JavaArchive', join(archives, 'jdk25.zip'), '-KeycloakArchive', join(archives, 'keycloak-26.8.2.zip'), '-PostgresArchive', join(archives, 'postgresql-18.6-5-windows-x64-binaries.zip'), '-CancellationFile', cancellationFile, '-NativeRunId', runId, ...(bootstrapRetirement ? ['-BootstrapRetirement'] : []), ...(recoverOwner ? ['-PrepareLostOwnerRecovery'] : [])], { label: 'identity-wrapper', seconds: 1800, onDeadline: () => { writeFileSync(cancellationFile, 'Owned outer deadline\n'); void stopOwnedJava().catch(() => { }); }, environment: { ...env(), KC_HTTP_ACCESS_LOG_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_NAME: 'native-probe-http-access', KC_HTTP_ACCESS_LOG_FILE_SUFFIX: '.log', KC_HTTP_ACCESS_LOG_FILE_ROTATE: 'false', KC_HTTP_ACCESS_LOG_PATTERN: accessLogPattern } });
         const startup=new NativeStartupBudget({runId,wrapperPid:wrapper.child.pid,startedAtMs:wrapper.receipt.startedMonotonic,limits:policy.startup});
         report.startup={limits:policy.startup,observations:[],permits:[]};
         let ready = false;
@@ -509,6 +528,14 @@ try {
             const renewed = checkOwnerLogin(second, after, fixture.report.counters);
             const counts = await fixture.confirmBootstrapRetired();
             check('BOOTSTRAP-OWNER-AFTER', true, {...renewed, sameBoundOwner:true, counts});
+            if(recoverOwner){
+                const {rehearseOwnerSessionRecovery}=await import('./native-owner-recovery-rehearsal.mjs');
+                await rehearseOwnerSessionRecovery({fixture,root:runtimeRoot,runId,operatorPath:recoveryOperator.operatorPath,
+                    revalidateOperator:()=>recoveryOperator.revalidate(),phaseTool:join(app,'scripts/recover-native-owner.mjs'),
+                    stopOwnedJava,check,capacity:()=>resource('provider_offline_recovery',policy.provider),
+                    staleClient:()=>phase('A','restore','recovery-revoked-client',false),
+                    wrapperActive:()=>children.has(wrapper.child)&&!existsSync(cancellationFile)});
+            }
         } else {
         const first = await phase('A', 'login', 'login-A');
         const write = first.events.find(e => e.event === 'api_write');
@@ -682,6 +709,11 @@ finally {
     report.compiledUnavailable=compiledInspection.unavailable;
     report.binaryDrift=binaryInspection.drift;
     report.binaryUnavailable=binaryInspection.unavailable;
+    if(recoveryOperator){
+        try{await recoveryOperator.revalidate();report.recoveryOperator.verifiedAtFinish=true;}
+        catch{report.recoveryOperator.verifiedAtFinish=false;report.status='FAILED_OR_INCOMPLETE';
+            report.failureCode??='RECOVERY_OPERATOR_SOURCE_OR_RUNTIME_DRIFT';process.exitCode=1;}
+    }
     if ([...report.sourceDrift,...report.sourceUnavailable,...report.compiledDrift,...report.compiledUnavailable,...report.binaryDrift,...report.binaryUnavailable].length){
         report.status='FAILED_OR_INCOMPLETE';
         report.failureCode??='FROZEN_FILE_DRIFT_OR_UNAVAILABLE';

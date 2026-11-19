@@ -6,9 +6,11 @@ param(
     [Parameter(Mandatory = $true)][string]$PostgresArchive,
     [Parameter(Mandatory = $true)][string]$CancellationFile,
     [Parameter(Mandatory = $true)][Guid]$NativeRunId,
-    [switch]$BootstrapRetirement
+    [switch]$BootstrapRetirement,
+    [switch]$PrepareLostOwnerRecovery
 )
 $ErrorActionPreference = 'Stop'
+if($PrepareLostOwnerRecovery -and -not $BootstrapRetirement){throw 'Recovery fixture requires initial bootstrap retirement mode.'}
 . (Join-Path $PSScriptRoot 'native-keycloak-startup.ps1')
 $startupClock=[Diagnostics.Stopwatch]::StartNew()
 if (-not $IsWindows) { throw 'This helper is an isolated Windows lab, not a deployment installer.' }
@@ -48,6 +50,10 @@ try {
     }
     Set-Acl -LiteralPath $labRoot -AclObject $acl
     @{nativeRunId=$NativeRunId.ToString();wrapperPid=$PID;createdAt=[DateTime]::UtcNow.ToString('o');cancellationFile=$expectedControl} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $labRoot 'native-launcher-owner.json')
+    if($PrepareLostOwnerRecovery){
+        $intent=@{kind='Fresh disposable owner factor recovery';runId=$NativeRunId.ToString();wrapperPid=$PID;recoveryId=[guid]::NewGuid().ToString()}
+        $intent | ConvertTo-Json | Out-File -NoClobber -LiteralPath (Join-Path $labRoot 'native-owner-recovery-intent.json')
+    }
     $startupPhases=[Collections.Generic.List[object]]::new()
     function Publish-StartupPhase([ValidateSet('prepare','postgres','identity')][string]$Phase){
         $sequence=$startupPhases.Count+1
@@ -236,7 +242,22 @@ host all all ::0/0 reject
     Wait-StartupPermit 3
     & $identityCommand start-dev --http-host=127.0.0.1 --http-port=18181 --hostname=http://127.0.0.1:18181 --cache=local --health-enabled=false --metrics-enabled=false *> (Join-Path $labRoot 'runtime.log')
     $processRecord.identityExitCode = $LASTEXITCODE
-    if ($LASTEXITCODE -ne 0) { throw 'Identity lab stopped with an error; inspect its protected local runtime log.' }
+    $maintenance=Join-Path $labRoot 'native-owner-recovery-maintenance.json'
+    if($PrepareLostOwnerRecovery -and (Test-Path -LiteralPath $maintenance) -and -not (Test-Path -LiteralPath $expectedControl)){
+        $request=Get-Content -LiteralPath $maintenance -Raw|ConvertFrom-Json
+        if($request.runId -cne $NativeRunId.ToString() -or $request.recoveryId -cne $intent.recoveryId -or [long]$request.auditEventId -lt 1){throw 'invalid recovery handoff'}
+        $tool=Join-Path $PSScriptRoot 'recover-native-owner.mjs'
+        $reply=& (Get-Command node -CommandType Application).Source --max-old-space-size=128 $tool bootstrap-offline $labRoot $NativeRunId.ToString() $request.auditEventId
+        if($LASTEXITCODE -ne 0 -or ($reply|ConvertFrom-Json).status -cne 'OFFLINE_AUTHORITY_CONFIRMED'){throw 'offline owner recovery authority unconfirmed'}
+        Assert-StartupActive
+        $memory=Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory
+        if($memory.AvailableMBytes -lt 768 -or ($memory.CommitLimit-$memory.CommittedBytes) -lt 1536MB -or
+           [IO.DriveInfo]::new([IO.Path]::GetPathRoot($labRoot)).AvailableFreeSpace -lt 8GB){throw 'recovery restart resource floor'}
+        $env:KC_BOOTSTRAP_ADMIN_USERNAME=$null
+        $env:KC_BOOTSTRAP_ADMIN_PASSWORD=$null
+        & $identityCommand start-dev --http-host=127.0.0.1 --http-port=18181 --hostname=http://127.0.0.1:18181 --cache=local --health-enabled=false --metrics-enabled=false *> (Join-Path $labRoot 'protected-recovery-restart.log')
+        $processRecord.recoveryIdentityExitCode=$LASTEXITCODE
+    } elseif ($processRecord.identityExitCode -ne 0) { throw 'Identity lab stopped with an error; inspect its protected local runtime log.' }
 } finally {
     foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process') }
     try { if ($pgStartAttempted) {
