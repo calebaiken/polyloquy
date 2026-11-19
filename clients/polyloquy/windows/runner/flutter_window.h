@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "enrollment_ticket_dialog.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -14,6 +15,7 @@ class FlutterWindow : public Win32Window {
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
+  bool TranslateDialogMessage(MSG* message) const;
 
  protected:
   // Win32Window:
@@ -28,6 +30,7 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+  std::unique_ptr<EnrollmentTicketDialog> ticket_dialog_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

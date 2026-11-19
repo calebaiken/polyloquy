@@ -1,8 +1,8 @@
 # Windows x64 alpha installer
 
-Windows 0.1.4 build 5 adds the native agent inbox. An owner can deliver a note or work request, explicitly activate a mock agent, and retrieve its response after reconnecting.
+Windows 0.1.5 build 6 uses a Windows password dialog for the single-use enrollment ticket. Entering the ticket and starting browser enrollment are separate actions.
 
-Open `Polyloquy-Alpha-0.1.4-x64.msi` from a standard Windows account and choose **Polyloquy Alpha** in Start. To upgrade 0.1.3, close the client and open the newer MSI in the same account. The package installs to `%LOCALAPPDATA%\Polyloquy Alpha`. An existing unrelated folder or Start shortcut with that name must be moved before a first installation. Close the application before uninstalling **Polyloquy Alpha** in Windows Settings. Windows Installer also accepts `msiexec /x {CABEC886-C7B7-499F-BF2F-89A2011EE41A}`.
+Open `Polyloquy-Alpha-0.1.5-x64.msi` from a standard Windows account and choose **Polyloquy Alpha** in Start. To upgrade 0.1.4, close the client and open the newer MSI in the same account. The package installs to `%LOCALAPPDATA%\Polyloquy Alpha`. An existing unrelated folder or Start shortcut with that name must be moved before a first installation. Close the application before uninstalling **Polyloquy Alpha** in Windows Settings. Windows Installer also accepts `msiexec /x {627FA0EB-2916-4961-BFBA-BA6A1C88FD88}`.
 
 This private alpha MSI is unsigned. Compare its SHA-256 with the digest accompanying the release. The package contains the Flutter client only. Configure an agency separately using the approved enrollment process. Device access and session retirement remain server operations. Uninstall handles the installed binaries, shortcut and installer registration.
 
@@ -11,7 +11,7 @@ This private alpha MSI is unsigned. Compare its SHA-256 with the digest accompan
 Run the following PowerShell command from this directory on Windows. Choose a new output directory each time.
 
 ```powershell
-.\build.ps1 -ReleaseZip C:\inputs\Polyloquy-Windows-x64-0.1.4.zip -WixZip C:\inputs\wix314-binaries.zip -RuntimeDirectory 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.52.37025\x64\Microsoft.VC145.CRT' -OutputDirectory C:\builds\polyloquy-msi
+.\build.ps1 -ReleaseZip C:\inputs\Polyloquy-Windows-x64-0.1.5.zip -WixZip C:\inputs\wix314-binaries.zip -RuntimeDirectory 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.52.37025\x64\Microsoft.VC145.CRT' -OutputDirectory C:\builds\polyloquy-msi
 ```
 
 The builder pins the application ZIP, WiX 3.14.1 portable tool ZIP and three x64 release-runtime DLLs by SHA-256. The runtime DLLs must also pass Windows Authenticode verification as Microsoft binaries. The WiX archive digest matches the one Tauri uses for this release. WiX is a build dependency under the Microsoft Reciprocal License. [WiX release](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm) · [Tauri WiX pin](https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/msi/mod.rs)
@@ -24,14 +24,27 @@ The build runs the Windows Installer validation suite. Inspect `validation.log` 
 
 ```powershell
 .\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-install-check
-.\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-upgrade-check -PriorMsi C:\inputs\Polyloquy-Alpha-0.1.3-x64.msi
+.\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-upgrade-check -PriorMsi C:\inputs\Polyloquy-Alpha-0.1.4-x64.msi
 ```
 
-Use a non-elevated account with no existing Polyloquy Alpha installation, matching folder, or shortcut. The verifier checks for existing registrations of versions 0.1.0 through 0.1.4 and any other product sharing the upgrade code. For the upgrade test, it installs its own copy of the verified 0.1.3 MSI after checking its SHA-256 against `a14ceda4655531a3c16c22fe6497835e07be8e16e4fcd57899590bfd19aa3ae2`.
+Use a non-elevated account with no existing Polyloquy Alpha installation, matching folder, or shortcut. The verifier checks for existing registrations of versions 0.1.0 through 0.1.5 and any other product sharing the upgrade code. For the upgrade test, it installs its own copy of the verified 0.1.4 MSI after checking its SHA-256 against `dd16ea84403ca3ec836a778527477898a0e1d4d56e5171979193dc550ff4ea28`.
 
-Verification installs the candidate, checks its Windows Installer registration, opens the Start menu shortcut and inspects the responsive process and loaded runtime paths. It then closes the app and removes the test installation. Logs and a JSON result are written to the new evidence directory. A test-owned marker exercises retention of an unregistered file. The separate `enrollmentWindow` result records whether Windows accessibility could open the invitation form, identify two editable fields including the protected ticket, and cancel the form. The separate inbox check opens the installed Inbox tab, looks for its empty-workspace instruction and returns to Conversation. Both checks run without credentials. Installed browser sign-in, authenticated installation management and cross-device acceptance require separate tests.
+Verification installs the candidate, checks its Windows Installer registration, opens the Start menu shortcut and inspects the responsive process and loaded runtime paths. It then closes the app and removes the test installation. Logs and a JSON result are written to the new evidence directory. A test-owned marker exercises retention of an unregistered file. For 0.1.5, the `enrollmentWindow` check requires a calibrated Windows password control in the installed application. It uses generated test characters to exercise entry, replacement and cancellation while leaving the public setup and enrollment ID empty. The separate inbox check opens the installed Inbox tab, looks for its empty-workspace instruction and returns to Conversation. Both checks run without credentials. Installed browser sign-in, authenticated installation management and cross-device acceptance require separate tests.
+
+If Windows keeps the installed app behind another window, the verifier writes `foreground-ready.json` in the evidence directory. Click the **polyloquy** title bar or taskbar button before the recorded deadline and leave the window in front. The verifier supplies its own synthetic input. A timeout leaves the installed ticket gate open and the verifier uninstalls the test copy.
 
 For the next major upgrade, advance one of the first three MSI product version fields and generate a new product code. Preserve the upgrade code and stable component ownership. Exercise upgrade, rollback and data retention with both released packages.
+
+## 0.1.5 Windows verification on November 19, 2026
+
+The unsigned MSI is 13,139,968 bytes with SHA-256 `ba2054d2b1f28f2e46d9c0690eb7e81c8391e8cb232773217237808557af2652`. The release ZIP has SHA-256 `c9d3f85dbcdc85e84f6f5590096bd17609531a65e9e2b1f3d9380e51668d84c4`. Application revision `78ea5b570efb2346407953729fcca2fc1b6d7c2a` passed 97 Flutter tests. Strict Dart analysis found no issues on the same source files.
+
+| Check | Observed result |
+| --- | --- |
+| Installer contents | Independent cabinet readback matched all 15 application files and three Microsoft-signed runtime DLLs. Repeating CMake’s Release install added the generated native-assets entry to its manifest. All 15 release files retained their SHA-256 digests. |
+| Packaged password dialog | A Windows verifier loaded the exact packaged executable as resource data, checked dialog 102 and instantiated its blank control template. Windows UI Automation reported `IsPassword=true` and MSAA reported `STATE_SYSTEM_PROTECTED`. The verifier also checked the field’s accessible label and compared blank ordinary and password reference controls. |
+| Fresh installation and upgrade from 0.1.4 | Both verified 18 installed files, launched the app from Start, opened Inbox, returned to Conversation and uninstalled successfully. The upgrade retired the 0.1.4 registration. The unrelated test file survived the upgrade and uninstall. |
+| Installed ticket workflow | Both acceptance runs ended with the foreground check unverified. During each 120-second supervised wait, the installed application never opened its ticket dialog. Password semantics in the running app, keyboard entry, replacement and cancellation still require a passing foreground run. |
 
 ## 0.1.4 Windows verification on November 19, 2026
 
