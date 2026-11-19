@@ -110,6 +110,7 @@ class _DeviceManagementState extends State<DeviceManagement>
   Future<void> _load(
     AgencyDeviceDirectory directory, {
     String notice = '',
+    String? refreshedNotice,
   }) async {
     if (_busy || !_current(directory)) return;
     setState(() {
@@ -125,7 +126,7 @@ class _DeviceManagementState extends State<DeviceManagement>
       if (!_current(directory)) return;
       setState(() {
         _list = devices;
-        _notice = notice;
+        _notice = refreshedNotice ?? notice;
         _busy = false;
       });
     } catch (error) {
@@ -187,10 +188,14 @@ class _DeviceManagementState extends State<DeviceManagement>
       final result = await directory.revoke(device);
       if (!_current(directory)) return;
       _busy = false;
-      final notice = result.idpCleanup == 'pending'
-          ? 'Agency access revoked for $target. Identity-provider cleanup is pending.'
-          : 'Agency access revoked for $target.';
-      await _load(directory, notice: notice);
+      final revoked = 'Agency access revoked for $target.';
+      await _load(
+        directory,
+        notice: result.idpCleanup == 'pending'
+            ? '$revoked Identity-provider cleanup is pending.'
+            : revoked,
+        refreshedNotice: revoked,
+      );
     } catch (error) {
       if (!_current(directory)) return;
       setState(() {
@@ -221,7 +226,11 @@ class _DeviceManagementState extends State<DeviceManagement>
                   device.isActive ? 'Active' : 'Revoked',
                 ].join(' · '),
               ),
-              if (!device.isActive && device.idpCleanup == 'pending')
+              if (device.cleanupBlocked)
+                const Text(
+                  'Identity-provider cleanup is blocked. Contact your agency operator.',
+                )
+              else if (!device.isActive && device.idpCleanup == 'pending')
                 const Text('Identity-provider cleanup pending'),
               if (!device.isActive && device.idpCleanup == 'complete')
                 const Text('Identity-provider cleanup complete'),

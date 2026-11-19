@@ -18,6 +18,13 @@ const _currentId = '55555555-5555-4555-8555-555555555555';
 const _peerId = '66666666-6666-4666-8666-666666666666';
 const _peerName = 'Studio workstation';
 const _revoke = '/api/devices/$_peerId/revoke';
+const _blockedJob = {
+  'state': 'blocked',
+  'phase': 'verify_binding',
+  'attempts': 1,
+  'nextAttemptAt': 0,
+  'reason': 'private-cleanup-diagnostic',
+};
 
 class _Authorization implements AgencyAuthorization {
   _Authorization(this.pairing);
@@ -54,7 +61,7 @@ class _Authorization implements AgencyAuthorization {
 
 Map<String, Object?> _devices(AgencyPairing p, {bool revoked = false}) => {
   'items': [
-    {
+    <String, Object?>{
       'id': _peerId,
       'label': _peerName,
       'clientId': 'polyloquy-device-9f22990b499840b9be5c4dcc618fed9c',
@@ -326,8 +333,33 @@ void main() {
       expect(changed.canRevoke, isFalse);
       expect(changed.isActive, isFalse);
       expect(changed.idpCleanup, 'pending');
+      expect(changed.cleanupBlocked, isFalse);
     });
   });
+
+  test(
+    'blocked cleanup keeps the pending receipt and cannot be revoked again',
+    () async {
+      await _overLoopback((authorization, wire, directory) async {
+        final list = _devices(authorization.pairing, revoked: true);
+        final peer = (list['items'] as List).first as Map;
+        peer['cleanupStatus'] = _blockedJob;
+        wire.listing = () => jsonEncode(list);
+        final blocked = (await directory.load()).items.singleWhere(
+          (d) => d.id == _peerId,
+        );
+        expect(blocked.isActive, isFalse);
+        expect(blocked.idpCleanup, 'pending');
+        expect(blocked.cleanupBlocked, isTrue);
+        expect(blocked.canRevoke, isFalse);
+        await expectLater(
+          directory.revoke(blocked),
+          throwsA(isA<AgencyException>()),
+        );
+        expect(wire.paths.where((path) => path.startsWith('POST')), isEmpty);
+      });
+    },
+  );
 
   test('a ticket to revoke a peer cannot move between directory instances or sessions', () async {
     await _overLoopback((authorization, wire, directory) async {
@@ -448,6 +480,7 @@ void main() {
       expect(history.isActive, isFalse);
       expect(history.canRevoke, isFalse);
       expect(history.idpCleanup, isNull);
+      expect(history.cleanupBlocked, isFalse);
       await expectLater(
         directory.revoke(history),
         throwsA(isA<AgencyException>()),
@@ -519,6 +552,14 @@ void main() {
         expect(find.text('Confirm revocation'), findsNothing);
         wire.revokeStatus = 200;
         wire.revokeBody = '{"revoked":true,"idpCleanup":"pending"}';
+        wire.listing = () {
+          final list = _devices(auth.pairing, revoked: wire.revoked);
+          if (wire.revoked) {
+            final peer = (list['items'] as List).first as Map;
+            peer['cleanupStatus'] = _blockedJob;
+          }
+          return jsonEncode(list);
+        };
         await press('Refresh list');
         await press('Revoke');
         final submitted = confirm();
@@ -530,7 +571,15 @@ void main() {
           hasLength(2),
         );
         expect(find.text('Revoked'), findsOneWidget);
-        expect(find.textContaining('cleanup is pending'), findsOneWidget);
+        expect(
+          find.textContaining('Agency access revoked for'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('cleanup is pending'), findsNothing);
+        expect(
+          find.textContaining('Contact your agency operator'),
+          findsOneWidget,
+        );
         expect(find.text('Revoke'), findsNothing);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
@@ -539,11 +588,12 @@ void main() {
   );
 
   testWidgets(
-    'a refreshed revoked row distinguishes pending, completed and unreported provider cleanup',
+    'a refreshed revoked row distinguishes pending, blocked, completed and unreported provider cleanup',
     (tester) async {
       final auth = _Authorization(pairingFixture());
       final wire = _Scenario(auth.pairing);
       String? cleanup = 'pending';
+      bool blocked = false;
       wire.listing = () {
         final list = _devices(auth.pairing, revoked: true);
         final row = (list['items'] as List).first as Map;
@@ -552,6 +602,7 @@ void main() {
         } else {
           row['idpCleanup'] = cleanup;
         }
+        if (blocked) row['cleanupStatus'] = _blockedJob;
         return jsonEncode(list);
       };
       await _withWidgetTransport(tester, wire, () async {
@@ -564,10 +615,25 @@ void main() {
         expect(find.text('Revoked'), findsOneWidget);
         expect(find.text('Identity-provider cleanup pending'), findsOneWidget);
         expect(find.text('Identity-provider cleanup complete'), findsNothing);
+        blocked = true;
+        await _press(tester, 'Refresh list');
+        expect(find.text('Revoked'), findsOneWidget);
+        expect(
+          find.textContaining('Contact your agency operator'),
+          findsOneWidget,
+        );
+        expect(find.text('Identity-provider cleanup pending'), findsNothing);
+        expect(find.textContaining('private-cleanup-diagnostic'), findsNothing);
+        expect(find.text('Revoke'), findsNothing);
+        blocked = false;
         cleanup = 'complete';
         await _press(tester, 'Refresh list');
         expect(find.text('Identity-provider cleanup pending'), findsNothing);
         expect(find.text('Identity-provider cleanup complete'), findsOneWidget);
+        expect(
+          find.textContaining('Contact your agency operator'),
+          findsNothing,
+        );
         cleanup = null;
         await _press(tester, 'Refresh list');
         expect(find.text('Revoked'), findsOneWidget);

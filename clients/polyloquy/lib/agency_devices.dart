@@ -7,6 +7,7 @@ final class AgencyDevice {
   final String id, label;
   final bool isCurrent, isActive;
   final String? idpCleanup;
+  final bool cleanupBlocked;
 
   AgencyDevice._(
     this._directory,
@@ -15,6 +16,7 @@ final class AgencyDevice {
     this.isCurrent,
     this.isActive,
     this.idpCleanup,
+    this.cleanupBlocked,
   );
 
   bool get canRevoke => _directory._canRevoke(this);
@@ -176,6 +178,7 @@ final class AgencyDeviceDirectory {
             !{'pending', 'complete'}.contains(cleanup))) {
       throw _invalidList;
     }
+    var cleanupBlocked = false;
     if (row.containsKey('cleanupStatus')) {
       final job = row['cleanupStatus'];
       if (job is! Json ||
@@ -183,6 +186,7 @@ final class AgencyDeviceDirectory {
           (job['state'] == 'complete') != (cleanup == 'complete')) {
         throw _invalidList;
       }
+      cleanupBlocked = job['state'] == 'blocked';
     }
     final safeLabel = label.replaceAll(_labelControls, ' ').trim();
     return AgencyDevice._(
@@ -192,6 +196,7 @@ final class AgencyDeviceDirectory {
       current,
       active,
       cleanup as String?,
+      cleanupBlocked,
     );
   }
 
