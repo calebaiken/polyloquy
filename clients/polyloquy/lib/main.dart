@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'agent_inbox_view.dart';
 import 'agency_api.dart';
+import 'agency_inbox.dart';
 import 'agency_model.dart';
 import 'agency_pairing.dart';
 import 'device_management.dart';
@@ -69,6 +71,9 @@ class AgencyScreen extends StatefulWidget {
 class _AgencyScreenState extends State<AgencyScreen>
     with WidgetsBindingObserver {
   final model = AgencyModel();
+  final inbox = AgencyInbox();
+  int _inboxRevision = -1;
+  bool _foreground = true;
   final origin = TextEditingController(text: 'http://127.0.0.1:4317');
   final draft = TextEditingController();
   final setup = TextEditingController();
@@ -93,6 +98,18 @@ class _AgencyScreenState extends State<AgencyScreen>
 
   void changed() {
     if (!mounted) return;
+    inbox.bind(
+      model.agencyApi,
+      roomId: model.roomId,
+      threadId: model.threadId,
+      agents: model.list('agents'),
+      models: model.list('models'),
+      connected: _foreground && model.connected,
+    );
+    if (_inboxRevision != model.snapshotRevision) {
+      _inboxRevision = model.snapshotRevision;
+      if (_foreground && tab == 3) inbox.invalidate();
+    }
     if (draft.text != model.draft) {
       draft.value = TextEditingValue(
         text: model.draft,
@@ -104,7 +121,13 @@ class _AgencyScreenState extends State<AgencyScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(model.foreground());
+    final foreground = state == AppLifecycleState.resumed;
+    if (foreground != _foreground) {
+      _foreground = foreground;
+      if (!foreground) inbox.closeMailbox();
+      changed();
+    }
+    if (foreground) unawaited(model.foreground());
     if (state != AppLifecycleState.resumed && _enteringInvitation) {
       setState(_clearInvitation);
     }
@@ -120,6 +143,7 @@ class _AgencyScreenState extends State<AgencyScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     model.removeListener(changed);
+    inbox.dispose();
     model.dispose();
     _authAction++;
     unawaited(_native?.dispose().catchError((Object _) {}));
@@ -871,7 +895,19 @@ class _AgencyScreenState extends State<AgencyScreen>
             switch (tab) {
               0 => conversation(),
               1 => agents(),
-              _ => activity(),
+              2 => activity(),
+              _ =>
+                _foreground
+                    ? AgentInboxView(
+                        key: ValueKey((
+                          model.agencyApi,
+                          model.roomId,
+                          model.threadId,
+                        )),
+                        inbox: inbox,
+                        onOpenDiscussion: _openInboxDiscussion,
+                      )
+                    : const SizedBox.shrink(),
             },
           ],
         );
@@ -905,6 +941,7 @@ class _AgencyScreenState extends State<AgencyScreen>
       selectedIndex: tab,
       onDestinationSelected: (value) => setState(() {
         if (tab != value && _enteringInvitation) _clearInvitation();
+        if (tab == 3 && value != tab) inbox.closeMailbox();
         tab = value;
       }),
       destinations: const [
@@ -917,7 +954,20 @@ class _AgencyScreenState extends State<AgencyScreen>
           label: 'Agents',
         ),
         NavigationDestination(icon: Icon(Icons.history), label: 'Activity'),
+        NavigationDestination(icon: Icon(Icons.inbox_outlined), label: 'Inbox'),
       ],
     ),
   );
+
+  void _openInboxDiscussion(String id) {
+    if (!_foreground ||
+        tab != 3 ||
+        !model.connected ||
+        !model.list('threads').any((thread) => thread['id'] == id)) {
+      return;
+    }
+    inbox.closeMailbox();
+    setState(() => tab = 0);
+    if (id != model.threadId) unawaited(model.selectThread(id));
+  }
 }

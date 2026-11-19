@@ -72,7 +72,7 @@ $files = @(
         [pscustomobject]@{ path = $name; sha256 = $runtimes[$name] }
     }
 )
-if ($files.Count -ne 17) { throw "Unexpected payload count: $($files.Count)" }
+if ($files.Count -ne 18) { throw "Unexpected payload count: $($files.Count)" }
 [ordered]@{
     appRevision = $release.appRevision
     applicationZipSha256 = $release.zipSha256

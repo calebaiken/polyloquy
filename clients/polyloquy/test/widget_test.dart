@@ -29,6 +29,12 @@ void main() {
         await tester.tap(find.text('Activity'));
         await tester.pumpAndSettle();
         expect(find.text('No executions in this workspace.'), findsOneWidget);
+        await tester.tap(find.text('Inbox'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Select a workspace to open its mailboxes.'),
+          findsOneWidget,
+        );
         await tester.tap(find.text('Conversation'));
         await tester.pumpAndSettle();
         expect(find.textContaining('discussion to begin'), findsOneWidget);

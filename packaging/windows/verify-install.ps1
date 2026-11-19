@@ -15,27 +15,112 @@ function Invoke-WindowsInstaller([string]$Operation, [string]$Target, [string]$L
     return $process.ExitCode
 }
 
-function Test-EnrollmentWindow([Diagnostics.Process]$App) {
+function Import-FlutterAccessibility {
+    if ('PolyloquyInstaller.EnrollmentWindow' -as [type]) { return }
+    $helper = Join-Path $PSScriptRoot 'verify-enrollment-window.cs'
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        Add-Type -AssemblyName Accessibility
+        $refs = @((Get-ChildItem -LiteralPath (Join-Path $PSHOME 'ref') -Filter '*.dll').FullName) +
+            @([Accessibility.IAccessible].Assembly.Location)
+        Add-Type -Path $helper -ReferencedAssemblies $refs -CompilerOptions '/nowarn:1701'
+    } else {
+        Add-Type -Path $helper -ReferencedAssemblies Accessibility
+    }
+}
+
+function Read-UiaPasswordFlag($Element, [int]$OwnerPid) {
+    if ($null -eq $Element -or $Element.Current.ProcessId -ne $OwnerPid -or
+        $Element.Current.ControlType -ne [Windows.Automation.ControlType]::Edit) {
+        throw 'Could not identify an edit control belonging to the inspected window.'
+    }
+    # Suppress the UIA default value. An unsupported property must not be
+    # recorded as an observed false password flag.
+    $flag = $Element.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::IsPasswordProperty, $true)
+    if ($flag -isnot [bool]) { throw 'The UIA edit does not expose IsPassword.' }
+    return $flag
+}
+
+function Test-PasswordControls {
+    $control = [ordered]@{ uia = 'UNVERIFIED'; msaa = 'UNVERIFIED' }
+    try {
+        Import-FlutterAccessibility
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        [PolyloquyInstaller.EnrollmentWindow]::WithPasswordControls({
+            param([IntPtr]$Plain, [IntPtr]$Password)
+            try {
+                $control.msaaPlain = [PolyloquyInstaller.EnrollmentWindow]::NativeEditIsProtected($Plain)
+                $control.msaaPassword = [PolyloquyInstaller.EnrollmentWindow]::NativeEditIsProtected($Password)
+                $control.msaa = $(if (!$control.msaaPlain -and $control.msaaPassword) { 'PASS' } else { 'FAIL' })
+            } catch { $control.msaaFailure = $_.Exception.Message }
+            try {
+                $control.uiaPlain = [PolyloquyInstaller.EnrollmentWindow]::NativeUiaEditIsPassword($Plain)
+                $control.uiaPassword = [PolyloquyInstaller.EnrollmentWindow]::NativeUiaEditIsPassword($Password)
+                $control.uia = $(if (!$control.uiaPlain -and $control.uiaPassword) { 'PASS' } else { 'FAIL' })
+            } catch { $control.uiaFailure = $_.Exception.Message }
+        })
+    } catch {
+        $control.uia = 'UNVERIFIED'; $control.msaa = 'UNVERIFIED'
+        $control.failure = $_.Exception.Message
+    }
+    return $control
+}
+
+function Read-FlutterUiaFields([IntPtr]$Handle, [int]$OwnerPid) {
+    $result = [ordered]@{ status = 'UNAVAILABLE'; root = 'FLUTTERVIEW'; client = 'Native IUIAutomation' }
+    try {
+        $fields = [PolyloquyInstaller.EnrollmentWindow]::ReadNativeUiaFields($Handle, $OwnerPid)
+        $result.enrollmentIdIsPassword = $fields[0]; $result.ticketIsPassword = $fields[1]
+        $result.status = 'OBSERVED'
+    } catch { $result.reason = $_.Exception.Message }
+    return $result
+}
+
+function Test-InstalledWindow([Diagnostics.Process]$App, [switch]$Inbox) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $window = [Windows.Automation.AutomationElement]::FromHandle($App.MainWindowHandle)
     if ($window.Current.ProcessId -ne $App.Id) { throw 'The accessibility root belongs to another process.' }
-    function Find-Control([string]$Name) {
-        $condition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::NameProperty, $Name)
+    function Find-Control([string]$Name, [string[]]$Alternatives = @()) {
         for ($attempt = 0; $attempt -lt 15; $attempt++) {
-            $element = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
-            if ($null -ne $element -and $element.Current.ProcessId -eq $App.Id) { return $element }
+            foreach ($candidate in @($Name) + $Alternatives) {
+                $condition = [Windows.Automation.PropertyCondition]::new(
+                    [Windows.Automation.AutomationElement]::NameProperty, $candidate)
+                $element = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+                if ($null -ne $element -and $element.Current.ProcessId -eq $App.Id) { return $element }
+            }
             Start-Sleep -Milliseconds 200
         }
         throw "Windows accessibility did not expose '$Name' in the installed window."
     }
     function Invoke-Control($Element) {
+        if ($App.HasExited -or $Element.Current.ProcessId -ne $App.Id -or !$Element.Current.IsEnabled) {
+            throw 'The installed accessibility control changed.'
+        }
         $pattern = $null
         if ($Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
             $pattern.Invoke()
         } else {
             throw 'The installed control did not expose an accessibility action.'
         }
+    }
+    if ($Inbox) {
+        function Select-Destination([string]$Label, [string]$Ordinal, [string]$Marker) {
+            $target = Find-Control $Label @("$Label`n$Ordinal", "$Ordinal`n$Label", "$Label, $Ordinal", "$Ordinal, $Label", "$Label $Ordinal", "$Ordinal $Label")
+            if ($target.Current.ControlType -notin @([Windows.Automation.ControlType]::Button,
+                    [Windows.Automation.ControlType]::TabItem, [Windows.Automation.ControlType]::RadioButton)) {
+                throw 'The installed navigation control did not expose an actionable role.'
+            }
+            if ($App.HasExited -or $target.Current.ProcessId -ne $App.Id -or !$target.Current.IsEnabled) {
+                throw 'The installed navigation control changed.'
+            }
+            $selection = $null
+            if ($target.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+                $selection.Select()
+            } else { Invoke-Control $target }
+            $null = Find-Control $Marker
+        }
+        try { Select-Destination 'Inbox' 'Tab 4 of 4' 'Select a workspace to open its mailboxes.' }
+        finally { Select-Destination 'Conversation' 'Tab 1 of 4' 'Select or create a workspace and discussion to begin.' }
+        return
     }
     Invoke-Control (Find-Control 'Use enrollment invitation')
     $idField = Find-Control 'Enrollment ID'
@@ -45,15 +130,24 @@ function Test-EnrollmentWindow([Diagnostics.Process]$App) {
         $ticketField.Current.ControlType -ne [Windows.Automation.ControlType]::Edit) {
         throw 'Windows accessibility exposed the enrollment labels without their editable controls.'
     }
-    if (!$ticketField.Current.IsPassword) { throw 'Windows accessibility did not mark the ticket as a password field.' }
+    $plain = Read-UiaPasswordFlag $idField $App.Id
+    $protected = Read-UiaPasswordFlag $ticketField $App.Id
+    Import-FlutterAccessibility
+    $view = [PolyloquyInstaller.EnrollmentWindow]::FlutterView($App.MainWindowHandle, $App.Id)
+    $nativeFields = Read-FlutterUiaFields $view $App.Id
     $observed = [ordered]@{
-        result = 'PASS'
+        result = $(if (!$plain -and $protected -and $nativeFields.status -eq 'OBSERVED' -and
+            !$nativeFields.enrollmentIdIsPassword -and $nativeFields.ticketIsPassword) { 'PASS' } else { 'PARTIAL' })
+        formOpened = $true
         enrollmentIdControl = $idField.Current.ControlType.ProgrammaticName
         ticketControl = $ticketField.Current.ControlType.ProgrammaticName
-        ticketIsPassword = $ticketField.Current.IsPassword
+        enrollmentIdIsPassword = $plain
+        ticketIsPassword = $protected
+        flutterUia = $nativeFields
     }
     Invoke-Control $cancel
     $null = Find-Control 'Use enrollment invitation'
+    $observed.cancelVerified = $true
     return $observed
 }
 
@@ -61,13 +155,13 @@ $identity = [Security.Principal.WindowsPrincipal]::new([Security.Principal.Windo
 if ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this current-user acceptance check from a non-elevated session.'
 }
-$product = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'
-$productVersion = '0.1.3'
-$priorProduct = '{A3C624CD-69D6-4282-ADAF-21504910238D}'
-$priorVersion = '0.1.2'
-$olderProducts = @('{09242DDB-C75C-48B0-BC72-6678EA0869A6}', '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}')
+$product = '{CABEC886-C7B7-499F-BF2F-89A2011EE41A}'
+$productVersion = '0.1.4'
+$priorProduct = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'
+$priorVersion = '0.1.3'
+$olderProducts = @('{A3C624CD-69D6-4282-ADAF-21504910238D}', '{09242DDB-C75C-48B0-BC72-6678EA0869A6}', '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}')
 $upgradeCode = '{224AB2D2-47CA-4E84-B310-FBC08BEE2F7A}'
-$priorSha256 = '803254a17a38d7a559649729d809675bc1bf8182e797b42640dcff3c48cd209f'
+$priorSha256 = 'a14ceda4655531a3c16c22fe6497835e07be8e16e4fcd57899590bfd19aa3ae2'
 if ($PriorMsi) {
     $PriorMsi = (Get-Item -LiteralPath $PriorMsi).FullName
     if ((Get-FileHash -LiteralPath $PriorMsi).Hash -ne $priorSha256) { throw "Previous MSI does not match the verified $priorVersion release." }
@@ -75,7 +169,7 @@ if ($PriorMsi) {
 $build = (Get-Item -LiteralPath $BuildDirectory).FullName
 $msi = Join-Path $build "Polyloquy-Alpha-$productVersion-x64.msi"
 $manifest = Get-Content -LiteralPath (Join-Path $build 'installer-manifest.json') -Raw | ConvertFrom-Json
-if ($manifest.productCode -ne $product -or $manifest.productVersion -ne $productVersion -or $manifest.files.Count -ne 17 -or
+if ($manifest.productCode -ne $product -or $manifest.productVersion -ne $productVersion -or $manifest.files.Count -ne 18 -or
     $manifest.msiSha256 -ne (Get-FileHash -LiteralPath $msi).Hash) { throw 'The MSI and build manifest differ.' }
 $localData = [Environment]::GetFolderPath('LocalApplicationData')
 $installPath = Join-Path $localData 'Polyloquy Alpha'
@@ -196,33 +290,50 @@ try {
             $module[0].FileName
         }
     )
+    $report.passwordControls = Test-PasswordControls
     try {
-        $report.enrollmentWindow = Test-EnrollmentWindow $process
+        $report.enrollmentWindow = Test-InstalledWindow $process
         $report.enrollmentWindow.provider = 'UI Automation'
+        if ($report.passwordControls.uia -ne 'PASS') { $report.enrollmentWindow.result = 'PARTIAL' }
     } catch {
         $uiaFailure = $_.Exception.Message
         try {
-            $helper = Join-Path $PSScriptRoot 'verify-enrollment-window.cs'
-            if ($PSVersionTable.PSEdition -eq 'Core') {
-                # Core's compiler needs its reference pack together with the Windows accessibility interface.
-                Add-Type -AssemblyName Accessibility
-                $refs = @((Get-ChildItem -LiteralPath (Join-Path $PSHOME 'ref') -Filter '*.dll').FullName) +
-                    @([Accessibility.IAccessible].Assembly.Location)
-                Add-Type -Path $helper -ReferencedAssemblies $refs -CompilerOptions '/nowarn:1701'
-            } else {
-                Add-Type -Path $helper -ReferencedAssemblies Accessibility
-            }
-            $protected = [PolyloquyInstaller.EnrollmentWindow]::Verify($process.MainWindowHandle, $process.Id)
+            Import-FlutterAccessibility
+            $uiaResult = [ordered]@{ fields = $null }
+            $flags = [PolyloquyInstaller.EnrollmentWindow]::VerifyFields($process.MainWindowHandle, $process.Id, {
+                param([IntPtr]$View)
+                $uiaResult.fields = Read-FlutterUiaFields $View $process.Id
+            })
+            $msaaConfirmed = $report.passwordControls.msaa -eq 'PASS' -and !$flags[0] -and $flags[1]
+            $uia = $uiaResult.fields
+            $uiaObserved = $null -ne $uia -and $uia.status -eq 'OBSERVED' -and $report.passwordControls.uia -eq 'PASS'
+            $uiaConfirmed = $uiaObserved -and !$uia.enrollmentIdIsPassword -and $uia.ticketIsPassword
+            $confirmed = ($msaaConfirmed -or $uiaConfirmed) -and
+                ($report.passwordControls.msaa -ne 'PASS' -or $msaaConfirmed) -and (!$uiaObserved -or $uiaConfirmed)
             $report.enrollmentWindow = [ordered]@{
-                result = $(if ($protected) { 'PASS' } else { 'PARTIAL' })
+                result = $(if ($confirmed) { 'PASS' } else { 'PARTIAL' })
                 provider = 'MSAA'; formOpened = $true; enrollmentIdControl = 'ROLE_SYSTEM_TEXT'
-                ticketControl = 'ROLE_SYSTEM_TEXT'; ticketIsPassword = $protected
+                ticketControl = 'ROLE_SYSTEM_TEXT'; enrollmentIdIsPassword = $flags[0]; ticketIsPassword = $flags[1]
+                flutterUia = $uia
                 cancelVerified = $true; uiaFailure = $uiaFailure
             }
         } catch {
             $report.enrollmentWindow = [ordered]@{
                 result = 'UNVERIFIED'; uiaFailure = $uiaFailure; msaaFailure = $_.Exception.Message
             }
+        }
+    }
+    try {
+        Test-InstalledWindow $process -Inbox
+        $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'UI Automation'; emptyMailboxObserved = $true; conversationRestored = $true }
+    } catch {
+        $uiaFailure = $_.Exception.Message
+        try {
+            Import-FlutterAccessibility
+            [PolyloquyInstaller.EnrollmentWindow]::VerifyInbox($process.MainWindowHandle, $process.Id)
+            $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'MSAA'; emptyMailboxObserved = $true; conversationRestored = $true; uiaFailure = $uiaFailure }
+        } catch {
+            $report.inboxWindow = [ordered]@{ result = 'UNVERIFIED'; uiaFailure = $uiaFailure; msaaFailure = $_.Exception.Message }
         }
     }
     if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Installed window did not close normally.' }
