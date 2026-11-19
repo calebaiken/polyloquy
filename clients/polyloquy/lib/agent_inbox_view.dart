@@ -572,10 +572,17 @@ class _MailboxState extends State<_Mailbox> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (!inbox.connected)
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              inbox.items.isEmpty ? 'Offline. Reconnect to load this mailbox.' : 'Offline. Showing the last loaded messages. Reconnect to update them.',
+          Padding(
+            padding: EdgeInsets.only(
+              bottom: 4 + MediaQuery.textScalerOf(context).scale(12),
+            ),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                inbox.items.isEmpty
+                    ? 'Offline. Reconnect to load this mailbox.'
+                    : 'Offline. Showing the last loaded messages. Reconnect to update them.',
+              ),
             ),
           ),
         DropdownButtonFormField<String>(
