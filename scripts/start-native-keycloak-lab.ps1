@@ -24,47 +24,61 @@ $packages = @(
     @{ Path = (Resolve-Path -LiteralPath $KeycloakArchive).Path; Folder = 'identity'; Hash = '321ffee62ec28fab18fe885d8cd62cc814edce72a35cd062dc81b504c1a406b3' },
     @{ Path = (Resolve-Path -LiteralPath $PostgresArchive).Path; Folder = 'database'; Hash = 'e2246ba91d22345bc3d017586c09ede52d9df180b1eeb480f050445f1cad84e2' }
 )
-foreach ($package in $packages) {
-    Assert-StartupActive
-    if ((Get-FileHash -LiteralPath $package.Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $package.Hash) { throw 'Pinned package checksum mismatch; nothing executed.' }
-}
-foreach ($port in @(18181, 15432)) {
-    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
-    try { $listener.Start() } finally { $listener.Stop() }
-}
-$appRoot = Split-Path -Parent $PSScriptRoot
-$labRoot = Join-Path (Join-Path $appRoot 'docs\local') ('keycloak-postgres-runtime-' + [Guid]::NewGuid().ToString())
-[System.IO.Directory]::CreateDirectory($labRoot) | Out-Null
-# Protect the whole fresh fixture before writing any synthetic credentials or databases.
-$acl = Get-Acl -LiteralPath $labRoot
-$acl.SetAccessRuleProtection($true, $false)
-foreach ($sid in @([System.Security.Principal.WindowsIdentity]::GetCurrent().User, [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
-    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
-}
-Set-Acl -LiteralPath $labRoot -AclObject $acl
-@{nativeRunId=$NativeRunId.ToString();wrapperPid=$PID;createdAt=[DateTime]::UtcNow.ToString('o');cancellationFile=$expectedControl} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $labRoot 'native-launcher-owner.json')
-$startupPhases=[Collections.Generic.List[object]]::new()
-function Publish-StartupPhase([ValidateSet('prepare','postgres','identity')][string]$Phase){
-    $sequence=$startupPhases.Count+1
-    $elapsed=if($sequence -eq 1){0}else{$startupClock.ElapsedMilliseconds}
-    $startupPhases.Add([pscustomobject]@{sequence=$sequence;phase=$Phase;elapsedMs=$elapsed})
-    $frame=@{version=1;nativeRunId=$NativeRunId.ToString();wrapperPid=$PID;phases=$startupPhases.ToArray()}
-    $phasePath=Join-Path $labRoot 'native-startup-phases.json'
-    $temporary=Join-Path $labRoot 'native-startup-phases.tmp'
-    [IO.File]::WriteAllText($temporary,($frame | ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
-    [IO.File]::Move($temporary,$phasePath,$true)
-}
-function Wait-StartupPermit([ValidateSet(2,3)][int]$Sequence){
-    Wait-NativeStartupPermit -CancellationFile $expectedControl -NativeRunId $NativeRunId -WrapperPid $PID -Sequence $Sequence -Clock $startupClock -JournalFile (Join-Path $labRoot 'native-startup-phases.json')
-}
-Publish-StartupPhase 'prepare'
-foreach ($package in $packages) {
-    Assert-StartupActive
-    # These fixed archives were verified above. Native ZIP extraction avoids
-    # PowerShell's per-entry overhead for the PostgreSQL SDK's many small files.
-    $target = Join-Path $labRoot $package.Folder
-    if (Test-Path -LiteralPath $target) { throw 'Fresh vendor extraction target already exists.' }
-    [IO.Compression.ZipFile]::ExtractToDirectory($package.Path, $target)
+try {
+    foreach ($package in $packages) {
+        Assert-StartupActive
+        # Keep the verified bytes open without write/delete sharing until extraction.
+        $package.Stream = [IO.File]::OpenRead($package.Path)
+        if ((Get-FileHash -InputStream $package.Stream -Algorithm SHA256).Hash.ToLowerInvariant() -ne $package.Hash) { throw 'Pinned package checksum mismatch; nothing executed.' }
+        $package.Stream.Position = 0
+    }
+    foreach ($port in @(18181, 15432)) {
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
+        try { $listener.Start() } finally { $listener.Stop() }
+    }
+    $appRoot = Split-Path -Parent $PSScriptRoot
+    $labRoot = Join-Path (Join-Path $appRoot 'docs\local') ('keycloak-postgres-runtime-' + [Guid]::NewGuid().ToString())
+    [System.IO.Directory]::CreateDirectory($labRoot) | Out-Null
+    # Protect the whole fresh fixture before writing any synthetic credentials or databases.
+    $acl = Get-Acl -LiteralPath $labRoot
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @([System.Security.Principal.WindowsIdentity]::GetCurrent().User, [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
+        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+    }
+    Set-Acl -LiteralPath $labRoot -AclObject $acl
+    @{nativeRunId=$NativeRunId.ToString();wrapperPid=$PID;createdAt=[DateTime]::UtcNow.ToString('o');cancellationFile=$expectedControl} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $labRoot 'native-launcher-owner.json')
+    $startupPhases=[Collections.Generic.List[object]]::new()
+    function Publish-StartupPhase([ValidateSet('prepare','postgres','identity')][string]$Phase){
+        $sequence=$startupPhases.Count+1
+        $elapsed=if($sequence -eq 1){0}else{$startupClock.ElapsedMilliseconds}
+        $startupPhases.Add([pscustomobject]@{sequence=$sequence;phase=$Phase;elapsedMs=$elapsed})
+        $frame=@{version=1;nativeRunId=$NativeRunId.ToString();wrapperPid=$PID;phases=$startupPhases.ToArray()}
+        $phasePath=Join-Path $labRoot 'native-startup-phases.json'
+        $temporary=Join-Path $labRoot 'native-startup-phases.tmp'
+        [IO.File]::WriteAllText($temporary,($frame | ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
+        [IO.File]::Move($temporary,$phasePath,$true)
+    }
+    function Wait-StartupPermit([ValidateSet(2,3)][int]$Sequence){
+        Wait-NativeStartupPermit -CancellationFile $expectedControl -NativeRunId $NativeRunId -WrapperPid $PID -Sequence $Sequence -Clock $startupClock -JournalFile (Join-Path $labRoot 'native-startup-phases.json')
+    }
+    Publish-StartupPhase 'prepare'
+    foreach ($package in $packages) {
+        Assert-StartupActive
+        $target = Join-Path $labRoot $package.Folder
+        if (Test-Path -LiteralPath $target) { throw 'Fresh vendor extraction target already exists.' }
+        $zip = [IO.Compression.ZipArchive]::new($package.Stream, [IO.Compression.ZipArchiveMode]::Read, $true)
+        try {
+            if ($package.Folder -ceq 'database') {
+                Expand-NativePostgresRuntime $zip $target
+            } else {
+                [IO.Compression.ZipFileExtensions]::ExtractToDirectory($zip, $target)
+            }
+        } finally { $zip.Dispose() }
+    }
+} finally {
+    foreach ($package in $packages) {
+        if ($package.ContainsKey('Stream')) { $package.Stream.Dispose() }
+    }
 }
 Assert-StartupActive
 [GC]::Collect()

@@ -1,4 +1,63 @@
-# Shared local-file permit parser; no service, network or credential operation.
+# Local startup helpers for the isolated Windows native identity fixture.
+function Get-NativePostgresRuntimeEntries([IO.Compression.ZipArchive]$Archive) {
+    $licenses = @(
+        'pgsql/commandlinetools_3rd_party_licenses.txt',
+        'pgsql/pgAdmin_3rd_party_licenses.txt',
+        'pgsql/pgAdmin_license.txt',
+        'pgsql/server_license.txt',
+        'pgsql/StackBuilder_3rd_party_licenses.txt'
+    )
+    $members = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $layout = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $Archive.Entries) {
+        $name = $entry.FullName
+        if ($name -cnotmatch '^pgsql/(bin|lib|share)/' -and $name -cnotin $licenses) { continue }
+
+        # The pinned Windows ZIP uses ordinary files and simple relative names.
+        # Reject alternate streams, Windows aliases and links before creating any files.
+        $path = $name -creplace '/$', ''
+        $directory = $name.EndsWith('/')
+        $unixType = ($entry.ExternalAttributes -shr 16) -band 0xF000
+        if (($entry.ExternalAttributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $unixType -notin @(0, 0x4000, 0x8000) -or
+            ($directory -and ($unixType -eq 0x8000 -or $entry.Length -ne 0)) -or
+            (!$directory -and ($unixType -eq 0x4000 -or ($entry.ExternalAttributes -band [IO.FileAttributes]::Directory))) -or
+            !$members.Add($path)) {
+            throw 'Unexpected link, file type or duplicate in the PostgreSQL runtime archive.'
+        }
+        $prefix = ''
+        foreach ($part in $path.Split('/')) {
+            if ($part -cnotmatch '\A[A-Za-z0-9_+@-][A-Za-z0-9._+@-]*\z' -or $part.EndsWith('.') -or
+                $part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)') {
+                throw 'Unexpected path in the PostgreSQL runtime archive.'
+            }
+            $prefix = if ($prefix) { "$prefix/$part" } else { $part }
+            # A trailing slash distinguishes directories, including implicit parents.
+            $spelling = if ($directory -or $prefix -cne $path) { "$prefix/" } else { $prefix }
+            if (!$layout.TryAdd($prefix, $spelling) -and $layout[$prefix] -cne $spelling) {
+                throw 'Conflicting directory layout in the PostgreSQL runtime archive.'
+            }
+        }
+        $entry
+    }
+}
+
+function Expand-NativePostgresRuntime([IO.Compression.ZipArchive]$Archive, [string]$Destination) {
+    if (Test-Path -LiteralPath $Destination) { throw 'Fresh PostgreSQL extraction target already exists.' }
+    $entries = @(Get-NativePostgresRuntimeEntries $Archive)
+    if (!$entries.Count) { throw 'Empty PostgreSQL runtime selection.' }
+    [IO.Directory]::CreateDirectory($Destination) | Out-Null
+    foreach ($entry in $entries) {
+        $target = [IO.Path]::Combine($Destination, $entry.FullName)
+        if (!$entry.Name) {
+            [IO.Directory]::CreateDirectory($target) | Out-Null
+        } else {
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $false)
+        }
+    }
+}
+
 function Wait-NativeStartupPermit {
     [CmdletBinding()]
     param(
