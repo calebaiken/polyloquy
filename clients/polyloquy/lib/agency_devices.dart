@@ -66,10 +66,11 @@ final class AgencyDeviceDirectory {
   }
 
   void _checkCurrent() {
-    if (!_current)
+    if (!_current) {
       throw const AgencyException(
         'Device session changed. Reopen device management.',
       );
+    }
   }
 
   bool _canRevoke(AgencyDevice device) =>
@@ -81,8 +82,9 @@ final class AgencyDeviceDirectory {
 
   Future<AgencyDeviceList> load() async {
     _checkCurrent();
-    if (_busy)
+    if (_busy) {
       throw const AgencyException('A device operation is already in progress.');
+    }
     _busy = true;
     _loaded = {};
     try {
@@ -106,8 +108,9 @@ final class AgencyDeviceDirectory {
       }
       final rows = page['items'] as List;
       final truncated = page['historyTruncated'] as bool;
-      if (rows.length > 100 || (truncated && rows.length != 100))
+      if (rows.length > 100 || (truncated && rows.length != 100)) {
         throw _invalidList;
+      }
       final devices = <String, AgencyDevice>{};
       final ids = <String>{}, clients = <String>{};
       for (final row in rows) {
@@ -119,8 +122,9 @@ final class AgencyDeviceDirectory {
       _loaded = devices;
       return AgencyDeviceList._(devices.values.toList(), truncated);
     } on AgencyException catch (error) {
-      if (error.status == 401)
+      if (error.status == 401) {
         throw const AgencyException('Session unavailable. Sign in again.', 401);
+      }
       throw AgencyException(_invalidList.message, error.status);
     } catch (_) {
       throw _invalidList;
@@ -176,8 +180,9 @@ final class AgencyDeviceDirectory {
       final job = row['cleanupStatus'];
       if (job is! Json ||
           !{'pending', 'blocked', 'complete'}.contains(job['state']) ||
-          (job['state'] == 'complete') != (cleanup == 'complete'))
+          (job['state'] == 'complete') != (cleanup == 'complete')) {
         throw _invalidList;
+      }
     }
     final safeLabel = label.replaceAll(_labelControls, ' ').trim();
     return AgencyDevice._(
@@ -198,10 +203,11 @@ final class AgencyDeviceDirectory {
 
   Future<DeviceRevocationResult> revoke(AgencyDevice device) async {
     _checkCurrent();
-    if (!_canRevoke(device))
+    if (!_canRevoke(device)) {
       throw const AgencyException(
         'Select another active device from a fresh list.',
       );
+    }
     _busy = true;
     _loaded = {};
     try {
@@ -223,8 +229,9 @@ final class AgencyDeviceDirectory {
         result['idpCleanup'] as String,
       );
     } on AgencyException catch (error) {
-      if (error.status == 401)
+      if (error.status == 401) {
         throw const AgencyException('Session unavailable. Sign in again.', 401);
+      }
       if (error.status == 403) {
         throw const AgencyException(
           'Access refused. Sign in again with owner MFA to revoke a device.',

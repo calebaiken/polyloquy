@@ -91,8 +91,9 @@ class _DeviceManagementState extends State<DeviceManagement>
     if (!mounted ||
         _directory != null ||
         !_foreground ||
-        _authorizationContext != widget.authorization.authorizationContext)
+        _authorizationContext != widget.authorization.authorizationContext) {
       return;
+    }
     late final AgencyDeviceDirectory directory;
     try {
       directory = AgencyDeviceDirectory.secure(widget.authorization);
@@ -172,8 +173,9 @@ class _DeviceManagementState extends State<DeviceManagement>
     if (!_current(directory) ||
         _busy ||
         version != _selectionVersion ||
-        !identical(device, _selected))
+        !identical(device, _selected)) {
       return;
+    }
     final target = '${device.label} (${device.id})';
     setState(() {
       _selected = null;
@@ -345,8 +347,9 @@ class _DeviceManagementState extends State<DeviceManagement>
                             version != _selectionVersion ||
                             !_needsMfa ||
                             _busy ||
-                            widget.onVerifyOwnerMfa == null)
+                            widget.onVerifyOwnerMfa == null) {
                           return;
+                        }
                         setState(_clear);
                         await verify();
                       },

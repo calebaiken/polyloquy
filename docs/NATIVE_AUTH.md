@@ -57,6 +57,14 @@ Before a refresh, the client replaces the record with a token-free `rotating` ma
 
 Successful `/api/session/logout` revokes this installation's local agency grant. The separately documented Keycloak retirement adapter remains disabled in production wiring, so this UI result does not prove IdP client/session cleanup. Re-enrollment needs a new registration; never reactivate the revoked one.
 
+### Managing a second installation
+
+From signed-in connection settings, **Manage installations** reads the authenticated session and its device list. The owner can inspect the full ID, label and grant state of each installation. To retire a peer, select **Revoke** and confirm its full ID. The current installation uses the separate sign-out action. A revoked row may show pending or completed identity-provider cleanup. Older rows may have only the local grant state.
+
+If the server requires recent MFA, choose **Verify owner MFA**. The client opens the existing system-browser login with the current installation's verified pairing. After sign-in the owner opens the list and confirms a new selection. If a write loses its response, refresh the list to find out whether the server applied it.
+
+On Windows, commit `03e43293f7c757699338c2babd9b8da45840e220` passed all 79 Flutter tests. Twelve focused tests covered the device list, confirmation, MFA, cancellation, enrollment and secure-storage flows. In an independent Dart and Fastify/SQLite check, a synthetic signed owner received HTTP 403 for stale MFA, then HTTP 200 on confirmed revocation with recent MFA. The acting installation retained access and the revoked peer received HTTP 401. The database contained one attributed revocation event, with provider cleanup pending. These checks used isolated loopback services and synthetic identity data. Installed private-HTTPS sign-in and physical iPhone acceptance remain open.
+
 Every normal request/event carries bearer and agency/epoch/workspace headers, with captured connection identity checked before sending and before delivering asynchronous results. A 401 or recognized binding conflict clears the session namespace and stops reconnect. Uncertain ordinary commands retain their original idempotency keys for explicit retry only. The source still restricts execution controls to verified mocks and lacks full owner-flow parity.
 
 ## Verification boundary
