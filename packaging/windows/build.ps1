@@ -18,7 +18,8 @@ function Resolve-PinnedFile([string]$Path, [string]$Digest) {
     $item.FullName
 }
 
-$bundleZip = Resolve-PinnedFile $ReleaseZip 'ca829aadcf9c2d91af7cdde966e487e4d6c9c97fca95d8700acc3ed7e47fd1d1'
+$release = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'release.json') | ConvertFrom-Json
+$bundleZip = Resolve-PinnedFile $ReleaseZip $release.zipSha256
 $toolZip = Resolve-PinnedFile $WixZip '6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31'
 $crt = (Get-Item -LiteralPath $RuntimeDirectory).FullName
 $runtimes = [ordered]@{
@@ -41,7 +42,12 @@ $wix = Join-Path $output 'wix'
 [IO.Compression.ZipFile]::ExtractToDirectory($bundleZip, $bundle)
 [IO.Compression.ZipFile]::ExtractToDirectory($toolZip, $wix)
 $object = Join-Path $output 'Polyloquy.wixobj'
-$msi = Join-Path $output 'Polyloquy-Alpha-0.1.0-x64.msi'
+$product = ([xml](Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Polyloquy.wxs'))).Wix.Product
+if ($product.Version -cne $release.productVersion) { throw 'Application release and MSI versions differ.' }
+$exeVersion = (Get-Item -LiteralPath (Join-Path $bundle 'polyloquy.exe')).VersionInfo
+if ("$($exeVersion.FileMajorPart).$($exeVersion.FileMinorPart).$($exeVersion.FileBuildPart)" -cne $product.Version -or
+    $exeVersion.FilePrivatePart -ne $release.buildNumber) { throw 'The installed executable version does not match the release.' }
+$msi = Join-Path $output "Polyloquy-Alpha-$($product.Version)-x64.msi"
 & (Join-Path $wix 'candle.exe') -nologo -wx -arch x64 "-dBundle=$bundle" "-dCrt=$crt" -out $object (Join-Path $PSScriptRoot 'Polyloquy.wxs')
 if ($LASTEXITCODE -ne 0) { throw "WiX compiler returned $LASTEXITCODE" }
 $linkerOutput = & (Join-Path $wix 'light.exe') -nologo -out $msi $object 2>&1
@@ -68,8 +74,10 @@ $files = @(
 )
 if ($files.Count -ne 17) { throw "Unexpected payload count: $($files.Count)" }
 [ordered]@{
-    appRevision = 'e1c4e34f92a9502ff8e09c3405b686a35263c874'
-    productCode = '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}'
+    appRevision = $release.appRevision
+    applicationZipSha256 = $release.zipSha256
+    productCode = "{$($product.Id)}"
+    productVersion = $product.Version
     msiSha256 = (Get-FileHash -LiteralPath $msi).Hash.ToLowerInvariant()
     files = $files
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $output 'installer-manifest.json') -Encoding UTF8

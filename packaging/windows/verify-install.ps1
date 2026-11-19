@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
-    [Parameter(Mandatory)][string]$EvidenceDirectory
+    [Parameter(Mandatory)][string]$EvidenceDirectory,
+    [string]$PriorMsi
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -14,15 +15,63 @@ function Invoke-WindowsInstaller([string]$Operation, [string]$Target, [string]$L
     return $process.ExitCode
 }
 
+function Test-EnrollmentWindow([Diagnostics.Process]$App) {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $window = [Windows.Automation.AutomationElement]::FromHandle($App.MainWindowHandle)
+    if ($window.Current.ProcessId -ne $App.Id) { throw 'The accessibility root belongs to another process.' }
+    function Find-Control([string]$Name) {
+        $condition = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::NameProperty, $Name)
+        for ($attempt = 0; $attempt -lt 15; $attempt++) {
+            $element = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+            if ($null -ne $element -and $element.Current.ProcessId -eq $App.Id) { return $element }
+            Start-Sleep -Milliseconds 200
+        }
+        throw "Windows accessibility did not expose '$Name' in the installed window."
+    }
+    function Invoke-Control($Element) {
+        $pattern = $null
+        if ($Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+            $pattern.Invoke()
+        } else {
+            throw 'The installed control did not expose an accessibility action.'
+        }
+    }
+    Invoke-Control (Find-Control 'Use enrollment invitation')
+    $idField = Find-Control 'Enrollment ID'
+    $ticketField = Find-Control 'Single-use ticket'
+    $cancel = Find-Control 'Cancel enrollment'
+    if ($idField.Current.ControlType -ne [Windows.Automation.ControlType]::Edit -or
+        $ticketField.Current.ControlType -ne [Windows.Automation.ControlType]::Edit) {
+        throw 'Windows accessibility exposed the enrollment labels without their editable controls.'
+    }
+    if (!$ticketField.Current.IsPassword) { throw 'Windows accessibility did not mark the ticket as a password field.' }
+    $observed = [ordered]@{
+        result = 'PASS'
+        enrollmentIdControl = $idField.Current.ControlType.ProgrammaticName
+        ticketControl = $ticketField.Current.ControlType.ProgrammaticName
+        ticketIsPassword = $ticketField.Current.IsPassword
+    }
+    Invoke-Control $cancel
+    $null = Find-Control 'Use enrollment invitation'
+    return $observed
+}
+
 $identity = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this current-user acceptance check from a non-elevated session.'
 }
-$product = '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}'
+$product = '{09242DDB-C75C-48B0-BC72-6678EA0869A6}'
+$priorProduct = '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}'
+$priorSha256 = '8ddf81cce131e7da76205e93f9b236f1c07452e7877bde12b6c136874f2ff2c2'
+if ($PriorMsi) {
+    $PriorMsi = (Get-Item -LiteralPath $PriorMsi).FullName
+    if ((Get-FileHash -LiteralPath $PriorMsi).Hash -ne $priorSha256) { throw 'Previous MSI does not match the verified 0.1.0 release.' }
+}
 $build = (Get-Item -LiteralPath $BuildDirectory).FullName
-$msi = Join-Path $build 'Polyloquy-Alpha-0.1.0-x64.msi'
+$msi = Join-Path $build 'Polyloquy-Alpha-0.1.1-x64.msi'
 $manifest = Get-Content -LiteralPath (Join-Path $build 'installer-manifest.json') -Raw | ConvertFrom-Json
-if ($manifest.productCode -ne $product -or $manifest.files.Count -ne 17 -or
+if ($manifest.productCode -ne $product -or $manifest.productVersion -ne '0.1.1' -or $manifest.files.Count -ne 17 -or
     $manifest.msiSha256 -ne (Get-FileHash -LiteralPath $msi).Hash) { throw 'The MSI and build manifest differ.' }
 $localData = [Environment]::GetFolderPath('LocalApplicationData')
 $installPath = Join-Path $localData 'Polyloquy Alpha'
@@ -31,16 +80,17 @@ $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Polyloquy Alph
 $installerKey = 'HKCU:\Software\Polyloquy\Installer\Alpha'
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
 $engine = New-Object -ComObject WindowsInstaller.Installer
-function Get-ProductState {
-    $engine.GetType().InvokeMember('ProductState', 'GetProperty', $null, $engine, @($product))
+function Get-ProductState([string]$Code = $product) {
+    $engine.GetType().InvokeMember('ProductState', 'GetProperty', $null, $engine, @($Code))
 }
-if ((Get-ProductState) -ne -1) { throw 'Polyloquy is already registered with Windows Installer.' }
+if ((Get-ProductState) -ne -1 -or (Get-ProductState $priorProduct) -ne -1) { throw 'Polyloquy is already registered with Windows Installer.' }
 foreach ($path in @($installPath, $shortcut, $installerKey, $uninstallKey, $EvidenceDirectory)) {
     if (Test-Path -LiteralPath $path) { throw "Refusing to touch an existing installation or evidence path: $path" }
 }
 $output = (New-Item -ItemType Directory -Path $EvidenceDirectory).FullName
 $report = [ordered]@{ scope = 'Current-user MSI installation, Start menu launch, payload identity and uninstall'; result = 'INCOMPLETE'; msiSha256 = $manifest.msiSha256; elevated = $false }
 $installedByTest = $false
+$priorInstalledByTest = $false
 $process = $null
 $sentinel = Join-Path $installPath ("polyloquy-qa-" + [guid]::NewGuid().ToString() + '.txt')
 $sentinelText = [guid]::NewGuid().ToString()
@@ -51,26 +101,47 @@ try {
         [IO.File]::WriteAllText($collision, $sentinelText)
         $label = if ($collision -eq $exe) { 'directory' } else { 'shortcut' }
         $collisionLog = Join-Path $output "collision-$label.log"
-        $exitCode = Invoke-WindowsInstaller '/i' $msi $collisionLog
-        if ($exitCode -eq 0) { $installedByTest = $true; throw "MSI accepted existing $label." }
-        $refusal = Select-String -LiteralPath $collisionLog -SimpleMatch 'An existing Polyloquy Alpha folder or Start menu shortcut uses this location.' -Quiet
-        if ($exitCode -ne 1603 -or !$refusal -or (Get-ProductState) -ne -1 -or [IO.File]::ReadAllText($collision) -cne $sentinelText) {
-            throw "Existing $label collision did not fail closed."
+        try {
+            $exitCode = Invoke-WindowsInstaller '/i' $msi $collisionLog
+            if ($exitCode -eq 0) { $installedByTest = $true; throw "MSI accepted existing $label." }
+            $refusal = Select-String -LiteralPath $collisionLog -SimpleMatch 'An existing Polyloquy Alpha folder or Start menu shortcut uses this location.' -Quiet
+            if ($exitCode -ne 1603 -or !$refusal -or (Get-ProductState) -ne -1 -or [IO.File]::ReadAllText($collision) -cne $sentinelText) {
+                throw "Existing $label collision did not fail closed."
+            }
+            $report["${label}CollisionExitCode"] = $exitCode
+        } finally {
+            if ([IO.File]::Exists($collision) -and [IO.File]::ReadAllText($collision) -ceq $sentinelText) {
+                Remove-Item -LiteralPath $collision
+                if ($collision -eq $exe) { [IO.Directory]::Delete($installPath, $false) }
+            }
         }
-        $report["${label}CollisionExitCode"] = $exitCode
-        Remove-Item -LiteralPath $collision
-        if ($collision -eq $exe) { [IO.Directory]::Delete($installPath, $false) }
+    }
+    if ($PriorMsi) {
+        $report.priorMsiSha256 = $priorSha256
+        $report.priorInstallExitCode = Invoke-WindowsInstaller '/i' $PriorMsi (Join-Path $output 'install-0.1.0.log')
+        if ($report.priorInstallExitCode -ne 0) { throw 'The 0.1.0 prerequisite installation failed.' }
+        $priorInstalledByTest = $true
+        $report.priorVersion = $engine.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $engine, @($priorProduct, 'VersionString'))
+        if ((Get-ProductState $priorProduct) -ne 5 -or $report.priorVersion -ne '0.1.0') { throw 'The prerequisite version did not register.' }
+        [IO.File]::WriteAllText($sentinel, $sentinelText)
     }
     $report.installExitCode = Invoke-WindowsInstaller '/i' $msi (Join-Path $output 'install.log')
     if ($report.installExitCode -ne 0) { throw "Install exit code $($report.installExitCode)" }
     $installedByTest = $true
+    if ($PriorMsi) {
+        $report.priorStateAfterUpgrade = Get-ProductState $priorProduct
+        if ($report.priorStateAfterUpgrade -ne -1 -or [IO.File]::ReadAllText($sentinel) -cne $sentinelText) { throw 'The upgrade did not retire 0.1.0 and preserve the unowned file.' }
+        $report.upgradePreservedUnownedFile = $true
+    }
     $report.installedProductState = Get-ProductState
     $report.assignmentType = $engine.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $engine, @($product, 'AssignmentType'))
     $report.registeredName = $engine.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $engine, @($product, 'InstalledProductName'))
     if ($report.installedProductState -ne 5 -or $report.assignmentType -ne '0' -or $report.registeredName -ne 'Polyloquy Alpha' -or !(Test-Path -LiteralPath $installerKey)) {
         throw 'Missing per-user product registration.'
     }
-    $actualFiles = @(Get-ChildItem -LiteralPath $installPath -Recurse -File)
+    $report.registeredVersion = $engine.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $engine, @($product, 'VersionString'))
+    if ($report.registeredVersion -ne $manifest.productVersion) { throw 'Wrong product version is registered.' }
+    $actualFiles = @(Get-ChildItem -LiteralPath $installPath -Recurse -File | Where-Object { $_.FullName -ne $sentinel })
     if ($actualFiles.Count -ne $manifest.files.Count) { throw 'Installed file count differs from build manifest.' }
     foreach ($file in $actualFiles) {
         $relative = $file.FullName.Substring($installPath.Length + 1).Replace('\', '/')
@@ -88,7 +159,7 @@ try {
     $report.shortcut = $shortcut
     $report.executable = $exe
     # A separate file exercises Windows Installer's exact component ownership during uninstall.
-    [IO.File]::WriteAllText($sentinel, $sentinelText)
+    if (!$PriorMsi) { [IO.File]::WriteAllText($sentinel, $sentinelText) }
     $launchedAt = [DateTime]::Now
     Start-Process -FilePath $shortcut
     $ready = $false
@@ -112,6 +183,35 @@ try {
             $module[0].FileName
         }
     )
+    try {
+        $report.enrollmentWindow = Test-EnrollmentWindow $process
+        $report.enrollmentWindow.provider = 'UI Automation'
+    } catch {
+        $uiaFailure = $_.Exception.Message
+        try {
+            $helper = Join-Path $PSScriptRoot 'verify-enrollment-window.cs'
+            if ($PSVersionTable.PSEdition -eq 'Core') {
+                # Core's compiler needs its reference pack together with the Windows accessibility interface.
+                Add-Type -AssemblyName Accessibility
+                $refs = @((Get-ChildItem -LiteralPath (Join-Path $PSHOME 'ref') -Filter '*.dll').FullName) +
+                    @([Accessibility.IAccessible].Assembly.Location)
+                Add-Type -Path $helper -ReferencedAssemblies $refs -CompilerOptions '/nowarn:1701'
+            } else {
+                Add-Type -Path $helper -ReferencedAssemblies Accessibility
+            }
+            $protected = [PolyloquyInstaller.EnrollmentWindow]::Verify($process.MainWindowHandle, $process.Id)
+            $report.enrollmentWindow = [ordered]@{
+                result = $(if ($protected) { 'PASS' } else { 'PARTIAL' })
+                provider = 'MSAA'; formOpened = $true; enrollmentIdControl = 'ROLE_SYSTEM_TEXT'
+                ticketControl = 'ROLE_SYSTEM_TEXT'; ticketIsPassword = $protected
+                cancelVerified = $true; uiaFailure = $uiaFailure
+            }
+        } catch {
+            $report.enrollmentWindow = [ordered]@{
+                result = 'UNVERIFIED'; uiaFailure = $uiaFailure; msaaFailure = $_.Exception.Message
+            }
+        }
+    }
     if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Installed window did not close normally.' }
     $report.windowExitCode = $process.ExitCode
     if ($process.ExitCode -ne 0) { throw "Unexpected app exit code $($process.ExitCode)" }
@@ -127,6 +227,12 @@ try {
             $report.uninstallExitCode = Invoke-WindowsInstaller '/x' $product (Join-Path $output 'uninstall.log')
             $report.finalProductState = Get-ProductState
             if ($report.uninstallExitCode -ne 0 -or $report.finalProductState -ne -1) { throw 'Test MSI was not fully unregistered.' }
+        }
+        if ($priorInstalledByTest -and (Get-ProductState $priorProduct) -ne -1) {
+            $report.priorCleanupExitCode = Invoke-WindowsInstaller '/x' $priorProduct (Join-Path $output 'uninstall-0.1.0.log')
+            if ($report.priorCleanupExitCode -ne 0 -or (Get-ProductState $priorProduct) -ne -1) { throw 'The prerequisite test MSI remains registered.' }
+        }
+        if ($installedByTest -or $priorInstalledByTest) {
             foreach ($path in @($shortcut, $installerKey, $uninstallKey)) {
                 if (Test-Path -LiteralPath $path) { throw "Uninstall left a registered item: $path" }
             }
