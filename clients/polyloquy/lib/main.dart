@@ -9,6 +9,7 @@ import 'agent_inbox_view.dart';
 import 'agency_api.dart';
 import 'agency_inbox.dart';
 import 'agency_model.dart';
+import 'agency_name_button.dart';
 import 'agency_pairing.dart';
 import 'device_management.dart';
 import 'native_credential_store.dart';
@@ -386,44 +387,6 @@ class _AgencyScreenState extends State<AgencyScreen>
     }
   }
 
-  Future<void> nameDialog(
-    String title,
-    Future<void> Function(String) save,
-  ) async {
-    final controller = TextEditingController();
-    final value = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: 120,
-          decoration: const InputDecoration(labelText: 'Name'),
-          onSubmitted: (text) {
-            if (text.trim().isNotEmpty) Navigator.pop(context, text.trim());
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (controller.text.trim().isNotEmpty) {
-                Navigator.pop(context, controller.text.trim());
-              }
-            },
-            child: const Text('Create'),
-          ),
-        ],
-      ),
-    );
-    if (value != null && mounted) await save(value);
-    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
-  }
-
   Widget card(Widget child) => Card(
     margin: const EdgeInsets.only(bottom: 16),
     child: Padding(padding: const EdgeInsets.all(16), child: child),
@@ -462,12 +425,11 @@ class _AgencyScreenState extends State<AgencyScreen>
         unawaited(model.selectRoom(id));
       }, 'name'),
       const SizedBox(height: 12),
-      OutlinedButton.icon(
-        onPressed: model.connected && !model.busy
-            ? () => nameDialog('New workspace', model.createRoom)
-            : null,
-        icon: const Icon(Icons.add),
-        label: const Text('New workspace'),
+      AgencyNameButton(
+        model: model,
+        title: 'New workspace',
+        icon: Icons.add,
+        onCreate: model.createRoom,
       ),
       if (model.roomId.isNotEmpty) ...[
         const SizedBox(height: 16),
@@ -475,12 +437,12 @@ class _AgencyScreenState extends State<AgencyScreen>
           unawaited(model.selectThread(id));
         }, 'title'),
         const SizedBox(height: 12),
-        OutlinedButton.icon(
-          onPressed: model.connected && !model.busy
-              ? () => nameDialog('New discussion', model.createThread)
-              : null,
-          icon: const Icon(Icons.forum_outlined),
-          label: const Text('New discussion'),
+        AgencyNameButton(
+          model: model,
+          title: 'New discussion',
+          icon: Icons.forum_outlined,
+          roomId: model.roomId,
+          onCreate: model.createThread,
         ),
       ],
     ],
@@ -575,12 +537,12 @@ class _AgencyScreenState extends State<AgencyScreen>
           const Text('Select a workspace to inspect its persistent agents.'),
         ),
       if (model.roomId.isNotEmpty)
-        OutlinedButton.icon(
-          onPressed: model.connected && !model.busy
-              ? () => nameDialog('New persistent mock agent', model.createAgent)
-              : null,
-          icon: const Icon(Icons.person_add_alt),
-          label: const Text('New persistent mock agent'),
+        AgencyNameButton(
+          model: model,
+          title: 'New persistent mock agent',
+          icon: Icons.person_add_alt,
+          roomId: model.roomId,
+          onCreate: model.createAgent,
         ),
       const SizedBox(height: 16),
       ...model
