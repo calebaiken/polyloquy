@@ -1,8 +1,8 @@
 import { createHash, X509Certificate } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
-  chmodSync, closeSync, copyFileSync, createReadStream, existsSync, fsyncSync, lstatSync, mkdirSync,
-  mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
+  chmodSync, closeSync, copyFileSync, createReadStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync,
+  mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -32,9 +32,9 @@ function createDestination(path: string) {
   return absolute;
 }
 
-class PublicationDurabilityError extends Error {
-  constructor(readonly receipt: Record<string, string>, name: string, cause: unknown) {
-    super('Published ' + name + '. Directory durability is unconfirmed.', { cause });
+class PublishedFileError extends Error {
+  constructor(readonly receipt: Record<string, string>, readonly status: string, message: string, cause: unknown) {
+    super(message, { cause });
   }
 }
 
@@ -72,10 +72,17 @@ class BackupStage {
 
   publish<T extends Record<string, string>>(pending: string, name: string, receipt: T): T {
     this.clean(pending);
-    renameSync(pending, join(this.directory, name));
+    const entries = readdirSync(this.directory);
+    if (entries.length !== 1 || entries[0] !== basename(pending)) throw Error('The destination changed during preparation');
+    // This publishes one complete file and atomically refuses an intervening destination.
+    linkSync(pending, join(this.directory, name));
     this.closed = true;
+    try { unlinkSync(pending); }
+    catch (error) { throw new PublishedFileError(receipt, 'PUBLISHED_STAGING_LINK_REMAINS',
+      'Published ' + name + '. Its staging link remains in ' + this.label + '.', error); }
     try { syncPublishedDirectory(this.directory); }
-    catch (error) { throw new PublicationDurabilityError(receipt, name, error); }
+    catch (error) { throw new PublishedFileError(receipt, 'PUBLISHED_DIRECTORY_DURABILITY_UNCONFIRMED',
+      'Published ' + name + '. Directory durability is unconfirmed.', error); }
     return receipt;
   }
 }
@@ -225,8 +232,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     console.log(JSON.stringify(receipt));
   } catch (error) {
     // Filesystem/SQLite errors can contain local paths or values. Keep diagnostics bounded.
-    if (error instanceof PublicationDurabilityError) console.error(JSON.stringify({
-      status: 'PUBLISHED_DIRECTORY_DURABILITY_UNCONFIRMED', message: error.message, ...error.receipt,
+    if (error instanceof PublishedFileError) console.error(JSON.stringify({
+      status: error.status, message: error.message, ...error.receipt,
     }));
     else console.error(error instanceof Error && /^(Usage:|Cleanup incomplete in |Backup digest mismatch$|CMS operation failed$|Staged agency or epoch differs|Supply the independently retained)/.test(error.message)
       ? error.message : 'Agency backup operation failed. Check paths, private staging, database binding, recipient and OpenSSL.');

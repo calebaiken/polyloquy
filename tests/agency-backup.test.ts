@@ -134,6 +134,24 @@ test('encrypted online backup restores WAL data and retires copied installation 
         assert.deepEqual(readdirSync(join(scratch, directories[0]!)), ['snapshot.sqlite']);
       } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
     });
+    await t.test('never replaces a file created by another process at the publication boundary', async t => {
+      const original = fs.linkSync;
+      t.mock.method(fs, 'linkSync', (oldPath: fs.PathLike, newPath: fs.PathLike) => {
+        writeFileSync(newPath, 'concurrent file', {flag:'wx'});
+        original(oldPath, newPath);
+      });
+      syncBuiltinESMExports();
+      try {
+        const foreignBackup = join(root, 'concurrent-capture');
+        await assert.rejects(captureAgency(source, scratch, certificate, foreignBackup));
+        assert.deepEqual(readdirSync(foreignBackup), ['agency.cms']);
+        assert.equal(readFileSync(join(foreignBackup, 'agency.cms'), 'utf8'), 'concurrent file');
+        const foreignData = join(root, 'concurrent-restore');
+        await assert.rejects(restoreAgency(archive, receipt.sha256, certificate, key, owner.id, owner.epoch, foreignData));
+        assert.deepEqual(readdirSync(foreignData), ['forum.sqlite']);
+        assert.equal(readFileSync(join(foreignData, 'forum.sqlite'), 'utf8'), 'concurrent file');
+      } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+    });
     await t.test('leaves unowned files intact if private-directory preparation refuses', async t => {
       const create = fs.mkdirSync;
       const unexpected = join(root, 'unexpected');

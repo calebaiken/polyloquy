@@ -12,7 +12,7 @@ Choose a trusted public recipient certificate with an RSA key of at least 2048 b
 node dist/server/agency-backup.js capture DATA_DIR SCRATCH_PARENT RECIPIENT_CERT NEW_BACKUP_DIR
 ```
 
-The command creates a new directory containing `agency.cms`. Its JSON receipt gives the ciphertext SHA-256, agency ID, source epoch and recipient certificate fingerprint. Check the fingerprint and retain the receipt independently in trusted storage. Copy the encrypted archive to offline storage and verify its digest there. Anyone holding the public certificate can encrypt a different archive, so obtain the expected digest and agency binding from your trusted receipt.
+The command creates a new directory containing `agency.cms`. Capture and restore publish the finished file using a same-directory hard link, so choose a local destination that supports hard links, such as NTFS or ext4. This prevents a competing process's file from being overwritten. The JSON receipt gives the ciphertext SHA-256, agency ID, source epoch and recipient certificate fingerprint. Check the fingerprint and retain the receipt independently in trusted storage. Copy the encrypted archive to offline storage and verify its digest there. Anyone holding the public certificate can encrypt a different archive, so obtain the expected digest and agency binding from your trusted receipt.
 
 ## Restore to a new directory
 
@@ -22,6 +22,6 @@ Use a current server build, the offline private key, the public recipient certif
 node dist/server/agency-backup.js restore ARCHIVE EXPECTED_SHA256 RECIPIENT_CERT PRIVATE_KEY AGENCY_ID SOURCE_EPOCH NEW_DATA_DIR
 ```
 
-The restore command verifies a private copy of the encrypted archive, decrypts it, checks SQLite integrity and validates the expected agency and epoch. It rotates the epoch, revokes the copied device grants and retires unused invitations before publishing `forum.sqlite`. It prints the agency ID and both epochs. Reusing an existing destination refuses. If the process is interrupted, keep the staging directory private and restore into another fresh directory.
+The restore command verifies a private copy of the encrypted archive, decrypts it, checks SQLite integrity and validates the expected agency and epoch. It rotates the epoch, revokes the copied device grants and retires unused invitations before publishing `forum.sqlite`. It prints the agency ID and both epochs. Keep the destination service stopped throughout. Reusing an existing destination refuses. If publication succeeded but the staging link could not be removed or the directory could not be flushed, the command exits with a failure status and prints the receipt and specific condition. If the process is interrupted, keep the staging directory private and restore into another fresh directory.
 
 The archive covers the agency SQLite database. Keep separately protected backups of PostgreSQL, Keycloak configuration, enrollment custody, server secrets and workspace files. For a recovery cutover, stop the original runtime, coordinate the provider and filesystem recovery, review pending work and enroll a new installation before activating the restored service. [Guarded epoch recovery](E1_BOUNDARY.md#rotate-the-epoch-on-a-restored-agency-copy)
