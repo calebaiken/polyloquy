@@ -12,6 +12,10 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows owner client, November 19, 2026
+
+The 0.1.2 x64 MSI passed a fresh standard-user installation and an upgrade from 0.1.1. Both runs verified 17 installed files, launched the client from Start, and retained an unrelated file after uninstall. The exact application revision passed 79 Flutter tests. In the separate signed loopback check, the owner saw a recent-MFA refusal, successfully revoked another installation, kept its own access and received one attributed audit event. The installed browser sign-in, signed iPhone and isolated Linux gates remain open. [Installer receipts](../packaging/windows/README.md) and [owner client verification](NATIVE_AUTH.md).
+
 | User criterion | Current alpha status |
 |---|---|
 | A: reproducible isolated Linux server | Not yet verified; Docker absent and WSL reports not installed on this Windows host. |
