@@ -1,21 +1,36 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, openSync, closeSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, openSync, closeSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
 import type { AuditEvent } from '../shared/types.js';
 
 export type Table = 'rooms' | 'threads' | 'messages' | 'runs' | 'jobs' | 'snapshots' | 'usage' | 'artifacts' | 'approvals' | 'models' | 'requests' | 'settings' | 'agents' | 'communications' | 'deliveries' | 'agent_tasks';
 const tables: Table[] = ['rooms','threads','runs','messages','jobs','snapshots','usage','artifacts','approvals','models','requests','settings'];
 export interface Entity { id: string; roomId?: string; threadId?: string; runId?: string }
+
+function stagedDatabaseFile(path: string) {
+  const file = lstatSync(path, { bigint: true });
+  if (!file.isFile() || file.nlink !== 1n || relative(resolve(path), realpathSync.native(path)) !== '') {
+    throw new Error('Recovery requires a regular staged database at its own path');
+  }
+  return file;
+}
+
 export class Store {
   readonly db: DatabaseSync;
   readonly events = new EventEmitter();
   private transactionDepth = 0;
   private pending: AuditEvent[] = [];
   private lockPath?: string;
-  constructor(path: string, exclusive = true) {
+  constructor(path: string, exclusive = true, inspectExisting?: (db: DatabaseSync) => void) {
+    const staged = inspectExisting ? stagedDatabaseFile(path) : undefined;
+    if (inspectExisting) {
+      const inspection = new DatabaseSync(path, { readOnly: true });
+      try { inspectExisting(inspection); } finally { inspection.close(); }
+    }
     if (path !== ':memory:') {
-      mkdirSync(dirname(path), { recursive: true });
+      if (!inspectExisting) mkdirSync(dirname(path), { recursive: true });
       if (exclusive) {
         this.lockPath = `${path}.lock`;
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -34,9 +49,18 @@ export class Store {
     }
     let opened:DatabaseSync|undefined;
     try {
-      this.db = opened = new DatabaseSync(path);
-      this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
-      this.migrate();
+      // SQLite's rw URI mode refuses a missing target even if it disappeared
+      // after inspection. Binding and schema are checked on this connection.
+      this.db = opened = new DatabaseSync(inspectExisting ? pathToFileURL(path).href + '?mode=rw' : path);
+      if (inspectExisting && staged) {
+        const current = stagedDatabaseFile(path);
+        if (current.dev !== staged.dev || current.ino !== staged.ino) throw new Error('Staged database changed during open');
+        inspectExisting(this.db);
+      } else {
+        this.db.exec('PRAGMA journal_mode=WAL');
+      }
+      this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;');
+      if (!inspectExisting) this.migrate();
     } catch (error) { try { opened?.close(); } catch { /* Preserve the original migration/open failure. */ } this.releaseLock(); throw error; }
   }
   private migrate() {

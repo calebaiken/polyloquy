@@ -37,6 +37,36 @@ Set server-only environment values `FORUM_AUTH_MODE=oidc`, `FORUM_OIDC_ISSUER`, 
 
 Revocation/expiry means subsequent commands and stream delivery are denied. Previously admitted server work may finish; cancellation is an explicit owner command. Read-only metadata and errors must not be treated as authority to retry paid inference or replay an offline approval.
 
+## Rotate the epoch on a restored agency copy
+
+Keep the source agency and its original backup intact. Stage a consistent SQLite backup as `forum.sqlite` in a fresh, private directory. Set `FORUM_DATA_DIR` explicitly to that directory and leave its service stopped. A copy of the main file alone can omit committed transactions still in the write-ahead log. The preparation of the backup, its encryption and custody, and the recovery of the identity provider are separate operator responsibilities.
+
+Use the public agency ID and epoch recorded for the snapshot in a local JSON file. For example, `restore-check.json` can contain
+
+```json
+{
+  "expectedAgencyId": "11111111-1111-4111-8111-111111111111",
+  "expectedEpoch": "22222222-2222-4222-8222-222222222222",
+  "confirmRevokeAll": true
+}
+```
+
+With the restored directory selected, run
+
+```text
+node dist/server/operator.js reset-epoch restore-check.json
+```
+
+The guarded form requires the current agency schema and a regular, singly linked database file at its canonical staging path. An older snapshot needs a separately verified migration on a staging copy. The command checks the stored binding before rotating the epoch and revoking that copy's existing device grants. Repeating the same input refuses once the epoch has changed. The source and the staged copy initially share both identifiers, so verify the destination directory independently.
+
+Register a fresh installation client in the trusted identity provider, enroll it using the stopped-server operator, and export its new setup. After starting the restored agency in OIDC mode, confirm the new epoch through `GET /api/session` and check a known conversation from the snapshot. Provider session retirement, external workspace files and registration credentials each require their own recovery checks.
+
+The Windows recovery test took an online backup while committed discussion data was still in SQLite's write-ahead log. The restored API returned the original human message, recipient, delivery and event history to the newly enrolled installation. It refused both prior device grants. The source still served a later change, and the backup's hash stayed unchanged. The identity service in this test used synthetic signed tokens. [Executable recovery test](../tests/agency-recovery.test.ts).
+
+An independent run of the compiled operator passed 27 checks, including live-store ownership, missing and unrelated targets, the legacy reset command, a successful guarded reset and refusal of the repeated request. The local receipt is `docs/local/guarded-restore-review/compiled-operator-1.json`, SHA-256 `ecdf1e0f3ba2a9dff97b1507b20cd9650eac452b53be4dc183b2ea0bcd69ac6a`.
+
+The full backend regression subsequently passed 241/241 tests across all 29 registered files on Windows at `b8319f6bd348ba6ba98adc5d8588877e453ee2f5`. One serial command completed in 197.2 seconds with zero failed, skipped or cancelled tests. The post-run audit matched all 253 tracked file hashes and found zero remaining processes in the test job. The receipt SHA-256 is `abc78624080ca56c386d111729c3fcd4276085ea68035dfec3fc681a07dad530`, and the TAP log SHA-256 is `3f8bd51c38b395b1f7e6f9f47ad63af05f7fc04e788cc8866558148fe4cf95b0`.
+
 ## Verification scope and remaining work
 
 The executable authentication tests use real RSA signing/JOSE verification and real HTTP JWKS/introspection/SSE fixtures. They test the API implementation, not a running Keycloak realm. They cover signed-claim failures, wrong scope/binding, password-only assurance, live introspection mismatch/redirect/malformed/oversized/outage responses, revocation races, restart/downgrade refusal, MFA age, logout/restore, stream revocation/expiry/freshness and simulated slow-consumer aborts. The original85 tests remain in the full suite. Saved reports must identify their exact source manifest and final results.

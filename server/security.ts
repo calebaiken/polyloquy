@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { performance } from 'node:perf_hooks';
 import { createRemoteJWKSet, customFetch, jwtVerify, type JWTPayload } from 'jose';
@@ -18,7 +19,8 @@ export interface PendingOwnerProof {readonly purpose:'pending-enrollment'}
 const identityKey='agency-security-v1';
 const clientPattern=/^polyloquy-device-[a-zA-Z0-9_-]{16,80}$/;
 const denied=()=>new DomainError(401,'Authentication required or session unavailable');
-const pendingTargetSchema=z.object({identity:z.object({id:z.uuid(),protocolVersion:z.literal(1),epoch:z.uuid(),accountId:z.uuid(),workspaceId:z.uuid(),issuer:z.url(),subject:z.string().min(1).max(256)}).strict(),enrollmentId:z.uuid(),deviceId:z.uuid(),clientId:z.string().regex(clientPattern),idpClientId:z.uuid(),profileHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+const agencyIdentitySchema=z.object({id:z.uuid(),protocolVersion:z.literal(1),epoch:z.uuid(),accountId:z.uuid(),workspaceId:z.uuid(),issuer:z.url(),subject:z.string().min(1).max(256)}).strict();
+const pendingTargetSchema=z.object({identity:agencyIdentitySchema,enrollmentId:z.uuid(),deviceId:z.uuid(),clientId:z.string().regex(clientPattern),idpClientId:z.uuid(),profileHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 
 /** Local operator bootstrap is never an unauthenticated HTTP capability. */
 export function bootstrapOwner(store:Store,raw:unknown):AgencyIdentity {
@@ -73,9 +75,34 @@ export function retryOperatorDeviceCleanup(store:Store,raw:unknown) {
     return {deviceId:device.id,state:next.state,phase:next.phase};
   });
 }
-export function resetSecurityEpoch(store:Store):AgencyIdentity {
-  const identity=agencyIdentity(store);if(!identity)throw new DomainError(409,'Owner is not bound');
+export const epochResetGuardSchema = z.strictObject({
+  expectedAgencyId: z.uuid(),
+  expectedEpoch: z.uuid(),
+  confirmRevokeAll: z.literal(true),
+});
+type EpochResetGuard = z.infer<typeof epochResetGuardSchema>;
+
+// The guarded operator works only on a current, already-bound staged database.
+export function inspectEpochResetTarget(db: DatabaseSync, guard: EpochResetGuard): AgencyIdentity {
+  const expected = epochResetGuardSchema.parse(guard);
+  const migrations = db.prepare('SELECT version FROM migrations ORDER BY version LIMIT 7').all();
+  if (migrations.length !== 6 || !migrations.every((row, index) => row.version === index + 1)) {
+    throw new DomainError(409, 'Recovery requires the current database schema');
+  }
+  const row = db.prepare('SELECT data FROM settings WHERE id=?').get(identityKey);
+  if (typeof row?.data !== 'string') throw new DomainError(409, 'Owner is not bound');
+  const record = JSON.parse(row.data);
+  const identity = agencyIdentitySchema.parse(record.identity);
+  if (record.id !== identityKey || identity.id !== expected.expectedAgencyId || identity.epoch !== expected.expectedEpoch) {
+    throw new DomainError(409, 'Staged agency or epoch differs from the recovery intent');
+  }
+  return identity;
+}
+
+export function resetSecurityEpoch(store:Store, guard?: EpochResetGuard):AgencyIdentity {
   return store.tx(()=>{
+    const identity = guard === undefined ? agencyIdentity(store) : inspectEpochResetTarget(store.db, guard);
+    if (!identity) throw new DomainError(409, 'Owner is not bound');
     const next={...identity,epoch:randomUUID()};store.put('settings',{id:identityKey,identity:next});
     retireUnconsumedEnrollments(store,'epoch_changed');
     for(const row of store.db.prepare('SELECT data FROM security_devices').all()){
