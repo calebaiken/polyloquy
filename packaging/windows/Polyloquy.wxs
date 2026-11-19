@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="09242DDB-C75C-48B0-BC72-6678EA0869A6" Name="Polyloquy Alpha"
+           Language="1033" Version="0.1.1" Manufacturer="Polyloquy"
+           UpgradeCode="224AB2D2-47CA-4E84-B310-FBC08BEE2F7A">
+    <Package InstallerVersion="500" Platform="x64" InstallScope="perUser"
+             InstallPrivileges="limited" Compressed="yes" />
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of Polyloquy Alpha is installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="LIMITUI" Value="1" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Icon Id="PolyloquyIcon.exe" SourceFile="$(var.Bundle)\polyloquy.exe" />
+    <Property Id="ARPPRODUCTICON" Value="PolyloquyIcon.exe" />
+    <Property Id="SYSTEM_BUILD_NUMBER">
+      <RegistrySearch Id="FindWindowsBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" Win64="yes" />
+    </Property>
+    <Condition Message="Polyloquy Alpha requires 64-bit Windows 10 or later.">
+      Installed OR (VersionNT64 AND SYSTEM_BUILD_NUMBER &gt;= 10240)
+    </Condition>
+    <Condition Message="Install Polyloquy Alpha for the current Windows user.">NOT ALLUSERS</Condition>
+    <Property Id="EXISTING_APP_DIRECTORY">
+      <DirectorySearch Id="FindAppDirectory" Path="[LocalAppDataFolder]Polyloquy Alpha" Depth="0" />
+    </Property>
+    <Property Id="EXISTING_MENU_SHORTCUT">
+      <DirectorySearch Id="FindUserStartMenu" Path="[ProgramMenuFolder]" Depth="0">
+        <FileSearch Id="FindPolyloquyShortcut" Name="Polyloquy Alpha.lnk" />
+      </DirectorySearch>
+    </Property>
+    <Condition Message="An existing Polyloquy Alpha folder or Start menu shortcut uses this location. Move it before installing.">
+      Installed OR WIX_UPGRADE_DETECTED OR (NOT EXISTING_APP_DIRECTORY AND NOT EXISTING_MENU_SHORTCUT)
+    </Condition>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+          <Directory Id="AppDirectory" Name="Polyloquy Alpha">
+            <Component Id="Application" Guid="D7903CB5-C262-4F69-BA05-2F121FB90636" Win64="yes">
+              <RegistryValue Root="HKCU" Key="Software\Polyloquy\Installer\Alpha" Name="Application" Type="integer" Value="1" KeyPath="yes" />
+              <RemoveFolder Id="RemoveApplicationDirectory" On="uninstall" />
+              <File Id="PolyloquyExe" Source="$(var.Bundle)\polyloquy.exe" />
+              <Shortcut Id="PolyloquyShortcut" Name="Polyloquy Alpha" Directory="ProgramMenuFolder" Target="[#PolyloquyExe]" WorkingDirectory="AppDirectory" />
+              <File Source="$(var.Bundle)\flutter_windows.dll" />
+              <File Source="$(var.Bundle)\oidc_windows_plugin.dll" />
+              <File Source="$(var.Bundle)\url_launcher_windows_plugin.dll" />
+              <File Source="$(var.Bundle)\window_to_front_plugin.dll" />
+              <File Source="$(var.Crt)\msvcp140.dll" />
+              <File Source="$(var.Crt)\vcruntime140.dll" />
+              <File Source="$(var.Crt)\vcruntime140_1.dll" />
+            </Component>
+            <Directory Id="AppDataDirectory" Name="data">
+              <Component Id="ApplicationData" Guid="7823D428-C107-421C-8904-68BEDF2552CB" Win64="yes">
+                <RegistryValue Root="HKCU" Key="Software\Polyloquy\Installer\Alpha" Name="Data" Type="integer" Value="1" KeyPath="yes" />
+                <RemoveFolder Id="RemoveAppDataDirectory" On="uninstall" />
+                <File Source="$(var.Bundle)\data\app.so" />
+                <File Source="$(var.Bundle)\data\icudtl.dat" />
+              </Component>
+              <Directory Id="AssetsDirectory" Name="flutter_assets">
+                <Component Id="Assets" Guid="1F3DDD50-96DA-4E8C-A84B-0E9998AB0FBC" Win64="yes">
+                  <RegistryValue Root="HKCU" Key="Software\Polyloquy\Installer\Alpha" Name="Assets" Type="integer" Value="1" KeyPath="yes" />
+                  <RemoveFolder Id="RemoveAssetsDirectory" On="uninstall" />
+                  <File Source="$(var.Bundle)\data\flutter_assets\AssetManifest.bin" />
+                  <File Source="$(var.Bundle)\data\flutter_assets\FontManifest.json" />
+                  <File Source="$(var.Bundle)\data\flutter_assets\NativeAssetsManifest.json" />
+                  <File Source="$(var.Bundle)\data\flutter_assets\NOTICES.Z" />
+                </Component>
+                <Directory Id="FontsDirectory" Name="fonts">
+                  <Component Id="Fonts" Guid="7C2DADB2-A34E-4714-A769-A341E841A6B0" Win64="yes">
+                    <RegistryValue Root="HKCU" Key="Software\Polyloquy\Installer\Alpha" Name="Fonts" Type="integer" Value="1" KeyPath="yes" />
+                    <RemoveFolder Id="RemoveFontsDirectory" On="uninstall" />
+                    <File Source="$(var.Bundle)\data\flutter_assets\fonts\MaterialIcons-Regular.otf" />
+                  </Component>
+                </Directory>
+                <Directory Id="ShadersDirectory" Name="shaders">
+                  <Component Id="Shaders" Guid="DD5C6B0E-5602-4C05-A7DB-90CCB3F43661" Win64="yes">
+                    <RegistryValue Root="HKCU" Key="Software\Polyloquy\Installer\Alpha" Name="Shaders" Type="integer" Value="1" KeyPath="yes" />
+                    <RemoveFolder Id="RemoveShadersDirectory" On="uninstall" />
+                    <File Source="$(var.Bundle)\data\flutter_assets\shaders\ink_sparkle.frag" />
+                    <File Source="$(var.Bundle)\data\flutter_assets\shaders\stretch_effect.frag" />
+                  </Component>
+                </Directory>
+              </Directory>
+            </Directory>
+          </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+    <Feature Id="Client" Title="Polyloquy desktop client" Level="1">
+      <ComponentRef Id="Application" />
+      <ComponentRef Id="ApplicationData" />
+      <ComponentRef Id="Assets" />
+      <ComponentRef Id="Fonts" />
+      <ComponentRef Id="Shaders" />
+    </Feature>
+  </Product>
+</Wix>

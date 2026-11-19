@@ -1,5 +1,11 @@
 import 'dart:convert';
 
+final _uuidPattern = RegExp(
+  r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$',
+);
+bool isAgencyUuid(Object? id) =>
+    id is String && id.length == 36 && _uuidPattern.hasMatch(id);
+
 class AuthFailure implements Exception {
   final String message;
   final String? code;
@@ -32,7 +38,7 @@ class AgencyPairing {
   // The setup schema is a flat object of strings plus version1. Standard Dart
   // decoding validates each JSON string; the scanner preserves duplicate keys
   // so they cannot silently choose a different origin or owner by ordering.
-  static Map<String, dynamic> _decodeSetup(String text) {
+  static Map<String, dynamic> decodeBindingFields(String text) {
     var offset = 0;
     void space() {
       while (offset < text.length && ' \t\r\n'.contains(text[offset])) {
@@ -99,7 +105,7 @@ class AgencyPairing {
     );
     if (utf8.encode(text).length > 4096) throw invalid;
     try {
-      final value = _decodeSetup(text);
+      final value = decodeBindingFields(text);
       const keys = {
         'version',
         'origin',
@@ -182,11 +188,7 @@ class AgencyPairing {
         field('accountId'),
         field('workspaceId'),
       ];
-      if (ids.any(
-        (id) => !RegExp(
-          r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$',
-        ).hasMatch(id),
-      )) {
+      if (!ids.every(isAgencyUuid)) {
         throw invalid;
       }
       return AgencyPairing._(
@@ -234,8 +236,7 @@ class AgencyPairing {
         value['workspaceId'] != workspaceId ||
         value['protocolVersion'] != 1 ||
         value['issuer'] != issuer.toString() ||
-        value['deviceId'] is! String ||
-        !RegExp(r'^[a-fA-F0-9-]{36}$').hasMatch(value['deviceId'])) {
+        !isAgencyUuid(value['deviceId'])) {
       throw const AuthFailure(
         'Agency identity changed. Clear this connection and obtain fresh setup.',
         'agency_binding_changed',

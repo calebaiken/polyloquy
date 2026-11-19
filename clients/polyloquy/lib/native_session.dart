@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'agency_pairing.dart';
 import 'credential_store.dart';
+import 'native_enrollment.dart';
 import 'native_oidc.dart';
 import 'session_authorization.dart';
 
@@ -46,7 +47,11 @@ Future<dynamic> probeAgencySession(
           'agency_status_${response.statusCode}',
         );
       }
-      return jsonDecode(utf8.decode(bytes, allowMalformed: false));
+      if (!hasBindingJsonType(response.headers)) {
+        throw const AuthFailure('Invalid agency session response.');
+      }
+      final body = utf8.decode(bytes, allowMalformed: false);
+      return revoke ? jsonDecode(body) : AgencyPairing.decodeBindingFields(body);
     })().timeout(const Duration(seconds: 8));
   } finally {
     client.close(force: true);
@@ -232,24 +237,41 @@ class NativeSession implements AgencyAuthorization {
   Future<void> _accept(
     int generation,
     AgencyPairing pairing,
-    AuthTokens tokens,
-  ) async {
+    AuthTokens tokens, {
+    EnrollmentInvitation? invitation,
+  }) async {
     _current(generation);
     if (tokens.claims['sub'] != pairing.ownerSubject ||
         tokens.claims['iss'] != pairing.issuer.toString() ||
         tokens.claims['azp'] != pairing.clientId) {
       throw const AuthFailure('Session identity changed');
     }
-    pairing.verifySession(
-      await probe(pairing, tokens.accessToken, revoke: false),
+    final claimedDevice = await invitation?.claim(
+      pairing,
+      tokens.accessToken,
+      () => _current(generation),
     );
+    _current(generation);
+    final session = await probe(pairing, tokens.accessToken, revoke: false);
+    pairing.verifySession(session);
+    if (claimedDevice != null && session['deviceId'] != claimedDevice) {
+      throw const AuthFailure('Enrollment and agency session devices differ.');
+    }
     _current(generation);
     await _replace(generation, 'active', pairing, refresh: tokens.refreshToken);
     _current(generation);
     _tokens = tokens;
   }
 
-  Future<void> login(AgencyPairing pairing) {
+  Future<void> login(AgencyPairing pairing) => _login(pairing, null);
+
+  Future<void> enroll(
+    AgencyPairing pairing, {
+    required String enrollmentId,
+    required String ticket,
+  }) => _login(pairing, EnrollmentInvitation(enrollmentId, ticket));
+
+  Future<void> _login(AgencyPairing pairing, EnrollmentInvitation? invitation) {
     if (busy || _disposed) {
       throw const AuthFailure('A session operation is still pending');
     }
@@ -267,7 +289,7 @@ class NativeSession implements AgencyAuthorization {
       await _replace(generation, 'signing_in', pairing);
       _driver = driverFactory(pairing);
       final tokens = await _driver!.login();
-      await _accept(generation, pairing, tokens);
+      await _accept(generation, pairing, tokens, invitation: invitation);
     });
   }
 

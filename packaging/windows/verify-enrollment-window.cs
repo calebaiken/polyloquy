@@ -1,0 +1,140 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using Accessibility;
+
+namespace PolyloquyInstaller
+{
+    // The Windows Flutter engine exposes IAccessible on its FLUTTERVIEW child.
+    // The probe reads names, roles and state. It never reads or writes field values.
+    public static class EnrollmentWindow
+    {
+        private const string Open = "Use enrollment invitation", Cancel = "Cancel enrollment";
+        private const string EnrollmentId = "Enrollment ID", Ticket = "Single-use ticket";
+        private const int ButtonRole = 43, TextRole = 42, ProtectedState = 0x20000000;
+        private const int UnavailableState = 1, InvisibleState = 0x8000;
+
+        private delegate bool EnumWindow(IntPtr child, IntPtr unused);
+        [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr root, EnumWindow callback, IntPtr unused);
+        [DllImport("user32.dll")] private static extern bool IsChild(IntPtr root, IntPtr child);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int size);
+        [DllImport("oleacc.dll")] private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id,
+            ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IAccessible accessible);
+        [DllImport("oleacc.dll")] private static extern int AccessibleChildren(IAccessible parent, int start, int count,
+            [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)] object[] children, out int obtained);
+
+        private static void Require(bool ok, string message)
+        {
+            if (!ok) throw new InvalidOperationException(message);
+        }
+
+        private static bool Owned(IntPtr hwnd, int processId)
+        {
+            uint pid;
+            return hwnd != IntPtr.Zero && GetWindowThreadProcessId(hwnd, out pid) != 0 && pid == (uint)processId;
+        }
+
+        private sealed class Control
+        {
+            internal IAccessible Owner;
+            internal int Child;
+            internal int Role { get { return Convert.ToInt32(Owner.get_accRole(Child)); } }
+            internal int State { get { return Convert.ToInt32(Owner.get_accState(Child)); } }
+        }
+
+        private static void Walk(IAccessible owner, int childId, int depth,
+            Dictionary<string, Control> controls, ref int visited)
+        {
+            Require(++visited <= 800 && depth <= 40, "The installed accessibility tree exceeded the inspection limit.");
+            string name = owner.get_accName(childId);
+            if (name == Open || name == Cancel || name == EnrollmentId || name == Ticket)
+            {
+                var node = new Control { Owner = owner, Child = childId };
+                int expected = name == Open || name == Cancel ? ButtonRole : TextRole;
+                if (node.Role == expected && (node.State & InvisibleState) == 0)
+                {
+                    Require(!controls.ContainsKey(name), "The installed accessibility tree contains duplicate enrollment controls.");
+                    controls.Add(name, node);
+                }
+            }
+            if (childId != 0) return;
+            int count = owner.accChildCount;
+            Require(count >= 0 && count <= 512, "The installed accessibility group exceeded the inspection limit.");
+            if (count == 0) return;
+            var children = new object[count];
+            int obtained;
+            int hr = AccessibleChildren(owner, 0, count, children, out obtained);
+            if (hr < 0) Marshal.ThrowExceptionForHR(hr);
+            Require(obtained >= 0 && obtained <= count, "The accessibility provider returned an invalid child count.");
+            for (int i = 0; i < obtained; i++)
+            {
+                var nested = children[i] as IAccessible;
+                if (nested != null) Walk(nested, 0, depth + 1, controls, ref visited);
+                else if (children[i] is int && (int)children[i] > 0)
+                    Walk(owner, (int)children[i], depth + 1, controls, ref visited);
+            }
+        }
+
+        private static Dictionary<string, Control> Wait(IntPtr window, IntPtr view, int pid,
+            Func<Dictionary<string, Control>, bool> ready, string expectation)
+        {
+            var timer = Stopwatch.StartNew();
+            do
+            {
+                Require(Owned(window, pid) && Owned(view, pid) && IsChild(window, view), "The owned Flutter window changed.");
+                var iid = typeof(IAccessible).GUID;
+                IAccessible root;
+                if (AccessibleObjectFromWindow(view, unchecked((uint)-4), ref iid, out root) >= 0 && root != null)
+                {
+                    var controls = new Dictionary<string, Control>(StringComparer.Ordinal);
+                    int visited = 0;
+                    try
+                    {
+                        Walk(root, 0, 0, controls, ref visited);
+                        if (ready(controls)) return controls;
+                    }
+                    catch (COMException) { /* A render can replace an MSAA child during traversal. */ }
+                }
+                Thread.Sleep(150);
+            } while (timer.ElapsedMilliseconds < 4000);
+            throw new InvalidOperationException("The installed Flutter accessibility tree did not expose " + expectation + ".");
+        }
+
+        private static void Invoke(IntPtr window, IntPtr view, int pid, Control control, string name)
+        {
+            Require(Owned(window, pid) && Owned(view, pid) && IsChild(window, view) &&
+                    control.Owner.get_accName(control.Child) == name && control.Role == ButtonRole &&
+                    (control.State & (InvisibleState | UnavailableState)) == 0, "The installed enrollment action changed.");
+            control.Owner.accDoDefaultAction(control.Child);
+        }
+
+        public static bool Verify(IntPtr window, int processId)
+        {
+            Require(Owned(window, processId), "The installed window belongs to another process.");
+            var views = new List<IntPtr>();
+            EnumChildWindows(window, delegate(IntPtr child, IntPtr unused) {
+                var name = new StringBuilder(100);
+                if (Owned(child, processId) && GetClassName(child, name, name.Capacity) > 0 &&
+                    name.ToString() == "FLUTTERVIEW") views.Add(child);
+                return true;
+            }, IntPtr.Zero);
+            Require(views.Count == 1, "Expected one Flutter view under the installed window.");
+            var view = views[0];
+            var initial = Wait(window, view, processId, c => c.ContainsKey(Open) || c.ContainsKey(Cancel), "the invitation action");
+            if (!initial.ContainsKey(Cancel)) Invoke(window, view, processId, initial[Open], Open);
+            var form = Wait(window, view, processId,
+                c => c.ContainsKey(EnrollmentId) && c.ContainsKey(Ticket) && c.ContainsKey(Cancel), "both editable fields and Cancel enrollment");
+            bool protectedTicket = (form[Ticket].State & ProtectedState) != 0;
+            Invoke(window, view, processId, form[Cancel], Cancel);
+            Wait(window, view, processId, c => c.ContainsKey(Open) && !c.ContainsKey(Cancel) &&
+                !c.ContainsKey(Ticket) && !c.ContainsKey(EnrollmentId), "the cleared invitation form");
+            // A false result means the whole form interaction succeeded and
+            // MSAA omitted the ticket's protected flag. Other failures throw.
+            return protectedTicket;
+        }
+    }
+}

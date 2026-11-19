@@ -1,0 +1,68 @@
+# Windows x64 alpha installer
+
+Open `Polyloquy-Alpha-0.1.1-x64.msi` from a standard Windows account, then choose **Polyloquy Alpha** in Start. To upgrade a registered 0.1.0 installation, close the client and open the newer MSI in the same account. The package installs to `%LOCALAPPDATA%\Polyloquy Alpha`. An existing unrelated folder or Start shortcut with that name must be moved before a first installation. Close the application before uninstalling **Polyloquy Alpha** in Windows Settings. Windows Installer also accepts `msiexec /x {09242DDB-C75C-48B0-BC72-6678EA0869A6}`.
+
+This private alpha MSI is unsigned. Compare its SHA-256 with the digest accompanying the release. The package contains the Flutter client only. Configure an agency separately using the approved enrollment process. Device access and session retirement remain server operations. Uninstall handles the installed binaries, shortcut and installer registration.
+
+## Building
+
+Run the following PowerShell command from this directory on Windows. Choose a new output directory each time.
+
+```powershell
+.\build.ps1 -ReleaseZip C:\inputs\Polyloquy-Windows-x64-0.1.1.zip -WixZip C:\inputs\wix314-binaries.zip -RuntimeDirectory 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.52.37025\x64\Microsoft.VC145.CRT' -OutputDirectory C:\builds\polyloquy-msi
+```
+
+The builder pins the application ZIP, WiX 3.14.1 portable tool ZIP and three x64 release-runtime DLLs by SHA-256. The runtime DLLs must also pass Windows Authenticode verification as Microsoft binaries. The WiX archive digest matches the one Tauri uses for this release. WiX is a build dependency under the Microsoft Reciprocal License. [WiX release](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm) · [Tauri WiX pin](https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/msi/mod.rs)
+
+The executable and Flutter plugins import `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll`. Packaging those unmodified x64 release DLLs beside the executable supports standard-user installation. Local servicing requires a rebuilt package when the runtime changes. Redistribution is subject to the Visual Studio license terms for the licensed development installation. [Visual Studio 2026 distributable files](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution) · [Microsoft local deployment guidance](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files)
+
+The build runs the Windows Installer validation suite. Inspect `validation.log` for the per-user directory reports (ICE91) and the private Flutter icon-font language report (ICE60). Other validation warnings fail the build. The manifest records the resulting MSI digest and the hashes of all 17 installed files. Windows Installer packages carry unique build metadata, so compare hashes against the manifest for the specific build.
+
+## Checking the installation
+
+```powershell
+.\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-install-check
+.\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-upgrade-check -PriorMsi C:\inputs\Polyloquy-Alpha-0.1.0-x64.msi
+```
+
+Use a non-elevated account with no existing Polyloquy Alpha installation, matching folder, or shortcut. Verification installs the actual MSI, checks its Windows Installer registration, opens the Start menu shortcut and inspects the responsive process and loaded runtime paths. It then closes the app and removes this test installation. Logs and a JSON result are written to the new evidence directory. A test-owned marker exercises retention of an unregistered file. The separate `enrollmentWindow` result records whether Windows accessibility could open the invitation form, identify two editable fields including the protected ticket, and cancel the form. This check enters no credentials. Installed browser sign-in and cross-device acceptance require separate tests.
+
+For the next major upgrade, advance one of the first three MSI product version fields and generate a new product code. Preserve the upgrade code and stable component ownership. Exercise upgrade, rollback and data retention with both released packages.
+
+## 0.1.1 Windows verification on November 18, 2026
+
+The tested unsigned MSI is 12,980,224 bytes with SHA-256 `a67d74a56799a875f79e80e9a7259934b2b12fec10187d88bf59fed12af22650`. Its application payload came from revision `defb457a0ee09be19f2293efd3a1c9b39f1e038f`. The verified release ZIP has SHA-256 `16f1c038a161e7ba7d9149be617e532f0464f5b68e11636b05dfc661d37b48c9`.
+
+| Windows x64 check | Observed result |
+|---|---|
+| Fresh per-user install | Both collision checks preserved the existing test content. Installation registered 0.1.1, matched all 17 file hashes and launched a responsive Start menu window with the three app-local runtime DLLs. |
+| Upgrade from 0.1.0 | Installed the verified prior MSI, added an unregistered test file, and upgraded using the 0.1.1 MSI. Windows unregistered 0.1.0 and registered 0.1.1. The test file survived. |
+| Installed enrollment form | Microsoft Active Accessibility opened **Use enrollment invitation**, identified the enrollment ID and ticket as distinct editable fields, and invoked **Cancel enrollment**. Both inputs disappeared. The ticket edit lacked the MSAA protected-state flag. The managed UI Automation provider did not expose the invitation button. The test entered and read no ticket values, so ticket-value visibility through accessibility remains unverified. |
+| Cleanup | On fresh install and upgrade, the app closed with exit 0. Uninstall exited 0, Windows removed the product registration and the unregistered file survived. |
+
+Local evidence is in `outputs/polyloquy-windows-installer-011`. The build produced 17 ICE91 messages and one ICE60 for the private icon font.
+
+| Receipt | SHA-256 |
+|---|---|
+| `build1/installer-manifest.json` | `32ebb807b02f2c0559106496b0f41e8ee653b4fbf0703f6cf808d0db48b22f6a` |
+| `fresh2/result.json` | `00abc03266767c39e57bb08168e064d46119109c1e1db9be2f551f589be80002` |
+| `upgrade1/result.json` | `d242f34971aa37b3158c2dc420367dabf89096a32d269e27a9644aa81b4119b6` |
+
+An independent reviewer read the Windows Installer database and extracted its embedded cabinet. The 14 app files matched the verified ZIP, and the other three files matched the Microsoft runtime pins, in length and SHA-256. The MSI identified product version 0.1.1 and scheduled prior-product removal inside the installation transaction. The resulting receipt is `docs/local/native-claim-validation/msi-independent-v1/result.json`, SHA-256 `f9fdcea055bf2673860b2278aa09a87de91784acb135c7fef0e9a88daf011fea`.
+
+The earlier `fresh1` installed successfully and retained the initial MSAA helper compilation failure. A Windows PowerShell 5.1 invocation then stopped at its existing script execution policy before installation. The upgrade and final fresh run used PowerShell 7. Installed browser authentication, rollback after an interrupted upgrade, publisher signing and additional platforms remain open.
+
+## 0.1.0 Windows verification on November 18, 2026
+
+The tested unsigned MSI is 12,967,936 bytes. Its SHA-256 is `8ddf81cce131e7da76205e93f9b236f1c07452e7877bde12b6c136874f2ff2c2`. On this Windows x64 host, the complete validation run recorded 17 ICE91 messages and one ICE60 for the private icon font.
+
+| Check | Observed result |
+| --- | --- |
+| Existing target directory, existing Start shortcut | Two separate first installs refused with code 1603 and the collision message. Both pre-existing contents survived. |
+| Installation and product registration | Non-elevated install exited 0. Windows Installer reported product state 5, per-user assignment 0 and registered name **Polyloquy Alpha**. |
+| Payload and launch | All 14 application files and three Microsoft runtime files matched their hashes. The Start menu shortcut opened a responsive native window. All three runtime DLLs loaded from the installed application directory. |
+| Closure and removal | The window closed normally with exit 0. Uninstall returned 0 and Windows Installer reported unknown product state (−1). The test's extra file survived. |
+
+The SHA-256 of the resulting install receipt is `f4c4d6ffed5d483378ca6786ad6b66eb752a06959bb1832fa48b09414ccef8d9`. The payload manifest SHA-256 is `2e2cd56a15b2da7d626b3e4bcc27f9c20f8935b3c96b026433255543315552c8`. Earlier verifier attempts retained successful install/remove evidence and exposed incorrect assumptions about the registry, COM collection and shortcut path formatting. The corrected run above exercised the installed process and cleanup.
+
+The 0.1.0 test account had an existing system Visual C++ runtime. The process inspection established that this executable loaded the three distributed copies.
