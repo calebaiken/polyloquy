@@ -14,6 +14,9 @@ namespace PolyloquyInstaller
     {
         private const string Open = "Use enrollment invitation", Cancel = "Cancel enrollment";
         private const string EnrollmentId = "Enrollment ID", Ticket = "Single-use ticket";
+        private const string Inbox = "Inbox", Conversation = "Conversation";
+        private const string InboxEmpty = "Select a workspace to open its mailboxes.";
+        private const string ConversationEmpty = "Select or create a workspace and discussion to begin.";
         private const int ButtonRole = 43, TextRole = 42, ProtectedState = 0x20000000;
         private const int UnavailableState = 1, InvisibleState = 0x8000;
 
@@ -46,12 +49,43 @@ namespace PolyloquyInstaller
             internal int State { get { return Convert.ToInt32(Owner.get_accState(Child)); } }
         }
 
+        private static string NavigationName(string name)
+        {
+            if (name == null) return null;
+            // Flutter combines the destination label with its localized ordinal.
+            string normalized = string.Join(" ", name.Replace(',', ' ').Split(
+                (char[])null, StringSplitOptions.RemoveEmptyEntries));
+            foreach (string label in new string[] { Conversation, Inbox })
+            {
+                string ordinal = label == Inbox ? "Tab 4 of 4" : "Tab 1 of 4";
+                if (normalized == label || normalized == label + " " + ordinal ||
+                    normalized == ordinal + " " + label) return label;
+            }
+            return null;
+        }
+
+        private static bool NavigationRole(int role) { return role == ButtonRole || role == 37 || role == 45; }
+
         private static void Walk(IAccessible owner, int childId, int depth,
-            Dictionary<string, Control> controls, ref int visited)
+            Dictionary<string, Control> controls, ref int visited, bool mailbox)
         {
             Require(++visited <= 800 && depth <= 40, "The installed accessibility tree exceeded the inspection limit.");
             string name = owner.get_accName(childId);
-            if (name == Open || name == Cancel || name == EnrollmentId || name == Ticket)
+            if (mailbox)
+            {
+                string label = NavigationName(name);
+                if (label != null || name == InboxEmpty || name == ConversationEmpty)
+                {
+                    var node = new Control { Owner = owner, Child = childId };
+                    if ((node.State & InvisibleState) == 0 && (label == null || NavigationRole(node.Role)))
+                    {
+                        string key = label ?? name;
+                        Require(label == null || !controls.ContainsKey(key), "The installed navigation action is ambiguous.");
+                        controls[key] = node;
+                    }
+                }
+            }
+            else if (name == Open || name == Cancel || name == EnrollmentId || name == Ticket)
             {
                 var node = new Control { Owner = owner, Child = childId };
                 int expected = name == Open || name == Cancel ? ButtonRole : TextRole;
@@ -73,14 +107,14 @@ namespace PolyloquyInstaller
             for (int i = 0; i < obtained; i++)
             {
                 var nested = children[i] as IAccessible;
-                if (nested != null) Walk(nested, 0, depth + 1, controls, ref visited);
+                if (nested != null) Walk(nested, 0, depth + 1, controls, ref visited, mailbox);
                 else if (children[i] is int && (int)children[i] > 0)
-                    Walk(owner, (int)children[i], depth + 1, controls, ref visited);
+                    Walk(owner, (int)children[i], depth + 1, controls, ref visited, mailbox);
             }
         }
 
         private static Dictionary<string, Control> Wait(IntPtr window, IntPtr view, int pid,
-            Func<Dictionary<string, Control>, bool> ready, string expectation)
+            Func<Dictionary<string, Control>, bool> ready, string expectation, bool mailbox = false)
         {
             var timer = Stopwatch.StartNew();
             do
@@ -94,7 +128,7 @@ namespace PolyloquyInstaller
                     int visited = 0;
                     try
                     {
-                        Walk(root, 0, 0, controls, ref visited);
+                        Walk(root, 0, 0, controls, ref visited, mailbox);
                         if (ready(controls)) return controls;
                     }
                     catch (COMException) { /* A render can replace an MSAA child during traversal. */ }
@@ -112,7 +146,7 @@ namespace PolyloquyInstaller
             control.Owner.accDoDefaultAction(control.Child);
         }
 
-        public static bool Verify(IntPtr window, int processId)
+        private static IntPtr FlutterView(IntPtr window, int processId)
         {
             Require(Owned(window, processId), "The installed window belongs to another process.");
             var views = new List<IntPtr>();
@@ -123,7 +157,37 @@ namespace PolyloquyInstaller
                 return true;
             }, IntPtr.Zero);
             Require(views.Count == 1, "Expected one Flutter view under the installed window.");
-            var view = views[0];
+            return views[0];
+        }
+
+        private static void SelectDestination(IntPtr window, IntPtr view, int pid, string destination,
+            string marker, string formerMarker)
+        {
+            var controls = Wait(window, view, pid, c => c.ContainsKey(destination), destination, true);
+            var control = controls[destination];
+            Require(Owned(window, pid) && Owned(view, pid) && IsChild(window, view) &&
+                NavigationName(control.Owner.get_accName(control.Child)) == destination && NavigationRole(control.Role) &&
+                (control.State & (InvisibleState | UnavailableState)) == 0, "The installed navigation action changed.");
+            control.Owner.accDoDefaultAction(control.Child);
+            Wait(window, view, pid, c => c.ContainsKey(marker) && !c.ContainsKey(formerMarker), marker, true);
+        }
+
+        public static void VerifyInbox(IntPtr window, int processId)
+        {
+            var view = FlutterView(window, processId);
+            try
+            {
+                SelectDestination(window, view, processId, Inbox, InboxEmpty, ConversationEmpty);
+            }
+            finally
+            {
+                SelectDestination(window, view, processId, Conversation, ConversationEmpty, InboxEmpty);
+            }
+        }
+
+        public static bool Verify(IntPtr window, int processId)
+        {
+            var view = FlutterView(window, processId);
             var initial = Wait(window, view, processId, c => c.ContainsKey(Open) || c.ContainsKey(Cancel), "the invitation action");
             if (!initial.ContainsKey(Cancel)) Invoke(window, view, processId, initial[Open], Open);
             var form = Wait(window, view, processId,

@@ -15,27 +15,65 @@ function Invoke-WindowsInstaller([string]$Operation, [string]$Target, [string]$L
     return $process.ExitCode
 }
 
-function Test-EnrollmentWindow([Diagnostics.Process]$App) {
+function Import-FlutterAccessibility {
+    if ('PolyloquyInstaller.EnrollmentWindow' -as [type]) { return }
+    $helper = Join-Path $PSScriptRoot 'verify-enrollment-window.cs'
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        Add-Type -AssemblyName Accessibility
+        $refs = @((Get-ChildItem -LiteralPath (Join-Path $PSHOME 'ref') -Filter '*.dll').FullName) +
+            @([Accessibility.IAccessible].Assembly.Location)
+        Add-Type -Path $helper -ReferencedAssemblies $refs -CompilerOptions '/nowarn:1701'
+    } else {
+        Add-Type -Path $helper -ReferencedAssemblies Accessibility
+    }
+}
+
+function Test-InstalledWindow([Diagnostics.Process]$App, [switch]$Inbox) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $window = [Windows.Automation.AutomationElement]::FromHandle($App.MainWindowHandle)
     if ($window.Current.ProcessId -ne $App.Id) { throw 'The accessibility root belongs to another process.' }
-    function Find-Control([string]$Name) {
-        $condition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::NameProperty, $Name)
+    function Find-Control([string]$Name, [string[]]$Alternatives = @()) {
         for ($attempt = 0; $attempt -lt 15; $attempt++) {
-            $element = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
-            if ($null -ne $element -and $element.Current.ProcessId -eq $App.Id) { return $element }
+            foreach ($candidate in @($Name) + $Alternatives) {
+                $condition = [Windows.Automation.PropertyCondition]::new(
+                    [Windows.Automation.AutomationElement]::NameProperty, $candidate)
+                $element = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+                if ($null -ne $element -and $element.Current.ProcessId -eq $App.Id) { return $element }
+            }
             Start-Sleep -Milliseconds 200
         }
         throw "Windows accessibility did not expose '$Name' in the installed window."
     }
     function Invoke-Control($Element) {
+        if ($App.HasExited -or $Element.Current.ProcessId -ne $App.Id -or !$Element.Current.IsEnabled) {
+            throw 'The installed accessibility control changed.'
+        }
         $pattern = $null
         if ($Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
             $pattern.Invoke()
         } else {
             throw 'The installed control did not expose an accessibility action.'
         }
+    }
+    if ($Inbox) {
+        function Select-Destination([string]$Label, [string]$Ordinal, [string]$Marker) {
+            $target = Find-Control $Label @("$Label`n$Ordinal", "$Ordinal`n$Label", "$Label, $Ordinal", "$Ordinal, $Label", "$Label $Ordinal", "$Ordinal $Label")
+            if ($target.Current.ControlType -notin @([Windows.Automation.ControlType]::Button,
+                    [Windows.Automation.ControlType]::TabItem, [Windows.Automation.ControlType]::RadioButton)) {
+                throw 'The installed navigation control did not expose an actionable role.'
+            }
+            if ($App.HasExited -or $target.Current.ProcessId -ne $App.Id -or !$target.Current.IsEnabled) {
+                throw 'The installed navigation control changed.'
+            }
+            $selection = $null
+            if ($target.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+                $selection.Select()
+            } else { Invoke-Control $target }
+            $null = Find-Control $Marker
+        }
+        try { Select-Destination 'Inbox' 'Tab 4 of 4' 'Select a workspace to open its mailboxes.' }
+        finally { Select-Destination 'Conversation' 'Tab 1 of 4' 'Select or create a workspace and discussion to begin.' }
+        return
     }
     Invoke-Control (Find-Control 'Use enrollment invitation')
     $idField = Find-Control 'Enrollment ID'
@@ -61,13 +99,13 @@ $identity = [Security.Principal.WindowsPrincipal]::new([Security.Principal.Windo
 if ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this current-user acceptance check from a non-elevated session.'
 }
-$product = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'
-$productVersion = '0.1.3'
-$priorProduct = '{A3C624CD-69D6-4282-ADAF-21504910238D}'
-$priorVersion = '0.1.2'
-$olderProducts = @('{09242DDB-C75C-48B0-BC72-6678EA0869A6}', '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}')
+$product = '{CABEC886-C7B7-499F-BF2F-89A2011EE41A}'
+$productVersion = '0.1.4'
+$priorProduct = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'
+$priorVersion = '0.1.3'
+$olderProducts = @('{A3C624CD-69D6-4282-ADAF-21504910238D}', '{09242DDB-C75C-48B0-BC72-6678EA0869A6}', '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}')
 $upgradeCode = '{224AB2D2-47CA-4E84-B310-FBC08BEE2F7A}'
-$priorSha256 = '803254a17a38d7a559649729d809675bc1bf8182e797b42640dcff3c48cd209f'
+$priorSha256 = 'a14ceda4655531a3c16c22fe6497835e07be8e16e4fcd57899590bfd19aa3ae2'
 if ($PriorMsi) {
     $PriorMsi = (Get-Item -LiteralPath $PriorMsi).FullName
     if ((Get-FileHash -LiteralPath $PriorMsi).Hash -ne $priorSha256) { throw "Previous MSI does not match the verified $priorVersion release." }
@@ -75,7 +113,7 @@ if ($PriorMsi) {
 $build = (Get-Item -LiteralPath $BuildDirectory).FullName
 $msi = Join-Path $build "Polyloquy-Alpha-$productVersion-x64.msi"
 $manifest = Get-Content -LiteralPath (Join-Path $build 'installer-manifest.json') -Raw | ConvertFrom-Json
-if ($manifest.productCode -ne $product -or $manifest.productVersion -ne $productVersion -or $manifest.files.Count -ne 17 -or
+if ($manifest.productCode -ne $product -or $manifest.productVersion -ne $productVersion -or $manifest.files.Count -ne 18 -or
     $manifest.msiSha256 -ne (Get-FileHash -LiteralPath $msi).Hash) { throw 'The MSI and build manifest differ.' }
 $localData = [Environment]::GetFolderPath('LocalApplicationData')
 $installPath = Join-Path $localData 'Polyloquy Alpha'
@@ -197,21 +235,12 @@ try {
         }
     )
     try {
-        $report.enrollmentWindow = Test-EnrollmentWindow $process
+        $report.enrollmentWindow = Test-InstalledWindow $process
         $report.enrollmentWindow.provider = 'UI Automation'
     } catch {
         $uiaFailure = $_.Exception.Message
         try {
-            $helper = Join-Path $PSScriptRoot 'verify-enrollment-window.cs'
-            if ($PSVersionTable.PSEdition -eq 'Core') {
-                # Core's compiler needs its reference pack together with the Windows accessibility interface.
-                Add-Type -AssemblyName Accessibility
-                $refs = @((Get-ChildItem -LiteralPath (Join-Path $PSHOME 'ref') -Filter '*.dll').FullName) +
-                    @([Accessibility.IAccessible].Assembly.Location)
-                Add-Type -Path $helper -ReferencedAssemblies $refs -CompilerOptions '/nowarn:1701'
-            } else {
-                Add-Type -Path $helper -ReferencedAssemblies Accessibility
-            }
+            Import-FlutterAccessibility
             $protected = [PolyloquyInstaller.EnrollmentWindow]::Verify($process.MainWindowHandle, $process.Id)
             $report.enrollmentWindow = [ordered]@{
                 result = $(if ($protected) { 'PASS' } else { 'PARTIAL' })
@@ -223,6 +252,19 @@ try {
             $report.enrollmentWindow = [ordered]@{
                 result = 'UNVERIFIED'; uiaFailure = $uiaFailure; msaaFailure = $_.Exception.Message
             }
+        }
+    }
+    try {
+        Test-InstalledWindow $process -Inbox
+        $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'UI Automation'; emptyMailboxObserved = $true; conversationRestored = $true }
+    } catch {
+        $uiaFailure = $_.Exception.Message
+        try {
+            Import-FlutterAccessibility
+            [PolyloquyInstaller.EnrollmentWindow]::VerifyInbox($process.MainWindowHandle, $process.Id)
+            $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'MSAA'; emptyMailboxObserved = $true; conversationRestored = $true; uiaFailure = $uiaFailure }
+        } catch {
+            $report.inboxWindow = [ordered]@{ result = 'UNVERIFIED'; uiaFailure = $uiaFailure; msaaFailure = $_.Exception.Message }
         }
     }
     if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Installed window did not close normally.' }
