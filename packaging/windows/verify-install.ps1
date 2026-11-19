@@ -61,30 +61,43 @@ $identity = [Security.Principal.WindowsPrincipal]::new([Security.Principal.Windo
 if ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this current-user acceptance check from a non-elevated session.'
 }
-$product = '{09242DDB-C75C-48B0-BC72-6678EA0869A6}'
-$priorProduct = '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}'
-$priorSha256 = '8ddf81cce131e7da76205e93f9b236f1c07452e7877bde12b6c136874f2ff2c2'
+$product = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'
+$productVersion = '0.1.3'
+$priorProduct = '{A3C624CD-69D6-4282-ADAF-21504910238D}'
+$priorVersion = '0.1.2'
+$olderProducts = @('{09242DDB-C75C-48B0-BC72-6678EA0869A6}', '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}')
+$upgradeCode = '{224AB2D2-47CA-4E84-B310-FBC08BEE2F7A}'
+$priorSha256 = '803254a17a38d7a559649729d809675bc1bf8182e797b42640dcff3c48cd209f'
 if ($PriorMsi) {
     $PriorMsi = (Get-Item -LiteralPath $PriorMsi).FullName
-    if ((Get-FileHash -LiteralPath $PriorMsi).Hash -ne $priorSha256) { throw 'Previous MSI does not match the verified 0.1.0 release.' }
+    if ((Get-FileHash -LiteralPath $PriorMsi).Hash -ne $priorSha256) { throw "Previous MSI does not match the verified $priorVersion release." }
 }
 $build = (Get-Item -LiteralPath $BuildDirectory).FullName
-$msi = Join-Path $build 'Polyloquy-Alpha-0.1.1-x64.msi'
+$msi = Join-Path $build "Polyloquy-Alpha-$productVersion-x64.msi"
 $manifest = Get-Content -LiteralPath (Join-Path $build 'installer-manifest.json') -Raw | ConvertFrom-Json
-if ($manifest.productCode -ne $product -or $manifest.productVersion -ne '0.1.1' -or $manifest.files.Count -ne 17 -or
+if ($manifest.productCode -ne $product -or $manifest.productVersion -ne $productVersion -or $manifest.files.Count -ne 17 -or
     $manifest.msiSha256 -ne (Get-FileHash -LiteralPath $msi).Hash) { throw 'The MSI and build manifest differ.' }
 $localData = [Environment]::GetFolderPath('LocalApplicationData')
 $installPath = Join-Path $localData 'Polyloquy Alpha'
 $exe = Join-Path $installPath 'polyloquy.exe'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Polyloquy Alpha.lnk'
 $installerKey = 'HKCU:\Software\Polyloquy\Installer\Alpha'
-$uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
+$uninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+$uninstallKey = Join-Path $uninstallRoot $product
 $engine = New-Object -ComObject WindowsInstaller.Installer
 function Get-ProductState([string]$Code = $product) {
     $engine.GetType().InvokeMember('ProductState', 'GetProperty', $null, $engine, @($Code))
 }
-if ((Get-ProductState) -ne -1 -or (Get-ProductState $priorProduct) -ne -1) { throw 'Polyloquy is already registered with Windows Installer.' }
-foreach ($path in @($installPath, $shortcut, $installerKey, $uninstallKey, $EvidenceDirectory)) {
+$registeredMessage = 'Refusing to test over an existing Polyloquy Windows Installer registration.'
+foreach ($knownProduct in (@($product, $priorProduct) + $olderProducts)) {
+    if ((Get-ProductState $knownProduct) -ne -1 -or (Test-Path -LiteralPath (Join-Path $uninstallRoot $knownProduct))) {
+        throw $registeredMessage
+    }
+}
+# MajorUpgrade can also find versions whose product codes this verifier has never seen.
+$relatedProducts = $engine.GetType().InvokeMember('RelatedProducts', 'GetProperty', $null, $engine, @($upgradeCode))
+foreach ($relatedProduct in $relatedProducts) { throw $registeredMessage }
+foreach ($path in @($installPath, $shortcut, $installerKey, $EvidenceDirectory)) {
     if (Test-Path -LiteralPath $path) { throw "Refusing to touch an existing installation or evidence path: $path" }
 }
 $output = (New-Item -ItemType Directory -Path $EvidenceDirectory).FullName
@@ -118,11 +131,11 @@ try {
     }
     if ($PriorMsi) {
         $report.priorMsiSha256 = $priorSha256
-        $report.priorInstallExitCode = Invoke-WindowsInstaller '/i' $PriorMsi (Join-Path $output 'install-0.1.0.log')
-        if ($report.priorInstallExitCode -ne 0) { throw 'The 0.1.0 prerequisite installation failed.' }
+        $report.priorInstallExitCode = Invoke-WindowsInstaller '/i' $PriorMsi (Join-Path $output "install-$priorVersion.log")
+        if ($report.priorInstallExitCode -ne 0) { throw "The $priorVersion prerequisite installation failed." }
         $priorInstalledByTest = $true
         $report.priorVersion = $engine.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $engine, @($priorProduct, 'VersionString'))
-        if ((Get-ProductState $priorProduct) -ne 5 -or $report.priorVersion -ne '0.1.0') { throw 'The prerequisite version did not register.' }
+        if ((Get-ProductState $priorProduct) -ne 5 -or $report.priorVersion -ne $priorVersion) { throw 'The prerequisite version did not register.' }
         [IO.File]::WriteAllText($sentinel, $sentinelText)
     }
     $report.installExitCode = Invoke-WindowsInstaller '/i' $msi (Join-Path $output 'install.log')
@@ -130,7 +143,7 @@ try {
     $installedByTest = $true
     if ($PriorMsi) {
         $report.priorStateAfterUpgrade = Get-ProductState $priorProduct
-        if ($report.priorStateAfterUpgrade -ne -1 -or [IO.File]::ReadAllText($sentinel) -cne $sentinelText) { throw 'The upgrade did not retire 0.1.0 and preserve the unowned file.' }
+        if ($report.priorStateAfterUpgrade -ne -1 -or [IO.File]::ReadAllText($sentinel) -cne $sentinelText) { throw "The upgrade did not retire $priorVersion and preserve the unowned file." }
         $report.upgradePreservedUnownedFile = $true
     }
     $report.installedProductState = Get-ProductState
@@ -229,7 +242,7 @@ try {
             if ($report.uninstallExitCode -ne 0 -or $report.finalProductState -ne -1) { throw 'Test MSI was not fully unregistered.' }
         }
         if ($priorInstalledByTest -and (Get-ProductState $priorProduct) -ne -1) {
-            $report.priorCleanupExitCode = Invoke-WindowsInstaller '/x' $priorProduct (Join-Path $output 'uninstall-0.1.0.log')
+            $report.priorCleanupExitCode = Invoke-WindowsInstaller '/x' $priorProduct (Join-Path $output "uninstall-$priorVersion.log")
             if ($report.priorCleanupExitCode -ne 0 -or (Get-ProductState $priorProduct) -ne -1) { throw 'The prerequisite test MSI remains registered.' }
         }
         if ($installedByTest -or $priorInstalledByTest) {

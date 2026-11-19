@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'agency_api.dart';
 import 'agency_model.dart';
 import 'agency_pairing.dart';
+import 'device_management.dart';
 import 'native_credential_store.dart';
 import 'native_enrollment.dart';
 import 'native_session.dart';
@@ -75,6 +76,7 @@ class _AgencyScreenState extends State<AgencyScreen>
   final _ticket = TextEditingController();
   bool _enteringInvitation = false;
   NativeSession? _native;
+  AgencyPairing? _mfaPairing;
   bool _signing = false;
   String _authError = '', _authNotice = '';
   String _authStatus = '';
@@ -198,15 +200,29 @@ class _AgencyScreenState extends State<AgencyScreen>
   Future<void> _signIn({
     bool resume = false,
     EnrollmentInvitation? invitation,
+    AgencyPairing? ownerMfaPairing,
   }) async {
     if (_signing || model.busy || _native?.busy == true) return;
+    if (ownerMfaPairing != null) {
+      final session = _native;
+      if (session == null ||
+          !identical(
+            ownerMfaPairing,
+            session.signedIn ? session.pairing : _mfaPairing,
+          )) {
+        return;
+      }
+    }
     final action = ++_authAction;
     setState(() {
       _clearInvitation();
+      _mfaPairing = ownerMfaPairing;
       _signing = true;
       _authError = '';
       _authNotice = '';
-      _authStatus = resume
+      _authStatus = ownerMfaPairing != null
+          ? 'Verify owner MFA for this installation in your browser. If you close the browser, the request will expire.'
+          : resume
           ? 'Restoring the protected agency session…'
           : invitation != null
           ? 'Enrolling this installation. Complete sign-in in your browser.'
@@ -214,7 +230,9 @@ class _AgencyScreenState extends State<AgencyScreen>
     });
     _showAuthFeedback(action);
     try {
-      final pairing = resume ? null : AgencyPairing.parse(setup.text.trim());
+      final pairing = resume
+          ? null
+          : ownerMfaPairing ?? AgencyPairing.parse(setup.text.trim());
       final session = _nativeSession();
       if (resume) {
         await session.restore();
@@ -235,6 +253,9 @@ class _AgencyScreenState extends State<AgencyScreen>
         if (!session.signedIn) {
           _authError =
               'Session ended while loading agency data. Sign in again.';
+        } else if (ownerMfaPairing != null) {
+          _mfaPairing = null;
+          _authNotice = 'Signed in again. Open Manage installations and select the installation again.';
         } else if (!model.connected) {
           _authNotice = 'Sign-in verified. Agency data is unavailable; use Refresh to retry loading it.';
         } else {
@@ -244,7 +265,9 @@ class _AgencyScreenState extends State<AgencyScreen>
     } catch (error) {
       if (mounted && action == _authAction) {
         setState(
-          () => _authError = invitation != null
+          () => _authError = ownerMfaPairing != null
+              ? 'Owner verification did not finish. Retry owner MFA to sign in to this installation.'
+              : invitation != null
               ? 'Enrollment could not be confirmed. Check your agency setup and use Sign in with browser to see whether this installation was enrolled.'
               : error is AuthFailure
               ? error.message
@@ -263,6 +286,7 @@ class _AgencyScreenState extends State<AgencyScreen>
     final action = ++_authAction;
     setState(() {
       _clearInvitation();
+      _mfaPairing = null;
       _signing = true;
       _authError = '';
       _authNotice = '';
@@ -626,7 +650,7 @@ class _AgencyScreenState extends State<AgencyScreen>
               ),
             ),
           ),
-        if (_native?.signedIn != true)
+        if (_native?.signedIn != true && _mfaPairing == null)
           TextField(
             controller: setup,
             minLines: 2,
@@ -673,21 +697,37 @@ class _AgencyScreenState extends State<AgencyScreen>
                 child: const Text('Cancel enrollment'),
               ),
             ],
-            if (_native?.signedIn != true && !_enteringInvitation)
+            if (_mfaPairing case final pairing?
+                when !_signing && _native?.signedIn != true) ...[
+              FilledButton(
+                onPressed: model.busy || _native?.busy == true
+                    ? null
+                    : () => _signIn(ownerMfaPairing: pairing),
+                child: const Text('Retry owner MFA'),
+              ),
+              TextButton(
+                onPressed: () => setState(() {
+                  _mfaPairing = null;
+                  _authError = '';
+                }),
+                child: const Text('Use other setup'),
+              ),
+            ],
+            if (_native?.signedIn != true &&
+                !_enteringInvitation &&
+                _mfaPairing == null) ...[
               FilledButton(
                 onPressed: _signing || model.busy || _native?.busy == true
                     ? null
                     : () => _signIn(),
                 child: const Text('Sign in with browser'),
               ),
-            if (_native?.signedIn != true && !_enteringInvitation)
               OutlinedButton(
                 onPressed: _signing || model.busy || _native?.busy == true
                     ? null
                     : () => _signIn(resume: true),
                 child: const Text('Resume saved agency'),
               ),
-            if (_native?.signedIn != true && !_enteringInvitation)
               OutlinedButton(
                 onPressed: _signing || model.busy || _native?.busy == true
                     ? null
@@ -698,7 +738,8 @@ class _AgencyScreenState extends State<AgencyScreen>
                       }),
                 child: const Text('Use enrollment invitation'),
               ),
-            if (_native != null)
+            ],
+            if (_native != null && !(_signing && _mfaPairing != null))
               OutlinedButton(
                 onPressed: () => _signOut(),
                 child: Text(
@@ -709,6 +750,16 @@ class _AgencyScreenState extends State<AgencyScreen>
               ),
           ],
         ),
+        if (!_signing && _native?.signedIn == true) ...[
+          const SizedBox(height: 12),
+          DeviceManagement(
+            key: ValueKey((_authAction, tab, _native!.authorizationContext)),
+            authorization: _native!,
+            onVerifyOwnerMfa: model.busy || _native!.busy
+                ? null
+                : () => _signIn(ownerMfaPairing: _native!.pairing),
+          ),
+        ],
         if (_native != null) ...[
           const SizedBox(height: 8),
           const Text(
@@ -751,7 +802,12 @@ class _AgencyScreenState extends State<AgencyScreen>
                       _native?.busy == true
                   ? null
                   : () async {
-                      if (_enteringInvitation) setState(_clearInvitation);
+                      if (_enteringInvitation || _mfaPairing != null) {
+                        setState(() {
+                          _clearInvitation();
+                          _mfaPairing = null;
+                        });
+                      }
                       try {
                         await model.connect(origin.text.trim());
                       } catch (error) {

@@ -2,9 +2,54 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'native_enrollment.dart' show hasBindingJsonType;
 import 'session_authorization.dart';
 
 typedef Json = Map<String, dynamic>;
+
+dynamic _decodeUniqueJson(String text) {
+  // JSON decoding retains only the last duplicate member. Every unquoted
+  // colon belongs to one object member in valid JSON, including nested maps.
+  var fields = 0, depth = 0;
+  var quoted = false;
+  for (var i = 0; i < text.length; i++) {
+    final c = text.codeUnitAt(i);
+    if (quoted) {
+      if (c == 0x5c) {
+        i++;
+      } else if (c == 0x22) {
+        quoted = false;
+      }
+    } else if (c == 0x22) {
+      quoted = true;
+    } else if (c == 0x3a) {
+      fields++;
+    } else if (c == 0x7b || c == 0x5b) {
+      if (++depth > 8) throw const FormatException();
+    } else if (c == 0x7d || c == 0x5d) {
+      depth--;
+    }
+  }
+  final value = jsonDecode(text);
+  int survivingFields(dynamic item) {
+    if (item is List) {
+      return item.fold<int>(
+        0,
+        (total, child) => total + survivingFields(child),
+      );
+    }
+    if (item is Map) {
+      return item.values.fold<int>(
+        item.length,
+        (total, child) => total + survivingFields(child),
+      );
+    }
+    return 0;
+  }
+
+  if (fields != survivingFields(value)) throw const FormatException();
+  return value;
+}
 
 class AgencyException implements Exception {
   final String message;
@@ -96,8 +141,15 @@ class AgencyApi {
     String path, {
     String method = 'GET',
     Json? body,
+    int? strictJsonBytes,
   }) async {
     if (_closed) throw const AgencyException('Connection closed');
+    if (strictJsonBytes != null &&
+        (!authenticated ||
+            strictJsonBytes < 1 ||
+            strictJsonBytes > maxResponseBytes)) {
+      throw const AgencyException('Invalid authenticated response limit');
+    }
     if (!path.startsWith('/api/') ||
         path.startsWith('//') ||
         Uri.parse(path).hasAuthority) {
@@ -136,10 +188,22 @@ class AgencyApi {
           401,
         );
       }
+      if (strictJsonBytes != null &&
+          (!hasBindingJsonType(response.headers) ||
+              (response.statusCode >= 200 &&
+                  response.statusCode < 300 &&
+                  response.statusCode != 200))) {
+        pending.abort();
+        throw AgencyException(
+          'Unexpected authenticated response',
+          response.statusCode,
+        );
+      }
       final chunks = <int>[];
       await for (final chunk in response.timeout(const Duration(seconds: 15))) {
         stamp?.assertCurrent();
-        if (chunks.length + chunk.length > maxResponseBytes) {
+        if (chunks.length + chunk.length >
+            (strictJsonBytes ?? maxResponseBytes)) {
           pending.abort();
           throw const AgencyException(
             'Response exceeds the prototype cache limit. Refresh a smaller discussion.',
@@ -149,7 +213,10 @@ class AgencyApi {
       }
       final dynamic result;
       try {
-        result = jsonDecode(utf8.decode(chunks));
+        final text = utf8.decode(chunks);
+        result = strictJsonBytes == null
+            ? jsonDecode(text)
+            : _decodeUniqueJson(text);
       } catch (_) {
         throw const AgencyException('Server returned malformed JSON');
       }

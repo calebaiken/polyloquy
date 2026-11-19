@@ -1,6 +1,8 @@
 # Windows x64 alpha installer
 
-Open `Polyloquy-Alpha-0.1.1-x64.msi` from a standard Windows account, then choose **Polyloquy Alpha** in Start. To upgrade a registered 0.1.0 installation, close the client and open the newer MSI in the same account. The package installs to `%LOCALAPPDATA%\Polyloquy Alpha`. An existing unrelated folder or Start shortcut with that name must be moved before a first installation. Close the application before uninstalling **Polyloquy Alpha** in Windows Settings. Windows Installer also accepts `msiexec /x {09242DDB-C75C-48B0-BC72-6678EA0869A6}`.
+Windows 0.1.3 build 4 updates installation management so an owner can see when identity-provider cleanup is blocked after a device loses agency access. The previous 0.1.2 package and its Windows verification results are recorded below.
+
+Open `Polyloquy-Alpha-0.1.3-x64.msi` from a standard Windows account and choose **Polyloquy Alpha** in Start. To upgrade 0.1.2, close the client and open the newer MSI in the same account. The package installs to `%LOCALAPPDATA%\Polyloquy Alpha`. An existing unrelated folder or Start shortcut with that name must be moved before a first installation. Close the application before uninstalling **Polyloquy Alpha** in Windows Settings. Windows Installer also accepts `msiexec /x {5A12C895-C3DD-45C2-94EC-0F1088068D25}`.
 
 This private alpha MSI is unsigned. Compare its SHA-256 with the digest accompanying the release. The package contains the Flutter client only. Configure an agency separately using the approved enrollment process. Device access and session retirement remain server operations. Uninstall handles the installed binaries, shortcut and installer registration.
 
@@ -9,7 +11,7 @@ This private alpha MSI is unsigned. Compare its SHA-256 with the digest accompan
 Run the following PowerShell command from this directory on Windows. Choose a new output directory each time.
 
 ```powershell
-.\build.ps1 -ReleaseZip C:\inputs\Polyloquy-Windows-x64-0.1.1.zip -WixZip C:\inputs\wix314-binaries.zip -RuntimeDirectory 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.52.37025\x64\Microsoft.VC145.CRT' -OutputDirectory C:\builds\polyloquy-msi
+.\build.ps1 -ReleaseZip C:\inputs\Polyloquy-Windows-x64-0.1.3.zip -WixZip C:\inputs\wix314-binaries.zip -RuntimeDirectory 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.52.37025\x64\Microsoft.VC145.CRT' -OutputDirectory C:\builds\polyloquy-msi
 ```
 
 The builder pins the application ZIP, WiX 3.14.1 portable tool ZIP and three x64 release-runtime DLLs by SHA-256. The runtime DLLs must also pass Windows Authenticode verification as Microsoft binaries. The WiX archive digest matches the one Tauri uses for this release. WiX is a build dependency under the Microsoft Reciprocal License. [WiX release](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm) · [Tauri WiX pin](https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/msi/mod.rs)
@@ -22,12 +24,36 @@ The build runs the Windows Installer validation suite. Inspect `validation.log` 
 
 ```powershell
 .\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-install-check
-.\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-upgrade-check -PriorMsi C:\inputs\Polyloquy-Alpha-0.1.0-x64.msi
+.\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-upgrade-check -PriorMsi C:\inputs\Polyloquy-Alpha-0.1.2-x64.msi
 ```
 
-Use a non-elevated account with no existing Polyloquy Alpha installation, matching folder, or shortcut. Verification installs the actual MSI, checks its Windows Installer registration, opens the Start menu shortcut and inspects the responsive process and loaded runtime paths. It then closes the app and removes this test installation. Logs and a JSON result are written to the new evidence directory. A test-owned marker exercises retention of an unregistered file. The separate `enrollmentWindow` result records whether Windows accessibility could open the invitation form, identify two editable fields including the protected ticket, and cancel the form. This check enters no credentials. Installed browser sign-in and cross-device acceptance require separate tests.
+Use a non-elevated account with no existing Polyloquy Alpha installation, matching folder, or shortcut. The verifier checks for existing registrations of versions 0.1.0 through 0.1.3 and any other product sharing the upgrade code. For the upgrade test, it installs its own copy of the verified 0.1.2 MSI after checking its SHA-256 against `803254a17a38d7a559649729d809675bc1bf8182e797b42640dcff3c48cd209f`.
+
+Verification installs the candidate, checks its Windows Installer registration, opens the Start menu shortcut and inspects the responsive process and loaded runtime paths. It then closes the app and removes the test installation. Logs and a JSON result are written to the new evidence directory. A test-owned marker exercises retention of an unregistered file. The separate `enrollmentWindow` result records whether Windows accessibility could open the invitation form, identify two editable fields including the protected ticket, and cancel the form. This check enters no credentials. Installed browser sign-in, authenticated installation management and cross-device acceptance require separate tests.
 
 For the next major upgrade, advance one of the first three MSI product version fields and generate a new product code. Preserve the upgrade code and stable component ownership. Exercise upgrade, rollback and data retention with both released packages.
+
+## 0.1.3 Windows verification on November 19, 2026
+
+The unsigned MSI is 12,996,608 bytes. Its SHA-256 is `a14ceda4655531a3c16c22fe6497835e07be8e16e4fcd57899590bfd19aa3ae2`. The 14-file release ZIP has SHA-256 `150a8167fd9ad9ead3a5e4e72c2e743be0488f2cdd239c330fcb49567cc52283`. All 80 Flutter tests passed at application revision `59e8d5a6147571758755139aeeb097f76991828b`. Strict Dart analysis passed on the same application source.
+
+Both a fresh standard-user installation and an upgrade from the pinned 0.1.2 MSI opened a responsive window from Start, loaded the three packaged runtime DLLs, and uninstalled successfully. All 17 installed payload files matched. The upgrade removed the prior registration and preserved an unrelated file through upgrade and uninstall. Independent inspection of the embedded cabinet matched each destination, size and digest to the release ZIP or the Microsoft runtime inputs. All three extracted runtime DLLs had valid Microsoft signatures.
+
+On both installed copies, Windows accessibility opened the enrollment form, identified its two editable fields and canceled the form. MSAA did not confirm the ticket field's protected-state flag. The installed sessions stopped before enrollment. Authenticated use with a trusted private HTTPS agency, installed screen-reader behavior on a revoked device row, and interrupted-upgrade rollback remain open.
+
+## 0.1.2 Windows verification on November 19, 2026
+
+The MSI is 12,996,608 bytes and has SHA-256 `803254a17a38d7a559649729d809675bc1bf8182e797b42640dcff3c48cd209f`. Its release ZIP was built from `8f3f0c130fd214951feaf2b0310050f4547f5d9c` and has SHA-256 `6084ce3665a22af854e3d5f36f8a96791f28c9fd67fba0e2fa1b3109e05bff0e`. The full 79-test Flutter suite passed on that revision. Strict Dart analysis found no issues in the release source.
+
+| Windows check | Observed result |
+| --- | --- |
+| Fresh install | Windows Installer registered 0.1.2 for the standard user. All 17 installed files matched their pins. Pre-existing directory and shortcut collision checks returned 1603. |
+| Upgrade from 0.1.1 | Windows Installer retired the prior product and registered 0.1.2. The unrelated marker file survived the upgrade. |
+| Independent MSI readback | A separate inspection opened the Installer database, verified its upgrade range, extracted the embedded cabinet and matched all 17 file names, destination paths, sizes and hashes. All three runtime signatures verified as Microsoft. The MSI itself is unsigned. |
+| Launch and removal | Both checks launched the installed native window from Start, observed the three bundled Microsoft runtime DLLs, closed the app normally and uninstalled it. The unrelated file survived removal. |
+| Accessibility | MSAA opened and cancelled the enrollment form and found the two edit controls. It did not expose the ticket field's protected-state flag. The installed check entered no credentials. |
+
+The fresh and upgrade receipt SHA-256 values are `402ed7984ae960f9a9495efba13bf4192bfdbd5c64fb2ee09854dad487b83106` and `3cd510c03d4136c572e310083489d70aa237c5fd1fae7c4bf1f58e82a6b776fa`. Trusted-HTTPS sign-in and authenticated peer revocation through the installed app still need an end-to-end test. The [native authentication guide](../../docs/NATIVE_AUTH.md) records the separate Flutter and signed HTTP verification.
 
 ## 0.1.1 Windows verification on November 18, 2026
 
