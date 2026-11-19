@@ -6,6 +6,90 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:polyloquy/agency_model.dart';
 
 void main() {
+  test('live updates resume after navigating or foregrounding with a refresh queued', () async {
+    final runs = <Map<String, dynamic>>[];
+    final agency = await _RecordingAgency.start(runs: runs);
+    final model = agency.model;
+    var opened = Completer<HttpResponse>();
+    agency.onEvents = (response) => opened.complete(response);
+    Completer<Timer>? holdNextRefresh;
+    const timeout = Duration(seconds: 8);
+
+    Future<void> emit(HttpResponse response, int id) async {
+      response.write('id: $id\ndata: ${jsonEncode({'id': id, 'roomId': 'room', 'type': 'run.updated'})}\n\n');
+      await response.flush();
+    }
+
+    Future<void> observeRefresh(HttpResponse response, int id) async {
+      final before = model.snapshotRevision;
+      final refreshed = Completer<void>();
+      void observe() {
+        if (!refreshed.isCompleted && model.snapshotRevision > before) {
+          refreshed.complete();
+        }
+      }
+      model.addListener(observe);
+      try {
+        await emit(response, id);
+        await refreshed.future.timeout(timeout);
+      } finally {
+        model.removeListener(observe);
+      }
+    }
+
+    try {
+      await runZoned(() async {
+        await model.connect(agency.origin);
+        final api = model.agencyApi;
+        expect(api, isNotNull);
+        await model.selectRoom('room');
+        var stream = await opened.future.timeout(timeout);
+        var id = 0;
+        for (final navigate in [true, false]) {
+          final queued = Completer<Timer>();
+          holdNextRefresh = queued;
+          await emit(stream, ++id);
+          final timer = await queued.future.timeout(timeout);
+          expect(timer.isActive, isTrue);
+          opened = Completer<HttpResponse>();
+          if (navigate) {
+            await model.selectThread('thread-0');
+            model.setDraft('Unsent draft');
+          } else {
+            await model.foreground();
+          }
+          expect(timer.isActive, isFalse);
+          expect(model.agencyApi, same(api));
+          stream = await opened.future.timeout(timeout);
+          final runId = 'after-$id';
+          runs.add({'id': runId, 'roomId': 'room'});
+          await observeRefresh(stream, ++id);
+          expect(model.list('runs').last['id'], runId);
+          await observeRefresh(stream, ++id);
+          expect(model.threadId, 'thread-0');
+          expect(model.draft, 'Unsent draft');
+          expect(agency.calls, isEmpty);
+        }
+        model.clearConnection();
+        expect(model.agencyApi, isNull);
+      }, zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, delay, callback) {
+          final queued = holdNextRefresh;
+          if (queued != null && delay == const Duration(milliseconds: 100)) {
+            // Hold the actual debounce pending until the transition cancels it.
+            holdNextRefresh = null;
+            final timer = parent.createTimer(zone, const Duration(minutes: 1), callback);
+            queued.complete(timer);
+            return timer;
+          }
+          return parent.createTimer(zone, delay, callback);
+        },
+      ));
+    } finally {
+      await agency.close();
+    }
+  });
+
   test('uncertain writes preserve the same command until explicit retry; reconnect never submits drafts', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final keys = <String>[];
@@ -263,6 +347,7 @@ class _RecordingAgency {
   final HttpServer server;
   final int loseResponses, threadCount;
   final List<Map<String, dynamic>> runs;
+  void Function(HttpResponse)? onEvents;
   final model = AgencyModel();
   final calls = <({String path, Map<String, dynamic> body})>[];
   late final StreamSubscription<HttpRequest> listener;
@@ -290,6 +375,7 @@ class _RecordingAgency {
 
   Future<void> handle(HttpRequest request) async {
     if (request.uri.path == '/api/events') {
+      request.response.bufferOutput = false;
       request.response.headers.contentType = ContentType(
         'text',
         'event-stream',
@@ -298,6 +384,7 @@ class _RecordingAgency {
       request.response.write(': quiet connection\n\n');
       try {
         await request.response.flush();
+        onEvents?.call(request.response);
       } catch (_) {}
       return;
     }

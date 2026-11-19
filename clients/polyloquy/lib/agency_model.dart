@@ -35,6 +35,10 @@ class _PendingSubmission {
 
 class AgencyModel extends ChangeNotifier {
   AgencyApi? _api;
+  AgencyApi? get agencyApi => _api;
+  int _snapshotRevision = 0;
+  /// Advances after each authoritative read, including unchanged snapshots.
+  int get snapshotRevision => _snapshotRevision;
   Json snapshot = {};
   String roomId = '', threadId = '', error = '', notice = '';
   bool busy = false, connected = false, refreshing = false;
@@ -76,6 +80,11 @@ class AgencyModel extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  void _cancelEventRefresh() {
+    _debounce?.cancel();
+    _debounce = null;
+  }
+
   void setDraft(String value) {
     final text = value.length > 24000 ? value.substring(0, 24000) : value;
     _drafts[draftScope] = text;
@@ -98,7 +107,7 @@ class AgencyModel extends ChangeNotifier {
     await _events?.cancel();
     _events = null;
     _generation++;
-    _debounce?.cancel();
+    _cancelEventRefresh();
     _reconnect?.cancel();
     await refresh();
   }
@@ -113,7 +122,7 @@ class AgencyModel extends ChangeNotifier {
     await _events?.cancel();
     _events = null;
     _reconnect?.cancel();
-    _debounce?.cancel();
+    _cancelEventRefresh();
     _api?.close();
     _api = next;
     _generation++;
@@ -135,7 +144,7 @@ class AgencyModel extends ChangeNotifier {
     unawaited(_events?.cancel());
     _events = null;
     _reconnect?.cancel();
-    _debounce?.cancel();
+    _cancelEventRefresh();
     _api?.close();
     _api = null;
     _reloadAgain = false;
@@ -163,7 +172,7 @@ class AgencyModel extends ChangeNotifier {
     await _events?.cancel();
     _events = null;
     _generation++;
-    _debounce?.cancel();
+    _cancelEventRefresh();
     _reconnect?.cancel();
     roomId = id;
     threadId = '';
@@ -176,7 +185,7 @@ class AgencyModel extends ChangeNotifier {
     await _events?.cancel();
     _events = null;
     _generation++;
-    _debounce?.cancel();
+    _cancelEventRefresh();
     _reconnect?.cancel();
     threadId = id;
     snapshot = {...snapshot, 'messages': []};
@@ -198,6 +207,7 @@ class AgencyModel extends ChangeNotifier {
       final next = await api.snapshot(roomId: roomId, threadId: threadId);
       if (_disposed || generation != _generation) return;
       snapshot = next;
+      _snapshotRevision++;
       connected = true;
       error = '';
       _failures = 0;
@@ -399,7 +409,7 @@ class AgencyModel extends ChangeNotifier {
     _generation++;
     _events?.cancel();
     _reconnect?.cancel();
-    _debounce?.cancel();
+    _cancelEventRefresh();
     _api?.close();
     super.dispose();
   }

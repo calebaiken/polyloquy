@@ -6,6 +6,12 @@ In a signed-in session, open connection settings and choose **Manage installatio
 
 The client never owns a scheduler or provider key. It reads authoritative scoped snapshots, treats durable room events as invalidation signals, retains bounded in-memory drafts, and submits work only after an explicit action. New submissions and run controls are restricted to verified mock models. A failed/uncertain submission retains its original target, prompt and command key. The interface shows that original request for an explicit retry before accepting another request in the discussion; a newer draft is preserved. Discussion selections and intents are bound to the full secure pairing namespace, or the explicit development origin. Navigation and same-connection reconnection do not resubmit drafts or replace unresolved keys. Twenty pending intents are retained; reaching that limit refuses new submissions rather than evicting uncertainty. Session/epoch invalidation clears the namespace. Drafts/snapshots are memory-only; encrypted persistent offline storage is not implemented.
 
+## Using the native inbox
+
+Select a workspace and discussion, then open **Inbox**. Use the mailbox selector to read the owner's or an agent's incoming and outgoing messages. Choose **New message**, select the recipients and deliver a note or work request. Delivery records the message on the server. To run the work, open the addressed work request, choose **Activate work**, review the recipient and confirm **Start mock run**.
+
+The agency keeps running after its clients close. Return to the owner's inbox for the agent's response. **Open discussion** returns to the associated conversation. Message details include the task, execution and result identifiers when available. If the app loses the delivery response, **Retry delivery** uses the original recipients, content and request key.
+
 ## Local component checks
 
 The tested SDK is Flutter3.47.8 / Dart3.13.7, Flutter revision737ba8f885dc774b53b442759999a312c9461e4e. Use this checkout's locked dependencies and build the TypeScript backend before the interoperability case. From this folder:
@@ -16,6 +22,7 @@ flutter analyze --no-pub
 flutter test --no-pub test/agency_api_test.dart --concurrency=1 --reporter=expanded
 flutter test --no-pub test/agency_model_test.dart --concurrency=1 --reporter=expanded
 flutter test --no-pub test/widget_test.dart --concurrency=1 --reporter=expanded
+flutter test --no-pub test/agency_inbox_test.dart test/agent_inbox_view_test.dart test/inbox_interop_test.dart --concurrency=1 --reporter=expanded
 ```
 
 Run the files sequentially as separate processes on this memory-constrained Windows host. The previous mock-client review passed fourteen cases: eight transport/API cases, four uncertain-command/controller cases, and two390/1280 widget layouts. The authentication increment adds `keychain_channel`, `native_auth_widget`, `native_session`, `native_lifecycle`, `secure_transport`, `pairing_security` and `native_oidc` test files. Build the retained TypeScript backend before interoperability tests. Exact frozen results and independent acceptance belong to the component review; passing tests do not establish actual native-device acceptance. An earlier combined run crashed because native memory/thread allocation failed. That failure remains recorded separately; separate processes do not establish production resource reliability.
@@ -28,6 +35,6 @@ The interoperability case launches its own independent Node/SQLite process in te
 
 ## Platform and security gates
 
-The Windows C++ toolchain built the 0.1.2 installation-management client. Its unsigned MSI passed standard-user installation, Start menu launch, upgrade from 0.1.1 and uninstall. Installed system-browser authentication against trusted private HTTPS, signed iPhone acceptance, encrypted persistent offline cache, full owner capabilities and isolated Linux deployment/recovery remain open. See the [Windows installer verification](../../packaging/windows/README.md).
+The repaired Windows C++ toolchain built the 0.1.3 installation-management client. Its unsigned MSI passed standard-user installation, Start menu launch, upgrade from 0.1.2 and uninstall. The installer guide records each subsequently verified version. Installed system-browser authentication against trusted private HTTPS, signed iPhone acceptance, encrypted persistent offline cache, full owner capabilities and isolated Linux deployment/recovery remain open. [Windows installer verification](../../packaging/windows/README.md)
 
 The approved E1 backend and real Keycloak protocol checks are documented separately in `../../docs/E1_BOUNDARY.md` and `../../docs/KEYCLOAK_PROTOCOL.md`. The native authentication component integrates their agency/session contract; historical Keycloak backend tests do not prove native interoperability. Its signed local-HTTP IdP fixture exercises the actual pinned OIDC library, and its Node/SQLite fixture retains production API validation. Actual Keycloak native-library/browser acceptance remains open. Keep the visible acceptance limits and separate loopback-only preview. Never use a security-bound database in an unauthenticated development server or weaken the backend to make this client connect.
