@@ -58,7 +58,14 @@ function Wait-StartupPermit([ValidateSet(2,3)][int]$Sequence){
     Wait-NativeStartupPermit -CancellationFile $expectedControl -NativeRunId $NativeRunId -WrapperPid $PID -Sequence $Sequence -Clock $startupClock -JournalFile (Join-Path $labRoot 'native-startup-phases.json')
 }
 Publish-StartupPhase 'prepare'
-foreach ($package in $packages) { Assert-StartupActive; Expand-Archive -LiteralPath $package.Path -DestinationPath (Join-Path $labRoot $package.Folder) }
+foreach ($package in $packages) {
+    Assert-StartupActive
+    # These fixed archives were verified above. Native ZIP extraction avoids
+    # PowerShell's per-entry overhead for the PostgreSQL SDK's many small files.
+    $target = Join-Path $labRoot $package.Folder
+    if (Test-Path -LiteralPath $target) { throw 'Fresh vendor extraction target already exists.' }
+    [IO.Compression.ZipFile]::ExtractToDirectory($package.Path, $target)
+}
 Assert-StartupActive
 [GC]::Collect()
 [GC]::WaitForPendingFinalizers()

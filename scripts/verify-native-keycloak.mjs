@@ -15,6 +15,8 @@ import { nativeLabEnvironment } from './native-keycloak-env.mjs';
 import {validateBackendCorrespondence,validateCompiledProbeReceipt,inspectFrozenFiles} from './native-keycloak-correspondence.mjs';
 import {NativeStartupBudget} from './native-keycloak-startup.mjs';
 const exec = promisify(execFile), app = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+// Quarkus request path excludes query parameters from the dedicated identity log.
+const accessLogPattern = 'NATIVE_HTTP %m %R %s';
 const ensure = (value, code) => {
     if (!value)
         throw Error(code);
@@ -389,7 +391,7 @@ try {
         const wrapperExecutable=realpathSync((await ps('(Get-Command pwsh).Source')));
         binaryHashes.set(wrapperExecutable,sha(wrapperExecutable));
         await resource('provider_startup', policy.provider);
-        wrapper = ownedProcess(wrapperExecutable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(app, 'scripts/start-native-keycloak-lab.ps1'), '-JavaArchive', join(archives, 'jdk25.zip'), '-KeycloakArchive', join(archives, 'keycloak-26.8.2.zip'), '-PostgresArchive', join(archives, 'postgresql-18.6-5-windows-x64-binaries.zip'), '-CancellationFile', cancellationFile, '-NativeRunId', runId], { label: 'identity-wrapper', seconds: 1800, onDeadline: () => { writeFileSync(cancellationFile, 'Owned outer deadline\n'); void stopOwnedJava().catch(() => { }); }, environment: { ...env(), KC_HTTP_ACCESS_LOG_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_NAME: 'native-probe-http-access', KC_HTTP_ACCESS_LOG_FILE_SUFFIX: '.log', KC_HTTP_ACCESS_LOG_FILE_ROTATE: 'false', KC_HTTP_ACCESS_LOG_PATTERN: 'NATIVE_HTTP %m %U %s' } });
+        wrapper = ownedProcess(wrapperExecutable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(app, 'scripts/start-native-keycloak-lab.ps1'), '-JavaArchive', join(archives, 'jdk25.zip'), '-KeycloakArchive', join(archives, 'keycloak-26.8.2.zip'), '-PostgresArchive', join(archives, 'postgresql-18.6-5-windows-x64-binaries.zip'), '-CancellationFile', cancellationFile, '-NativeRunId', runId], { label: 'identity-wrapper', seconds: 1800, onDeadline: () => { writeFileSync(cancellationFile, 'Owned outer deadline\n'); void stopOwnedJava().catch(() => { }); }, environment: { ...env(), KC_HTTP_ACCESS_LOG_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_NAME: 'native-probe-http-access', KC_HTTP_ACCESS_LOG_FILE_SUFFIX: '.log', KC_HTTP_ACCESS_LOG_FILE_ROTATE: 'false', KC_HTTP_ACCESS_LOG_PATTERN: accessLogPattern } });
         const startup=new NativeStartupBudget({runId,wrapperPid:wrapper.child.pid,startedAtMs:wrapper.receipt.startedMonotonic,limits:policy.startup});
         report.startup={limits:policy.startup,observations:[],permits:[]};
         let ready = false;
@@ -449,6 +451,7 @@ try {
         async function accessBarrier() {
             const path = `/native-lab-log-canary-${randomUUID()}`, query = randomUUID();
             const response = await fetch(`http://127.0.0.1:18181${path}?must_not_be_logged=${query}`, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+            const expectedLine = `NATIVE_HTTP GET ${path} ${response.status}`;
             await response.body?.cancel();
             const end = Date.now() + 5000;
             let lines;
@@ -458,7 +461,7 @@ try {
                     ensure(!raw.includes(query) && !raw.includes('must_not_be_logged'), 'ACCESS_LOG_LEAKS_QUERY');
                     lines = raw.trim().split(/\r?\n/);
                     ensure(lines.every(line => /^NATIVE_HTTP [A-Z]+ \/[A-Za-z0-9_.\/%-]* [1-5][0-9]{2}$/.test(line)), 'UNSAFE_ACCESS_LOG_FORMAT');
-                    if (lines.some(line => line.includes(` ${path} `)))
+                    if (lines.includes(expectedLine))
                         return lines;
                 }
                 await delay(100);
@@ -466,7 +469,7 @@ try {
             throw Error('ACCESS_LOG_BARRIER_DEADLINE');
         }
         await accessBarrier();
-        report.accessLog = { pattern: 'NATIVE_HTTP %m %U %s', queryCanaryAbsent: true, headersAndBodiesNotRequested: true, source: 'Pinned provider dedicated access log; barriers, actual endpoint request counts' };
+        report.accessLog = { pattern: accessLogPattern, queryCanaryAbsent: true, headersAndBodiesNotRequested: true, source: 'Pinned provider dedicated access log; barriers, actual endpoint request counts' };
         save();
         writeFileSync(join(runtimeRoot, 'native-parent-binding.json'), JSON.stringify({ runId, wrapperPid: wrapper.child.pid }) + '\n');
         const { openNativeKeycloakFixture } = await import('./native-keycloak-fixture.mjs');

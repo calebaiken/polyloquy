@@ -5,6 +5,31 @@ top of verified server commit `e1c4e34f92a9502ff8e09c3405b686a35263c874`.
 It is a source review target. Native installation, authentication and complete
 alpha acceptance remain open.
 
+## November 19 Windows run
+
+Run v6 extracted the three pinned vendor archives into a fresh directory and
+reached PostgreSQL and Keycloak readiness. Before any owner sign-in or client
+registration, the dedicated HTTP access log contained the harmless query
+marker. The runner stopped with `ACCESS_LOG_LEAKS_QUERY`. All fourteen native
+cases remained unexecuted. The final inventory found zero owned Java,
+PostgreSQL and command-shell processes. The compact local receipt is
+`docs/local/native-resume-v6-20261119.json`, SHA-256
+`af8765c4edeea159b6892999c5534cbbe82eb203906cc7d4ca04d2cccadb2706`.
+
+The revised fixture requests the relative path with `%R`. Before it creates an
+owner fixture, the runner requires an exact method, path and status line for
+the synthetic request and checks the entire dedicated log for its query key
+and value. A focused JVM check matched all 26 runtime JARs to the pinned
+Keycloak archive. The bundled formatter produced the expected path-only lines
+for a synthetic GET/404 and POST/200. Its receipt is
+`docs/local/native-access-log-probe-20261119/receipt-1.json`, SHA-256
+`08ab783a85b3fbbf5060d4b05b325193ed80b19d6791de4324773341ee7c82c8`.
+Full provider verification still requires a fresh live run.
+[Quarkus 3.40 HTTP access log fields](https://quarkus.io/version/3.40/guides/http-reference/).
+
+The Windows MSI and enrollment client have separate installation
+and credential-store evidence in the private enrollment pull request.
+
 Source was copied from the authoritative checkout. The only code-text tidy is
 removing one trailing space from the runner's command comment. The measured
 results below refer to the original checkout; this new worktree was not executed.
