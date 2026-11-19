@@ -48,6 +48,8 @@ Local evidence is in `outputs/polyloquy-windows-installer-011`. The build produc
 | `fresh2/result.json` | `00abc03266767c39e57bb08168e064d46119109c1e1db9be2f551f589be80002` |
 | `upgrade1/result.json` | `d242f34971aa37b3158c2dc420367dabf89096a32d269e27a9644aa81b4119b6` |
 
+An independent reviewer read the Windows Installer database and extracted its embedded cabinet. The 14 app files matched the verified ZIP, and the other three files matched the Microsoft runtime pins, in length and SHA-256. The MSI identified product version 0.1.1 and scheduled prior-product removal inside the installation transaction. The resulting receipt is `docs/local/native-claim-validation/msi-independent-v1/result.json`, SHA-256 `f9fdcea055bf2673860b2278aa09a87de91784acb135c7fef0e9a88daf011fea`.
+
 The earlier `fresh1` installed successfully and retained the initial MSAA helper compilation failure. A Windows PowerShell 5.1 invocation then stopped at its existing script execution policy before installation. The upgrade and final fresh run used PowerShell 7. Installed browser authentication, rollback after an interrupted upgrade, publisher signing and additional platforms remain open.
 
 ## 0.1.0 Windows verification on November 18, 2026
