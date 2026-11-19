@@ -1,5 +1,22 @@
 # Native SDK and Keycloak lab draft
 
+## Windows run on November 19, 2026
+
+Run v9 exited successfully with 11 passing component observations against fresh Keycloak 26.8.2 and PostgreSQL 18.6. Two isolated native client processes authenticated with the pinned OIDC library and used separate Windows Credential Manager entries. Cold refresh rotated once, concurrent restorers produced one successful provider request, and logging out the first installation closed its stream while the second retained access. After both clients closed, one authorized mock job completed. Reconnecting and retrying returned the same run with one invocation.
+
+The v5 source manifest covered 211 inputs. It retained full vendor extraction and added the OTP form correction after v8 stopped during the second login. The separately implemented compact PostgreSQL extraction has archive and structural test coverage. It still needs a live startup check on its own source revision.
+
+| Evidence | Result |
+| --- | --- |
+| Native observation ledger | NK02–NK13 each have partial observations. NK01 and NK14 were unrun. |
+| Cleanup | Six run-specific protected credentials absent. Zero remaining owned Java, PostgreSQL or command-shell processes. An independent post-run Windows check found no listener on 18181 or 15432. |
+| SQL control | The authentication-session positive control observed zero rows before cleanup. Its deletion proof remains inconclusive. |
+| Remaining scope | Installed system-browser sign-in over trusted private HTTPS, physical iPhone, isolated Linux, same-SSO provider retirement and live lost-refresh-response handling require separate tests. |
+
+Terminal report SHA-256 `56ddc3f43f79d33ecc80245c039c1622a7783eab76907265e56e28eae165a144`. Source manifest SHA-256 `1dab0401a522c388458738c63c8892176de80a5093298410d1dfe5a5bea9b409`. [Private E1 evidence](https://github.com/calebaiken/polyloquy/issues/6#issuecomment-7002052398).
+
+## Earlier lab development
+
 Status: **unverified implementation draft**, 2026-11-07. The reviewed native
 authentication component remains at `433f73344597e61635eccb40fd9763823f0cabe8`.
 The published backend has since advanced to `37c3023`; its203-test build is a
