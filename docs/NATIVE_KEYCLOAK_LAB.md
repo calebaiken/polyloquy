@@ -1,6 +1,30 @@
 # Native SDK and Keycloak lab draft
 
-## Windows run on November 19, 2026
+## Windows run v10 on November 19, 2026
+
+All 12 component checks in run v10 passed against Keycloak 26.8.2 and PostgreSQL 18.6. The outer controller exited 0. The native verifier recorded `PARTIAL_COMPONENT_CHECKS_COMPLETE` and `OWNED_FIXTURE_CLOSED`. Independent readback matched all 224 inputs in the v6 source manifest. [Private E1 result](https://github.com/calebaiken/polyloquy/issues/6#issuecomment-7002602988).
+
+The new check exercised a failure between the OIDC SDK and the application session. Keycloak returned HTTP 200 for one refresh. The SDK validated the rotated result, including owner, issuer, installation and MFA. The test driver then withheld that result from the session. Windows Credential Manager retained the installation-bound `rotating` record without a refresh token. A new process refused to restore it before constructing a driver or contacting the token endpoint. A third process completed an explicit fresh login and read agency state. The earlier interruption before the refresh request also passed. Wire-level loss of a provider response remains untested.
+
+| Evidence | V10 observation |
+| --- | --- |
+| Server work and retry | The authorized mock run completed while both clients were closed. Reconnecting returned the same run with one invocation, one request and one usage record. |
+| Cleanup | Fresh readbacks found all six test credential entries absent. The final process inventory found zero owned Java, PostgreSQL or command-shell processes. |
+| Windows listeners | A separate observer sampled the IPv4 and IPv6 listener tables for ports 15432 and 18181 every two seconds. Across 255 samples, every observed target listener used `127.0.0.1` and a run-specific executable. The baseline and three post-exit samples were empty. The observation covers those two ports at the sampled times. |
+| Session storage | The fixture counted nine persisted user sessions and nine client sessions before deletion, and zero afterward. SQL authentication-session roots and children were zero before and after deletion. Their cleanup proof remains inconclusive. |
+| Acceptance | NK02–NK13 retain partial observations. NK01 and NK14 remain unrun. Installed Windows system-browser login over trusted private HTTPS, physical iPhone, isolated Linux, and provider retirement and shared-SSO isolation remain open. |
+
+Inspection of the pinned v9 distribution and fixture configuration identified the embedded Infinispan `authenticationSessions` cache as the configured store for in-progress browser authentication. The live test still needs to observe a fixture-owned root and child in that cache and verify their disappearance after realm deletion. Neither run sampled live cache entries.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| V10 terminal report | `0239d1f3295843790289a3d9c0b807834125c9556474d9aeb048af6e88217ee7` |
+| V10 outer execution receipt | `2e19e3b813422e06d5c181568a8f6aec26e0152c0ddddf038640841dbf6332fc` |
+| V6 source manifest | `c86bf18d817aef100c1288a0eed4d2724156ebb3648d8e50c4545897f2d6ef84` |
+| Independent Windows listener result | `7341c9c091a823e29efeea410e7d878c2b9cc4f619ea686fa88629477fd94107` |
+| Authentication-session provider inspection | `db298f11b668df2ae66a7f7fa623bb8ad61f4cf7552acf8ca0f3bd835a4d567f` |
+
+## Windows run v9 on November 19, 2026
 
 Run v9 exited successfully with 11 passing component observations against fresh Keycloak 26.8.2 and PostgreSQL 18.6. Two isolated native client processes authenticated with the pinned OIDC library and used separate Windows Credential Manager entries. Cold refresh rotated once, concurrent restorers produced one successful provider request, and logging out the first installation closed its stream while the second retained access. After both clients closed, one authorized mock job completed. Reconnecting and retrying returned the same run with one invocation.
 
