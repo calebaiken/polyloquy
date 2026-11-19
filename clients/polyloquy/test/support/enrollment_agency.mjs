@@ -16,7 +16,10 @@ async function run() {
     if (item.done || item.value !== expected) throw Error('Unexpected fixture command');
   }
   try {
-    await command('prepare');
+    const preparation = await commands.next();
+    if (preparation.done || !['prepare', 'prepare-devices'].includes(preparation.value)) {
+      throw Error('Missing preparation');
+    }
     fixture = await enrollmentHttpFixture();
     const {api, dbPath} = fixture;
     const routes = [];
@@ -48,7 +51,10 @@ async function run() {
     const db = api.store.db;
     const grants = () => Number(db.prepare('SELECT COUNT(*) AS n FROM security_devices').get().n);
     const before = grants();
-    process.stdout.write(JSON.stringify({setup, access, enrollmentId: invitation.enrollmentId, ticket: invitation.ticket}) + '\n');
+    const staleAccess = preparation.value === 'prepare-devices'
+      ? await fixture.token({azp: setup.clientId, auth_time: Math.floor(Date.now() / 1000) - 600})
+      : undefined;
+    process.stdout.write(JSON.stringify({setup, access, staleAccess, enrollmentId: invitation.enrollmentId, ticket: invitation.ticket}) + '\n');
 
     await command('inspect');
     const record = readEnrollment(api.store, ready.id);
@@ -66,6 +72,33 @@ async function run() {
       profileCreates: fixture.creates, profileReads: fixture.reads, routes,
     };
     process.stdout.write(JSON.stringify(observed) + '\n');
+    if (preparation.value === 'prepare-devices') {
+      await command('verify-peer-revocation');
+      async function sessionStatus(token) {
+        const response = await fetch(new URL('/api/session', origin), {
+          headers: fixture.headers(token), redirect: 'error', signal: AbortSignal.timeout(5000),
+        });
+        await response.body?.cancel();
+        return response.status;
+      }
+      const current = db.prepare('SELECT data FROM security_devices WHERE id=?');
+      const target = JSON.parse(current.get(fixture.owner.id).data);
+      const actor = JSON.parse(current.get(record.deviceId).data);
+      const events = db.prepare("SELECT data FROM events WHERE type='security.device_revoked'").all();
+      const attributed = events.filter(row => {
+        const event = JSON.parse(row.data);
+        return event.actorDeviceId === actor.id && event.deviceId === target.id &&
+          event.accountId === fixture.identity.accountId;
+      });
+      process.stdout.write(JSON.stringify({
+        actorState: actor.state, targetState: target.state, cleanup: target.idpCleanup,
+        actorAccess: await sessionStatus(access), targetAccess: await sessionStatus(owner),
+        postStatuses: routes.filter(([method, path]) => method === 'POST' && path === '/api/devices/:id/revoke')
+          .map(([, , status]) => status),
+        revocationEvents: events.length, attributedEvents: attributed.length,
+        redacted: [owner, access, staleAccess, invitation.ticket].every(secret => !JSON.stringify(events).includes(secret)),
+      }) + '\n');
+    }
   } finally {
     input.close();
     process.stdin.destroy();

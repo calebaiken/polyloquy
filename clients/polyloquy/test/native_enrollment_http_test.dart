@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyloquy/agency_api.dart';
+import 'package:polyloquy/agency_devices.dart';
 import 'package:polyloquy/agency_pairing.dart';
 import 'package:polyloquy/credential_store.dart';
 import 'package:polyloquy/native_session.dart';
@@ -13,8 +14,8 @@ import 'auth_support.dart';
 
 void main() {
   test(
-    'Dart enrollment consumes one real Fastify invitation and loads agency state',
-    () => exerciseEnrollment(MemoryCredentials()),
+    'Dart enrolls with Fastify, loads agency state and revokes a peer without losing its own session',
+    () => exerciseEnrollment(MemoryCredentials(), verifyDevices: true),
     timeout: const Timeout(Duration(seconds: 75)),
   );
   test(
@@ -112,8 +113,9 @@ bool matchesProtectedRecord(String? raw, Map<String, Object?> expected) {
 }
 
 Future<({AgencyPairing pairing, String record})> exerciseEnrollment(
-  CredentialStore store,
-) async {
+  CredentialStore store, {
+  bool verifyDevices = false,
+}) async {
   final process = await Process.start(
     'node',
     [
@@ -157,7 +159,7 @@ Future<({AgencyPairing pairing, String record})> exerciseEnrollment(
   NativeSession? session;
   AgencyApi? agency;
   try {
-    final fixture = await frame('prepare');
+    final fixture = await frame(verifyDevices ? 'prepare-devices' : 'prepare');
     final pairing = AgencyPairing.parse(
       jsonEncode(fixture['setup']),
       testLoopback: true,
@@ -236,6 +238,70 @@ Future<({AgencyPairing pairing, String record})> exerciseEnrollment(
         ['GET', '/api/state', 200],
       ],
     });
+    if (verifyDevices) {
+      final olderSession = NativeSession(
+        MemoryCredentials(),
+        testLoopback: true,
+        driverFactory: (_) => FakeAuthDriver(pairing)
+          ..onLogin = () async =>
+              tokenFixture(pairing, access: fixture['staleAccess'] as String),
+      );
+      try {
+        await olderSession.login(pairing);
+        final limited = AgencyDeviceDirectory.secure(olderSession);
+        try {
+          final peer = (await limited.load()).items.singleWhere(
+            (d) => !d.isCurrent,
+          );
+          await expectLater(
+            limited.revoke(peer),
+            throwsA(
+              isA<AgencyException>().having(
+                (e) => e.status,
+                'recent MFA refusal',
+                403,
+              ),
+            ),
+          );
+        } finally {
+          limited.close();
+        }
+      } finally {
+        await olderSession.dispose();
+      }
+      final devices = AgencyDeviceDirectory.secure(session);
+      try {
+        final initial = await devices.load();
+        final actor = initial.items.singleWhere((d) => d.isCurrent);
+        final peer = initial.items.singleWhere((d) => !d.isCurrent);
+        expect(actor.isActive, isTrue);
+        expect(actor.canRevoke, isFalse);
+        expect(peer.label, 'Original owner');
+        expect(peer.canRevoke, isTrue);
+        final receipt = await devices.revoke(peer);
+        expect(receipt.deviceId, peer.id);
+        expect(receipt.idpCleanup, 'pending');
+        final updated = await devices.load();
+        expect(updated.items.singleWhere((d) => d.isCurrent).id, actor.id);
+        final revoked = updated.items.singleWhere((d) => d.id == peer.id);
+        expect(revoked.isActive, isFalse);
+        expect(revoked.canRevoke, isFalse);
+        expect(revoked.idpCleanup, 'pending');
+        expect(await frame('verify-peer-revocation'), {
+          'actorState': 'active',
+          'targetState': 'revoked',
+          'cleanup': 'pending',
+          'actorAccess': 200,
+          'targetAccess': 401,
+          'postStatuses': [403, 200],
+          'revocationEvents': 1,
+          'attributedEvents': 1,
+          'redacted': true,
+        });
+      } finally {
+        devices.close();
+      }
+    }
     expect(await process.exitCode.timeout(const Duration(seconds: 10)), 0);
     return (pairing: pairing, record: record!);
   } finally {
