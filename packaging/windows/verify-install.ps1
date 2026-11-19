@@ -151,24 +151,95 @@ function Test-InstalledWindow([Diagnostics.Process]$App, [switch]$Inbox) {
     return $observed
 }
 
+function Test-EnrollmentWindow([Diagnostics.Process]$App, $Calibration, [string]$Version, [string]$EvidenceRoot) {
+    if ($Version -ceq '0.1.5') {
+        $observed = [ordered]@{
+            result = 'UNVERIFIED'; provider = 'Flutter MSAA and native Windows IUIAutomation/MSAA'
+            scope = 'Owned ticket dialog and form using generated keyboard input; browser enrollment action never invoked'
+        }
+        try {
+            if ($Calibration.msaa -ne 'PASS' -or $Calibration.uia -ne 'PASS') {
+                throw 'Both providers must distinguish the blank protected and plain reference edits.'
+            }
+            $receipt = [PolyloquyInstaller.TicketReceipt]::new()
+            $observed.observations = $receipt
+            [PolyloquyInstaller.EnrollmentWindow]::VerifySecureTicket($App.MainWindowHandle, $App.Id, $receipt, {
+                param([IntPtr]$Window, [int]$OwnerPid)
+                $now = [DateTime]::UtcNow
+                $ready = [ordered]@{
+                    pid = $OwnerPid; hwnd = $Window.ToInt64(); title = $App.MainWindowTitle
+                    readyUtc = $now.ToString('o'); deadlineUtc = $now.AddSeconds(120).ToString('o')
+                }
+                $ready | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $EvidenceRoot 'foreground-ready.json') -Encoding UTF8
+            })
+            $observed.result = 'PASS'
+        } catch { $observed.failure = $_.Exception.Message }
+        return $observed
+    }
+    try {
+        $observed = Test-InstalledWindow $App
+        $observed.provider = 'UI Automation'
+        if ($Calibration.uia -ne 'PASS') { $observed.result = 'PARTIAL' }
+        return $observed
+    } catch {
+        $uiaFailure = $_.Exception.Message
+        try {
+            Import-FlutterAccessibility
+            $uiaResult = [ordered]@{ fields = $null }
+            $flags = [PolyloquyInstaller.EnrollmentWindow]::VerifyFields($App.MainWindowHandle, $App.Id, {
+                param([IntPtr]$View)
+                $uiaResult.fields = Read-FlutterUiaFields $View $App.Id
+            })
+            $msaaConfirmed = $Calibration.msaa -eq 'PASS' -and !$flags[0] -and $flags[1]
+            $uia = $uiaResult.fields
+            $uiaObserved = $null -ne $uia -and $uia.status -eq 'OBSERVED' -and $Calibration.uia -eq 'PASS'
+            $uiaConfirmed = $uiaObserved -and !$uia.enrollmentIdIsPassword -and $uia.ticketIsPassword
+            $confirmed = ($msaaConfirmed -or $uiaConfirmed) -and
+                ($Calibration.msaa -ne 'PASS' -or $msaaConfirmed) -and (!$uiaObserved -or $uiaConfirmed)
+            return [ordered]@{
+                result = $(if ($confirmed) { 'PASS' } else { 'PARTIAL' })
+                provider = 'MSAA'; formOpened = $true; enrollmentIdControl = 'ROLE_SYSTEM_TEXT'
+                ticketControl = 'ROLE_SYSTEM_TEXT'; enrollmentIdIsPassword = $flags[0]; ticketIsPassword = $flags[1]
+                flutterUia = $uia
+                cancelVerified = $true; uiaFailure = $uiaFailure
+            }
+        } catch {
+            return [ordered]@{
+                result = 'UNVERIFIED'; uiaFailure = $uiaFailure; msaaFailure = $_.Exception.Message
+            }
+        }
+    }
+}
+
 $identity = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this current-user acceptance check from a non-elevated session.'
 }
-$product = '{CABEC886-C7B7-499F-BF2F-89A2011EE41A}'
-$productVersion = '0.1.4'
-$priorProduct = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'
-$priorVersion = '0.1.3'
+$build = (Get-Item -LiteralPath $BuildDirectory).FullName
+$manifest = Get-Content -LiteralPath (Join-Path $build 'installer-manifest.json') -Raw | ConvertFrom-Json
+$productVersion = $manifest.productVersion
+$legacyProduct = '{CABEC886-C7B7-499F-BF2F-89A2011EE41A}'
+$legacySha256 = 'dd16ea84403ca3ec836a778527477898a0e1d4d56e5171979193dc550ff4ea28'
+$oldProduct = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'
 $olderProducts = @('{A3C624CD-69D6-4282-ADAF-21504910238D}', '{09242DDB-C75C-48B0-BC72-6678EA0869A6}', '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}')
+if ($productVersion -ceq '0.1.5') {
+    $product = '{627FA0EB-2916-4961-BFBA-BA6A1C88FD88}'
+    $priorProduct = $legacyProduct
+    $priorVersion = '0.1.4'
+    $priorSha256 = $legacySha256
+    $olderProducts += $oldProduct
+} elseif ($productVersion -ceq '0.1.4' -and $manifest.msiSha256 -eq $legacySha256) {
+    $product = $legacyProduct
+    $priorProduct = $oldProduct
+    $priorVersion = '0.1.3'
+    $priorSha256 = 'a14ceda4655531a3c16c22fe6497835e07be8e16e4fcd57899590bfd19aa3ae2'
+} else { throw 'The verifier does not recognize this Windows release.' }
 $upgradeCode = '{224AB2D2-47CA-4E84-B310-FBC08BEE2F7A}'
-$priorSha256 = 'a14ceda4655531a3c16c22fe6497835e07be8e16e4fcd57899590bfd19aa3ae2'
 if ($PriorMsi) {
     $PriorMsi = (Get-Item -LiteralPath $PriorMsi).FullName
     if ((Get-FileHash -LiteralPath $PriorMsi).Hash -ne $priorSha256) { throw "Previous MSI does not match the verified $priorVersion release." }
 }
-$build = (Get-Item -LiteralPath $BuildDirectory).FullName
 $msi = Join-Path $build "Polyloquy-Alpha-$productVersion-x64.msi"
-$manifest = Get-Content -LiteralPath (Join-Path $build 'installer-manifest.json') -Raw | ConvertFrom-Json
 if ($manifest.productCode -ne $product -or $manifest.productVersion -ne $productVersion -or $manifest.files.Count -ne 18 -or
     $manifest.msiSha256 -ne (Get-FileHash -LiteralPath $msi).Hash) { throw 'The MSI and build manifest differ.' }
 $localData = [Environment]::GetFolderPath('LocalApplicationData')
@@ -291,38 +362,7 @@ try {
         }
     )
     $report.passwordControls = Test-PasswordControls
-    try {
-        $report.enrollmentWindow = Test-InstalledWindow $process
-        $report.enrollmentWindow.provider = 'UI Automation'
-        if ($report.passwordControls.uia -ne 'PASS') { $report.enrollmentWindow.result = 'PARTIAL' }
-    } catch {
-        $uiaFailure = $_.Exception.Message
-        try {
-            Import-FlutterAccessibility
-            $uiaResult = [ordered]@{ fields = $null }
-            $flags = [PolyloquyInstaller.EnrollmentWindow]::VerifyFields($process.MainWindowHandle, $process.Id, {
-                param([IntPtr]$View)
-                $uiaResult.fields = Read-FlutterUiaFields $View $process.Id
-            })
-            $msaaConfirmed = $report.passwordControls.msaa -eq 'PASS' -and !$flags[0] -and $flags[1]
-            $uia = $uiaResult.fields
-            $uiaObserved = $null -ne $uia -and $uia.status -eq 'OBSERVED' -and $report.passwordControls.uia -eq 'PASS'
-            $uiaConfirmed = $uiaObserved -and !$uia.enrollmentIdIsPassword -and $uia.ticketIsPassword
-            $confirmed = ($msaaConfirmed -or $uiaConfirmed) -and
-                ($report.passwordControls.msaa -ne 'PASS' -or $msaaConfirmed) -and (!$uiaObserved -or $uiaConfirmed)
-            $report.enrollmentWindow = [ordered]@{
-                result = $(if ($confirmed) { 'PASS' } else { 'PARTIAL' })
-                provider = 'MSAA'; formOpened = $true; enrollmentIdControl = 'ROLE_SYSTEM_TEXT'
-                ticketControl = 'ROLE_SYSTEM_TEXT'; enrollmentIdIsPassword = $flags[0]; ticketIsPassword = $flags[1]
-                flutterUia = $uia
-                cancelVerified = $true; uiaFailure = $uiaFailure
-            }
-        } catch {
-            $report.enrollmentWindow = [ordered]@{
-                result = 'UNVERIFIED'; uiaFailure = $uiaFailure; msaaFailure = $_.Exception.Message
-            }
-        }
-    }
+    $report.enrollmentWindow = Test-EnrollmentWindow $process $report.passwordControls $productVersion $output
     try {
         Test-InstalledWindow $process -Inbox
         $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'UI Automation'; emptyMailboxObserved = $true; conversationRestored = $true }
@@ -339,6 +379,9 @@ try {
     if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Installed window did not close normally.' }
     $report.windowExitCode = $process.ExitCode
     if ($process.ExitCode -ne 0) { throw "Unexpected app exit code $($process.ExitCode)" }
+    if ($productVersion -ceq '0.1.5' -and $report.enrollmentWindow.result -ne 'PASS') {
+        throw 'The installed native ticket acceptance check failed. See enrollmentWindow.'
+    }
     $report.result = 'PASS'
 } catch {
     $report.failure = $_.Exception.Message

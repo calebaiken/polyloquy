@@ -41,7 +41,9 @@ On the agency host, pass the same export command a JSON file containing the trus
 
 The exporter reads the platform, callback and client ID from that reservation. It checks the inviter's active grant, the current agency binding and the reservation's expiry. Transfer the resulting public setup through a trusted channel. Deliver the single-use ticket separately using the owner's delivery endpoint.
 
-On the new installation, paste the setup into **Private agency setup**, select **Use enrollment invitation**, enter the ID and ticket, and select **Enroll with browser**. Complete owner authentication in the system browser. The app sends one claim to the trusted agency, verifies its receipt against an ordinary authenticated device session, then saves the refresh token to protected storage. The ticket stays in memory during the attempt.
+On the new installation, paste the setup into **Private agency setup**, choose **Use enrollment invitation**, and enter the enrollment ID. On Windows 0.1.5, select **Enter single-use ticket** to open the Windows password dialog. Enter the 43-character ticket and choose **Continue**. To change it, choose **Replace single-use ticket** and enter the replacement in the empty dialog. Canceling a replacement clears the previously entered ticket. On iOS, enter the ticket in the form’s masked field.
+
+Choose **Enroll with browser** to begin enrollment and complete owner authentication in the system browser. The app sends one claim to the trusted agency, verifies its receipt against an ordinary authenticated device session, then saves the refresh token to protected storage. The ticket stays in memory during the attempt.
 
 If the connection is lost after submission and before response headers arrive, the app checks the ordinary session once. That check establishes whether the installation currently has access. Ticket consumption can be confirmed through the owner's enrollment status. When the app cannot confirm the session, use **Sign in with browser** with the same setup to check access again. An expired or retired invitation requires operator attention.
 
