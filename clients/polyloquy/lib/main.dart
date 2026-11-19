@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 
 import 'agent_inbox_view.dart';
 import 'agency_api.dart';
@@ -80,6 +83,9 @@ class _AgencyScreenState extends State<AgencyScreen>
   final _enrollmentId = TextEditingController();
   final _ticket = TextEditingController();
   bool _enteringInvitation = false;
+  static const _secureInput = MethodChannel('app.polyloquy/secure_input');
+  bool _ticketPromptOpen = false;
+  int _invitationGeneration = 0;
   NativeSession? _native;
   AgencyPairing? _mfaPairing;
   bool _signing = false;
@@ -128,15 +134,54 @@ class _AgencyScreenState extends State<AgencyScreen>
       changed();
     }
     if (foreground) unawaited(model.foreground());
-    if (state != AppLifecycleState.resumed && _enteringInvitation) {
+    // Opening an app-owned Win32 dialog moves focus away from the Flutter
+    // view. The runner cancels the native Edit if the app loses activation.
+    final ownDialogFocus =
+        state == AppLifecycleState.inactive && _ticketPromptOpen;
+    if (!foreground && !ownDialogFocus && _enteringInvitation) {
       setState(_clearInvitation);
     }
   }
 
   void _clearInvitation() {
+    _invitationGeneration++;
+    _ticketPromptOpen = false;
     _enrollmentId.clear();
     _ticket.clear();
     _enteringInvitation = false;
+  }
+
+  Future<void> _enterWindowsTicket() async {
+    if (!_enteringInvitation || _ticketPromptOpen || !_foreground) return;
+    final generation = _invitationGeneration;
+    setState(() {
+      _ticket.clear();
+      _authError = '';
+      _ticketPromptOpen = true;
+    });
+    try {
+      final value = await _secureInput.invokeMethod<String>('enrollmentTicket');
+      if (!mounted || generation != _invitationGeneration) return;
+      setState(() {
+        _ticketPromptOpen = false;
+        if (!_foreground) {
+          _clearInvitation();
+        } else if (value != null) {
+          if (EnrollmentInvitation.validTicket(value)) {
+            _ticket.text = value;
+          } else {
+            _authError = 'Enter a valid single-use ticket.';
+          }
+        }
+      });
+    } catch (_) {
+      if (!mounted || generation != _invitationGeneration) return;
+      setState(() {
+        _ticketPromptOpen = false;
+        _authError = 'The Windows ticket field could not be opened. Try again.';
+        if (!_foreground) _clearInvitation();
+      });
+    }
   }
 
   @override
@@ -208,7 +253,7 @@ class _AgencyScreenState extends State<AgencyScreen>
         onInvalidated: _sessionInvalidated,
       ));
   void _submitInvitation() {
-    if (!_enteringInvitation || _signing) return;
+    if (!_enteringInvitation || _signing || _ticketPromptOpen) return;
     try {
       final invitation = EnrollmentInvitation(_enrollmentId.text, _ticket.text);
       unawaited(_signIn(invitation: invitation));
@@ -696,15 +741,26 @@ class _AgencyScreenState extends State<AgencyScreen>
             decoration: const InputDecoration(labelText: 'Enrollment ID'),
           ),
           const SizedBox(height: 12),
-          TextField(
-            controller: _ticket,
-            obscureText: true,
-            autocorrect: false,
-            enableSuggestions: false,
-            enableIMEPersonalizedLearning: false,
-            autofillHints: null,
-            decoration: const InputDecoration(labelText: 'Single-use ticket'),
-          ),
+          if (defaultTargetPlatform == TargetPlatform.windows)
+            OutlinedButton.icon(
+              onPressed: _ticketPromptOpen ? null : _enterWindowsTicket,
+              icon: const Icon(Icons.lock_outline),
+              label: Text(
+                _ticket.text.isEmpty
+                    ? 'Enter single-use ticket'
+                    : 'Replace single-use ticket',
+              ),
+            )
+          else
+            TextField(
+              controller: _ticket,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              autofillHints: null,
+              decoration: const InputDecoration(labelText: 'Single-use ticket'),
+            ),
         ],
         const SizedBox(height: 12),
         Wrap(
@@ -713,7 +769,7 @@ class _AgencyScreenState extends State<AgencyScreen>
           children: [
             if (_enteringInvitation) ...[
               FilledButton(
-                onPressed: _submitInvitation,
+                onPressed: _ticketPromptOpen ? null : _submitInvitation,
                 child: const Text('Enroll with browser'),
               ),
               OutlinedButton(

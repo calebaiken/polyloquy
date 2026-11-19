@@ -54,6 +54,18 @@ END
 // remains consistent on all systems.
 IDI_APP_ICON            ICON                    "resources\\app_icon.ico"
 
+IDD_ENROLLMENT_TICKET DIALOGEX 0, 0, 250, 86
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Enrollment ticket"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "&Single-use enrollment ticket",IDC_TICKET_LABEL,10,9,230,10
+    EDITTEXT        IDC_ENROLLMENT_TICKET,10,23,230,15,ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT           "Enter the 43-character ticket supplied by your agency.",-1,10,43,230,13
+    DEFPUSHBUTTON   "&Continue",IDOK,121,63,57,15,WS_TABSTOP | WS_DISABLED
+    PUSHBUTTON      "Cancel",IDCANCEL,183,63,57,15
+END
+
 
 /////////////////////////////////////////////////////////////////////////////
 //

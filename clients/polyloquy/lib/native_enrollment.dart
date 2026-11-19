@@ -18,8 +18,11 @@ bool hasBindingJsonType(HttpHeaders headers) {
 class EnrollmentInvitation {
   final String id, ticket;
 
+  static bool validTicket(String value) =>
+      value.length == 43 && _ticket.hasMatch(value);
+
   EnrollmentInvitation(this.id, this.ticket) {
-    if (!isAgencyUuid(id) || ticket.length != 43 || !_ticket.hasMatch(ticket)) {
+    if (!isAgencyUuid(id) || !validTicket(ticket)) {
       throw const AuthFailure('Check the enrollment ID and single-use ticket.');
     }
   }

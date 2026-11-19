@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyloquy/main.dart';
 import 'package:polyloquy/agency_pairing.dart';
@@ -56,6 +57,114 @@ void main() {
   const enrollmentId = '55555555-5555-4555-8555-555555555555';
   const ticket = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG';
   Finder field(String label) => find.widgetWithText(TextField, label);
+
+  const windowsTicketChannel = MethodChannel('app.polyloquy/secure_input');
+  void nativeDialog(Future<String?> Function() reply) {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(windowsTicketChannel, (call) async {
+      expect(call.method, 'enrollmentTicket');
+      expect(call.arguments, isNull);
+      return reply();
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(windowsTicketChannel, null),
+    );
+  }
+
+  Future<void> press(WidgetTester tester, String label) async {
+    final button = find.text(label);
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'Windows keeps the ticket out of the Flutter fields and waits for explicit browser enrollment',
+    (tester) async {
+      final session = _PendingEnrollment();
+      final replies = <String?>[ticket, null, ticket];
+      nativeDialog(() async => replies.removeAt(0));
+      await tester.pumpWidget(PolyloquyApp(sessionFactory: (_) => session));
+      await tester.enterText(
+        field('Private agency setup'),
+        jsonEncode(pairingFixture().toJson()),
+      );
+      await press(tester, 'Use enrollment invitation');
+      await tester.enterText(field('Enrollment ID'), enrollmentId);
+      expect(field('Single-use ticket'), findsNothing);
+      await press(tester, 'Enter single-use ticket');
+      expect(find.text(ticket, skipOffstage: false), findsNothing);
+      await press(tester, 'Replace single-use ticket');
+      expect(find.text('Enter single-use ticket'), findsOneWidget);
+      await press(tester, 'Enter single-use ticket');
+      expect(session.attempts, isEmpty);
+      await press(tester, 'Enroll with browser');
+      expect(session.attempts.single.ticket, ticket);
+      expect(session.attempts.single.id, enrollmentId);
+      expect(find.text('Replace single-use ticket'), findsNothing);
+      session.outcome.completeError(
+        const AuthFailure('synthetic browser outcome'),
+      );
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows retains only its own prompt through an inactive view and ignores a result from an older form',
+    (tester) async {
+      var pending = Completer<String?>();
+      nativeDialog(() => pending.future);
+      await tester.pumpWidget(const PolyloquyApp());
+      await press(tester, 'Use enrollment invitation');
+      await press(tester, 'Enter single-use ticket');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      pending.complete(ticket);
+      await tester.pumpAndSettle();
+      expect(find.text('Replace single-use ticket'), findsOneWidget);
+
+      pending = Completer<String?>();
+      await press(tester, 'Replace single-use ticket');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      await press(tester, 'Use enrollment invitation');
+      pending.complete(ticket);
+      await tester.pumpAndSettle();
+      expect(find.text('Enter single-use ticket'), findsOneWidget);
+      expect(find.text('Replace single-use ticket'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows reports native dialog failure without displaying its payload or using a Flutter ticket field',
+    (tester) async {
+      nativeDialog(
+        () async => throw PlatformException(code: 'fixture', message: ticket),
+      );
+      await tester.pumpWidget(const PolyloquyApp());
+      await press(tester, 'Use enrollment invitation');
+      await press(tester, 'Enter single-use ticket');
+      expect(
+        find.textContaining('Windows ticket field could not be opened'),
+        findsOneWidget,
+      );
+      expect(find.text(ticket, skipOffstage: false), findsNothing);
+      expect(field('Single-use ticket'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
 
   Future<TextEditingController> enterInvitation(WidgetTester tester) async {
     final open = find.text('Use enrollment invitation');
