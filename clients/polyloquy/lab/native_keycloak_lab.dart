@@ -34,6 +34,8 @@ class Fixture {
   final Map<String, dynamic> config;
   final String role, operation, root;
   Fixture(this.config, this.role, this.operation, this.root);
+  bool get checksRefreshLoss =>
+      operation == 'refresh_ack_loss' || operation == 'ack_restart';
 
   AgencyPairing pairing() {
     final setup = Map<String, dynamic>.from(config['pairings'][role]);
@@ -205,6 +207,31 @@ class AuditStore implements CredentialStore {
     'closes': closes,
     'phases': phases,
   };
+
+  Future<void> confirmRotatingMarker(
+    AgencyPairing pairing,
+    bool signedIn,
+  ) async {
+    final value = await read();
+    require(value != null, 'missing_rotating_marker');
+    final marker = jsonDecode(value!) as Map;
+    final binding = marker['pairing'];
+    final expected = pairing.toJson();
+    require(
+      !signedIn &&
+          marker.length == 3 &&
+          marker['version'] == 1 &&
+          marker['phase'] == 'rotating' &&
+          binding is Map &&
+          binding.length == expected.length &&
+          expected.entries.every((entry) => binding[entry.key] == entry.value),
+      'rotating_marker_binding',
+    );
+    frame('rotating_marker_confirmed', {
+      'signedIn': signedIn,
+      'bindingMatches': true,
+    });
+  }
 }
 
 class AuditDriver implements AuthDriver {
@@ -252,6 +279,12 @@ class AuditDriver implements AuthDriver {
     frame('driver_entry', {'operation': 'refresh'});
     final result = await inner.refresh(refreshToken);
     accepted(result, previous: refreshToken);
+    if (fixture.role == 'pending' && fixture.operation == 'refresh_ack_loss') {
+      throw const AuthFailure(
+        'Test fixture withheld the validated refresh result from the session.',
+        'sdk_refresh_ack_lost',
+      );
+    }
     return result;
   }
 
@@ -322,6 +355,8 @@ Future<void> main() async {
             'hold',
             'compete',
             'pending_cut',
+            'refresh_ack_loss',
+            'ack_restart',
             'logout',
             'admit',
             'reconnect',
@@ -331,6 +366,10 @@ Future<void> main() async {
       'fixture_contract',
     );
     fixture = Fixture(config, role, operation, root);
+    require(
+      !fixture.checksRefreshLoss || role == 'pending',
+      'pending_role_required',
+    );
     frame('start', {
       'role': role,
       'operation': operation,
@@ -350,7 +389,17 @@ Future<void> main() async {
     session = NativeSession(
       audit,
       testLoopback: true,
+      probe: selected.checksRefreshLoss
+          ? (_, _, {bool revoke = false}) async {
+              frame('unexpected_agency_probe');
+              throw StateError('unexpected_agency_probe');
+            }
+          : null,
       driverFactory: (pairing) {
+        if (operation == 'ack_restart') {
+          frame('unexpected_driver_request');
+          throw StateError('unexpected_driver_request');
+        }
         final driver = AuditDriver(
           NativeOidcDriver(
             pairing,
@@ -378,7 +427,10 @@ Future<void> main() async {
     } else {
       await session.restore();
     }
-    require(session.signedIn, 'session_not_admitted');
+    require(
+      !selected.checksRefreshLoss && session.signedIn,
+      'unexpected_session_state',
+    );
     frame('session_admitted');
     api = AgencyApi.secure(session);
     final state = await api.request('/api/state') as Map;
@@ -515,6 +567,16 @@ Future<void> main() async {
     exitCode = 0;
   } on AuthFailure catch (error) {
     frame('auth_refused', {'code': error.code ?? 'auth_failure'});
+    if (fixture?.checksRefreshLoss == true) {
+      try {
+        await audit!.confirmRotatingMarker(
+          fixture!.pairing(),
+          session!.signedIn,
+        );
+      } catch (_) {
+        frame('probe_refused', {'code': 'fixture_or_runtime_failure'});
+      }
+    }
   } catch (_) {
     frame('probe_refused', {'code': 'fixture_or_runtime_failure'});
   } finally {

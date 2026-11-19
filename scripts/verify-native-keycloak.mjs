@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { nativeKeycloakPolicy as policy } from './native-keycloak-policy.mjs';
-import { validateNativeLabFrame } from './native-keycloak-frames.mjs';
+import { validateNativeLabFrame, validateRefreshAckPhase } from './native-keycloak-frames.mjs';
 import { nativeLabEnvironment } from './native-keycloak-env.mjs';
 import {validateBackendCorrespondence,validateCompiledProbeReceipt,inspectFrozenFiles} from './native-keycloak-correspondence.mjs';
 import {NativeStartupBudget} from './native-keycloak-startup.mjs';
@@ -48,7 +48,7 @@ ensure(options['backend-receipt']&&/^[a-f0-9]{64}$/.test(options['backend-receip
 const flutter = realpathSync(options['flutter-root']);
 const runId = randomUUID(), folder = join(app, 'docs/local', `native-keycloak-run-${runId}`);
 mkdirSync(folder);
-const report = { runId, baseRevision: null, scope: 'Actual SDK/Keycloak/PostgreSQL/Windows test targets; form bridge, no installed browser or cross-device release acceptance', policy, spawns: [], resources: [], cases: [], requiredLedger: Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`NK${String(i + 1).padStart(2, '0')}`, { result: 'NOT_RUN', observations: [] }])), status: 'IN_PROGRESS', limitations: ['System-browser/installed Windows NOT_RUN', 'iPhone NOT_RUN', 'Linux NOT_RUN', 'IdP client/session retirement NOT_RUN', 'Live refresh lost-response cut NOT_RUN', 'Shared-SSO retirement isolation NOT_RUN', 'Session root SQL aggregate absence NOT_RUN', 'OS listener/network-isolation readback NOT_RUN'], cleanup: 'NOT_STARTED' };
+const report = { runId, baseRevision: null, scope: 'Actual SDK/Keycloak/PostgreSQL/Windows test targets; form bridge, no installed browser or cross-device release acceptance', policy, spawns: [], resources: [], cases: [], requiredLedger: Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`NK${String(i + 1).padStart(2, '0')}`, { result: 'NOT_RUN', observations: [] }])), status: 'IN_PROGRESS', limitations: ['System-browser/installed Windows NOT_RUN', 'iPhone NOT_RUN', 'Linux NOT_RUN', 'IdP client/session retirement NOT_RUN', 'Wire-level refresh response loss NOT_RUN', 'Shared-SSO retirement isolation NOT_RUN', 'Session root SQL aggregate absence NOT_RUN', 'OS listener/network-isolation readback NOT_RUN'], cleanup: 'NOT_STARTED' };
 const children = new Set(), binaryHashes = new Map();
 let fixture, wrapper, runtimeRoot, clientConfig, clientLauncher, artifactRefused = false, fixtureSetupAttempted = false;
 const save = () => { fixture?.guardArtifact(report); writeFileSync(join(folder, 'report.json'), JSON.stringify(report, null, 2) + '\n'); };
@@ -527,6 +527,18 @@ try {
         const nonceControl = await phase('nonce', 'login_control', 'nonce-correct-control'), ownerControl = await phase('owner', 'login_control', 'owner-correct-control');
         check('NK09-refusal', nonce.events.some(e => e.event === 'auth_refused' && e.code === 'browser_authorization') && owner.events.some(e => e.event === 'auth_refused' && e.code === 'signed_token_validation') && !nonce.events.some(e => e.event === 'session_admitted') && !owner.events.some(e => e.event === 'session_admitted') && nonce.providerTokenStatuses[0] === 200 && owner.providerTokenStatuses[0] === 200 && ['nonce', 'owner'].every(role => fixture.report.checks.filter(c => c.role === role && c.browserReference === 'COMPLETED').length === 2) && nonceControl.events.some(e => e.event === 'session_admitted') && ownerControl.events.some(e => e.event === 'session_admitted'), { predicateAttribution: 'Real provider200 and completed callback; single mutation and corrected controls on the same registrations. Final attribution awaits independent review.' });
         await phase('pending', 'login', 'pending-login');
+        const ackLoss = await phase('pending', 'refresh_ack_loss', 'pending-ack-loss', false);
+        ensure(validateRefreshAckPhase(ackLoss, 'loss'), 'SDK_REFRESH_ACK_LOSS_UNCONFIRMED');
+        const ackRestart = await phase('pending', 'ack_restart', 'pending-ack-restart', false);
+        ensure(validateRefreshAckPhase(ackRestart, 'restart', ackLoss), 'SDK_REFRESH_ACK_RESTART_UNCONFIRMED');
+        const freshLogin = await phase('pending', 'login', 'pending-fresh-login');
+        check('NK10-sdk-refresh-ack-loss', validateRefreshAckPhase(freshLogin, 'login', ackRestart), {
+            fault: 'Validated SDK refresh result withheld before the session could persist it',
+            refreshPostStatuses: ackLoss.providerTokenStatuses,
+            coldRestartTokenPosts: ackRestart.providerTokenPosts,
+            freshLoginPostStatuses: freshLogin.providerTokenStatuses,
+            wireLevelResponseLoss: 'NOT_RUN',
+        });
         const beforeCut = await wire();
         const cut = await client('pending', 'pending_cut', 'pending-cut');
         await cut.event(e => e.event === 'barrier' && e.name === 'pending_before_refresh');
