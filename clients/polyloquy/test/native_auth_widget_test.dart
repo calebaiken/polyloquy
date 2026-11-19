@@ -31,7 +31,131 @@ class _RevokedOnRead extends NativeSession {
   }
 }
 
+class _PendingEnrollment extends NativeSession {
+  _PendingEnrollment() : super(MemoryCredentials());
+
+  final outcome = Completer<void>();
+  final attempts = <({String pairing, String id, String ticket})>[];
+
+  @override
+  Future<void> enroll(
+    AgencyPairing pairing, {
+    required String enrollmentId,
+    required String ticket,
+  }) {
+    attempts.add((
+      pairing: pairing.namespace,
+      id: enrollmentId,
+      ticket: ticket,
+    ));
+    return outcome.future;
+  }
+}
+
 void main() {
+  const enrollmentId = '55555555-5555-4555-8555-555555555555';
+  const ticket = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG';
+  Finder field(String label) => find.widgetWithText(TextField, label);
+
+  Future<TextEditingController> enterInvitation(WidgetTester tester) async {
+    final open = find.text('Use enrollment invitation');
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    final idField = field('Enrollment ID');
+    final ticketField = field('Single-use ticket');
+    await tester.ensureVisible(idField);
+    await tester.enterText(idField, enrollmentId);
+    await tester.ensureVisible(ticketField);
+    await tester.enterText(ticketField, ticket);
+    final input = tester.widget<TextField>(ticketField);
+    expect(input.obscureText, isTrue);
+    expect(input.enableIMEPersonalizedLearning, isFalse);
+    expect(input.enableSuggestions, isFalse);
+    expect(input.autofillHints, isNull);
+    return input.controller!;
+  }
+
+  testWidgets(
+    'enrollment submits once and clears the ticket before browser completion',
+    (tester) async {
+      final session = _PendingEnrollment();
+      await tester.pumpWidget(PolyloquyApp(sessionFactory: (_) => session));
+      final pairing = pairingFixture();
+      await tester.enterText(
+        field('Private agency setup'),
+        jsonEncode(pairing.toJson()),
+      );
+      final controller = await enterInvitation(tester);
+      final submit = find.widgetWithText(FilledButton, 'Enroll with browser');
+      await tester.ensureVisible(submit);
+      final submitAgain = tester.widget<FilledButton>(submit).onPressed!;
+      await tester.tap(submit);
+      submitAgain();
+      await tester.pumpAndSettle();
+      expect(controller.text, isEmpty);
+      expect(field('Single-use ticket'), findsNothing);
+      expect(session.attempts, [
+        (pairing: pairing.namespace, id: enrollmentId, ticket: ticket),
+      ]);
+      session.outcome.completeError(const AuthFailure(ticket));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Enrollment could not be confirmed'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(ticket), findsNothing);
+      expect(find.text('Sign in with browser'), findsOneWidget);
+      expect(session.attempts.length, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'invalid input, cancellation, backgrounding, and disposal clear ticket entry',
+    (tester) async {
+      var factories = 0;
+      await tester.pumpWidget(
+        PolyloquyApp(
+          sessionFactory: (_) {
+            factories++;
+            return _PendingEnrollment();
+          },
+        ),
+      );
+      final invalid = await enterInvitation(tester);
+      await tester.enterText(field('Enrollment ID'), 'invalid');
+      await tester.ensureVisible(find.text('Enroll with browser'));
+      await tester.tap(find.text('Enroll with browser'));
+      await tester.pumpAndSettle();
+      expect(invalid.text, isEmpty);
+      expect(
+        find.text('Check the enrollment ID and single-use ticket.'),
+        findsOneWidget,
+      );
+
+      final canceled = await enterInvitation(tester);
+      await tester.ensureVisible(find.text('Cancel enrollment'));
+      await tester.tap(find.text('Cancel enrollment'));
+      await tester.pumpAndSettle();
+      expect(canceled.text, isEmpty);
+      expect(field('Single-use ticket'), findsNothing);
+
+      final backgrounded = await enterInvitation(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(backgrounded.text, isEmpty);
+      expect(field('Single-use ticket'), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      final disposed = await enterInvitation(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(disposed.text, isEmpty);
+      expect(factories, 0);
+    },
+  );
+
   testWidgets(
     'data-load session invalidation cannot leave a signed-in success notice',
     (tester) async {

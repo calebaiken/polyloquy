@@ -6,6 +6,7 @@ import 'agency_api.dart';
 import 'agency_model.dart';
 import 'agency_pairing.dart';
 import 'native_credential_store.dart';
+import 'native_enrollment.dart';
 import 'native_session.dart';
 
 void main() => runApp(const PolyloquyApp());
@@ -70,6 +71,9 @@ class _AgencyScreenState extends State<AgencyScreen>
   final origin = TextEditingController(text: 'http://127.0.0.1:4317');
   final draft = TextEditingController();
   final setup = TextEditingController();
+  final _enrollmentId = TextEditingController();
+  final _ticket = TextEditingController();
+  bool _enteringInvitation = false;
   NativeSession? _native;
   bool _signing = false;
   String _authError = '', _authNotice = '';
@@ -99,6 +103,15 @@ class _AgencyScreenState extends State<AgencyScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) unawaited(model.foreground());
+    if (state != AppLifecycleState.resumed && _enteringInvitation) {
+      setState(_clearInvitation);
+    }
+  }
+
+  void _clearInvitation() {
+    _enrollmentId.clear();
+    _ticket.clear();
+    _enteringInvitation = false;
   }
 
   @override
@@ -108,6 +121,9 @@ class _AgencyScreenState extends State<AgencyScreen>
     model.dispose();
     _authAction++;
     unawaited(_native?.dispose().catchError((Object _) {}));
+    _clearInvitation();
+    _enrollmentId.dispose();
+    _ticket.dispose();
     setup.dispose();
     origin.dispose();
     draft.dispose();
@@ -165,13 +181,36 @@ class _AgencyScreenState extends State<AgencyScreen>
         nativeCredentialStore(),
         onInvalidated: _sessionInvalidated,
       ));
-  Future<void> _signIn({bool resume = false}) async {
+  void _submitInvitation() {
+    if (!_enteringInvitation || _signing) return;
+    try {
+      final invitation = EnrollmentInvitation(_enrollmentId.text, _ticket.text);
+      unawaited(_signIn(invitation: invitation));
+    } on AuthFailure {
+      setState(() {
+        _clearInvitation();
+        _authError = 'Check the enrollment ID and single-use ticket.';
+      });
+      _showAuthFeedback(_authAction);
+    }
+  }
+
+  Future<void> _signIn({
+    bool resume = false,
+    EnrollmentInvitation? invitation,
+  }) async {
+    if (_signing || model.busy || _native?.busy == true) return;
     final action = ++_authAction;
     setState(() {
+      _clearInvitation();
       _signing = true;
       _authError = '';
       _authNotice = '';
-      _authStatus = resume ? 'Restoring the protected agency session…' : 'Signing in with your browser… Complete the browser step, or cancel below.';
+      _authStatus = resume
+          ? 'Restoring the protected agency session…'
+          : invitation != null
+          ? 'Enrolling this installation. Complete sign-in in your browser.'
+          : 'Signing in with your browser… Complete the browser step, or cancel below.';
     });
     _showAuthFeedback(action);
     try {
@@ -179,6 +218,12 @@ class _AgencyScreenState extends State<AgencyScreen>
       final session = _nativeSession();
       if (resume) {
         await session.restore();
+      } else if (invitation != null) {
+        await session.enroll(
+          pairing!,
+          enrollmentId: invitation.id,
+          ticket: invitation.ticket,
+        );
       } else {
         await session.login(pairing!);
       }
@@ -199,7 +244,9 @@ class _AgencyScreenState extends State<AgencyScreen>
     } catch (error) {
       if (mounted && action == _authAction) {
         setState(
-          () => _authError = error is AuthFailure
+          () => _authError = invitation != null
+              ? 'Enrollment could not be confirmed. Check your agency setup and use Sign in with browser to see whether this installation was enrolled.'
+              : error is AuthFailure
               ? error.message
               : 'Sign-in unavailable. Check your setup and unlock your device.',
         );
@@ -215,6 +262,7 @@ class _AgencyScreenState extends State<AgencyScreen>
   Future<void> _signOut() async {
     final action = ++_authAction;
     setState(() {
+      _clearInvitation();
       _signing = true;
       _authError = '';
       _authNotice = '';
@@ -590,24 +638,65 @@ class _AgencyScreenState extends State<AgencyScreen>
           ),
         if (_native?.signedIn == true)
           Text('Signed in · ${_native!.pairing.origin.host}'),
+        if (_enteringInvitation) ...[
+          const SizedBox(height: 12),
+          TextField(
+            controller: _enrollmentId,
+            autocorrect: false,
+            enableSuggestions: false,
+            enableIMEPersonalizedLearning: false,
+            decoration: const InputDecoration(labelText: 'Enrollment ID'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ticket,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            enableIMEPersonalizedLearning: false,
+            autofillHints: null,
+            decoration: const InputDecoration(labelText: 'Single-use ticket'),
+          ),
+        ],
         const SizedBox(height: 12),
         Wrap(
           spacing: 12,
           runSpacing: 8,
           children: [
-            if (_native?.signedIn != true)
+            if (_enteringInvitation) ...[
+              FilledButton(
+                onPressed: _submitInvitation,
+                child: const Text('Enroll with browser'),
+              ),
+              OutlinedButton(
+                onPressed: () => setState(_clearInvitation),
+                child: const Text('Cancel enrollment'),
+              ),
+            ],
+            if (_native?.signedIn != true && !_enteringInvitation)
               FilledButton(
                 onPressed: _signing || model.busy || _native?.busy == true
                     ? null
                     : () => _signIn(),
                 child: const Text('Sign in with browser'),
               ),
-            if (_native?.signedIn != true)
+            if (_native?.signedIn != true && !_enteringInvitation)
               OutlinedButton(
                 onPressed: _signing || model.busy || _native?.busy == true
                     ? null
                     : () => _signIn(resume: true),
                 child: const Text('Resume saved agency'),
+              ),
+            if (_native?.signedIn != true && !_enteringInvitation)
+              OutlinedButton(
+                onPressed: _signing || model.busy || _native?.busy == true
+                    ? null
+                    : () => setState(() {
+                        _authError = '';
+                        _authNotice = '';
+                        _enteringInvitation = true;
+                      }),
+                child: const Text('Use enrollment invitation'),
               ),
             if (_native != null)
               OutlinedButton(
@@ -662,6 +751,7 @@ class _AgencyScreenState extends State<AgencyScreen>
                       _native?.busy == true
                   ? null
                   : () async {
+                      if (_enteringInvitation) setState(_clearInvitation);
                       try {
                         await model.connect(origin.text.trim());
                       } catch (error) {
@@ -757,7 +847,10 @@ class _AgencyScreenState extends State<AgencyScreen>
     ),
     bottomNavigationBar: NavigationBar(
       selectedIndex: tab,
-      onDestinationSelected: (value) => setState(() => tab = value),
+      onDestinationSelected: (value) => setState(() {
+        if (tab != value && _enteringInvitation) _clearInvitation();
+        tab = value;
+      }),
       destinations: const [
         NavigationDestination(
           icon: Icon(Icons.forum_outlined),

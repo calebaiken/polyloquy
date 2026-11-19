@@ -4,7 +4,7 @@ This is an E1 implementation increment for the shared Flutter source. It connect
 
 ## Trusted initial setup
 
-An operator must already have created the owner binding, constrained per-installation Keycloak public client and corresponding active local device grant through the approved trusted administration path. This increment exports an existing grant; it does not implement invitation-based enrollment, create clients, consume bootstrap authority, recover the owner or activate remote networking.
+Use this path for an installation that already has an active grant. An operator must first create the owner binding and the constrained per-installation Keycloak public client through the trusted administration path.
 
 On the agency host, create a local JSON input containing only these four fields:
 
@@ -29,6 +29,22 @@ The helper opens a read-only, consistent SQLite snapshot, requires the current s
 
 Choose **Sign in with browser**. The client requires authorization code with S256, state/nonce, exact callback, fixed issuer/endpoints, RS256, the exact owner and installation, API audience and MFA assurance. It verifies the authenticated agency session's agency/epoch/account/workspace binding before storing an active session. Provider keys and confidential server introspection credentials stay on the server.
 
+## Enroll a new installation
+
+This path requires the opt-in server enrollment adapters and a ready invitation from an enrolled owner. See [owner enrollment](E1_ENROLLMENT_HTTP.md). Ordinary server startup still leaves provider registration administration disabled.
+
+On the agency host, pass the same export command a JSON file containing the trusted agency origin and the ready enrollment ID.
+
+```json
+{"origin":"https://agency.example.invalid","enrollmentId":"77777777-7777-4777-8777-777777777777"}
+```
+
+The exporter reads the platform, callback and client ID from that reservation. It checks the inviter's active grant, the current agency binding and the reservation's expiry. Transfer the resulting public setup through a trusted channel. Deliver the single-use ticket separately using the owner's delivery endpoint.
+
+On the new installation, paste the setup into **Private agency setup**, select **Use enrollment invitation**, enter the ID and ticket, and select **Enroll with browser**. Complete owner authentication in the system browser. The app sends one claim to the trusted agency, verifies its receipt against an ordinary authenticated device session, then saves the refresh token to protected storage. The ticket stays in memory during the attempt.
+
+If the connection is lost after submission and before response headers arrive, the app checks the ordinary session once. That check establishes whether the installation currently has access. Ticket consumption can be confirmed through the owner's enrollment status. When the app cannot confirm the session, use **Sign in with browser** with the same setup to check access again. An expired or retired invitation requires operator attention.
+
 ## Session ownership and uncertainty
 
 The Windows backend uses a fixed per-user generic Credential Manager item through pinned `win32`/`ffi`; a retained byte-range file lease excludes competing processes. The lease path comes from Windows' LocalAppData known-folder API. The iOS source uses one fixed nonsynchronizing, device-only-when-unlocked Keychain item and a native ownership lease. Its Swift/plugin/Keychain behavior has not been built or exercised on an Apple device. There is no file/preferences fallback.
@@ -47,4 +63,4 @@ Every normal request/event carries bearer and agency/epoch/workspace headers, wi
 
 Separate serial Flutter component files cover pairing, refresh/storage/lifecycle, transport, widgets, pinned-library signed OIDC over actual local HTTP and an independent Node/SQLite API process. An injected synthetic IdP and browser launcher are not actual Keycloak or system-browser acceptance. Mock Keychain channel tests do not execute Swift or Keychain. Synthetic Windows Credential Manager tests use separate random test items and remove them; no real owner item is accessed.
 
-The independent review and final receipts are recorded separately in `NATIVE_AUTH_REVIEW.md` after candidate freeze. Earlier failed analysis, fixture, package-resolution and process-cleanup attempts remain local negative evidence. The administrator repair helper is `scripts/repair-windows-toolchain.ps1`; the owner's intent to run it is not a successful repair. Windows C++ build/install/browser, iPhone signing/Keychain/callback, Linux deployment/recovery, production TLS/owner enrollment/recovery, persistent encrypted cache and full owner capabilities remain open until tested directly.
+The earlier authentication component has its own [independent review](NATIVE_AUTH_REVIEW.md). The November 18 Windows Release build from `e1c4e34` compiled and launched on the host. The enrollment changes in this branch have separate client and server test coverage. Installed Windows browser enrollment, iPhone signing and Keychain, Linux deployment and recovery, trusted transport, owner recovery, encrypted persistent cache and full owner workflows remain open.

@@ -46,7 +46,8 @@ synchronous success-send check. Copied JSON cannot substitute. Current full
 agency identity, active grant, expiry and live-introspection freshness are checked
 again before sending. A failed response never resets a consumed invitation.
 The new client reconciles an uncertain outcome through ordinary authenticated
-state; native pending setup and claim-before-protected-persist remain to be wired.
+state. The [native client enrollment path](NATIVE_AUTH.md#enroll-a-new-installation)
+exports ready setup and checks the active agency session before saving credentials.
 
 The application owns and closes its HTTP coordinators and ledger. Partial
 initialization failures run the same idempotent teardown, independently attempting
