@@ -12,4 +12,6 @@ The Windows-hosted client tests used the registration and claim API from the app
 
 The cross-process test used a synthetic signed identity service, a synthetic registration adapter, an injected login driver and an in-memory credential store. Installed browser sign-in, Windows Credential Manager in the installed flow, real provider administration, owner recovery, iPhone and Linux need their own acceptance runs.
 
+A subsequent Windows run repeated the claim against the same signed loopback API using a fresh Windows Credential Manager test item. A second session reopened the protected record and verified the binding. Local sign-out removed the item and a separate open confirmed its absence. Both this test and its in-memory control passed. The browser and identity provider were still synthetic. The unsigned 0.1.1 installer was tested separately through fresh installation, upgrade, native enrollment form interaction and uninstall. [Windows installer verification](../packaging/windows/README.md).
+
 The local evidence directory is `docs/local/native-claim-validation`. The independent receipt is `independent-review.json`, SHA-256 `e8c73265d510ee1963c2ad92aee613a3811c9eb6a6a2babaf0bb2533c25e772e`. The two initial independent probe setup failures are retained there.
