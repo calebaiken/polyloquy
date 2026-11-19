@@ -73,6 +73,14 @@ The executable authentication tests use real RSA signing/JOSE verification and r
 
 Required follow-ups before accepting E1: actual Keycloak/PostgreSQL owner creation/recovery and hardened realm/client configuration; real system-browser PKCE and redirect/state/nonce tests; refresh rotation/reuse/concurrency/lost-response handling; IdP session/client cleanup and backchannel logout; protected native credential/cache storage; native human/device audit links and exact stale-approval scenarios; HTTPS proxy deployment/load/backup/restore validation. Linux and iPhone evidence remain open by the user's instruction. This boundary is not authorization to expose the runtime publicly.
 
+## Local agency step for lost MFA
+
+Stop the agency service and set `FORUM_DATA_DIR` explicitly to the existing agency directory. Run `node --import tsx server/operator.ts recover-owner-mfa INPUT.json` from the project. Supply the existing `expectedAgencyId`, `expectedAccountId`, `expectedEpoch` UUIDs and the boolean `confirmRevokeAll` set to `true`. The command refuses an unbound, missing, already-owned or mismatched database.
+
+The transaction advances the agency epoch, revokes all active installation grants, retires all unconsumed invitations, and queues the existing per-installation provider cleanup. It preserves the bound owner, agency, workspace and conversation history. The JSON receipt reports the counts and the ID of an append-only `security.owner_mfa_recovery` event. Its `bindingSha256` is the lowercase SHA-256 digest of the compact UTF-8 JSON array `[issuer, subject]` using the existing owner binding. A retry of the same intent returns the original receipt while the resulting epoch still has zero active grants and zero pending invitations.
+
+Use this local receipt to verify the agency step. Provider session eviction, factor replacement, temporary administrator retirement, and fresh owner MFA each require separate confirmation. The database guards reject record changes through ordinary SQL. Protect the database file and its backups with operating-system access controls.
+
 ## Windows toolchain repair evidence
 
 The 2026-11-06 repair attempt against the existing Visual Studio Community2026 installation returned installer5007 because passive repair was not elevated. A normal RunAs launch then returned “The operation was canceled by the user.” Repair did not execute; no success or native-build acceptance is inferred. Raw operation/log receipts remain local. The prepared administrator repair helper preserves installer receipts, repairs the selected installation, ensures the Desktop C++ workload, and disables automatic restart. An administrator must approve/run it before Flutter doctor and a real Windows build can validate the repair.

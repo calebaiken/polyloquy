@@ -1,11 +1,13 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { inspectOwnerRecovery, readOwnerRecoveryIntent, recoverOwnerMfa } from './owner-recovery.js';
 import { Store } from './storage.js';
 import { bindOperatorDeviceClient, bootstrapOwner, enrollOperatorDevice, epochResetGuardSchema, inspectEpochResetTarget, resetSecurityEpoch, retryOperatorDeviceCleanup } from './security.js';
 
 // Trusted local/SSH administration only. The exclusive DB lock requires the service stopped.
 const [command,input,...extra]=process.argv.slice(2);
-if(extra.length||!['bootstrap-owner','enroll-device','bind-device-client','retry-device-cleanup','reset-epoch'].includes(command??''))throw new Error('Usage: operator bootstrap-owner|enroll-device|bind-device-client|retry-device-cleanup INPUT.json; operator reset-epoch INPUT.json|--confirm-revoke-all');
+if(extra.length||!['bootstrap-owner','enroll-device','bind-device-client','retry-device-cleanup','recover-owner-mfa','reset-epoch'].includes(command??''))throw new Error('Usage: operator bootstrap-owner|enroll-device|bind-device-client|retry-device-cleanup|recover-owner-mfa INPUT.json; operator reset-epoch INPUT.json|--confirm-revoke-all');
 const parseInput=()=>{
   if(!input||statSync(input).size>65536)throw new Error('A bounded local JSON input file is required');
   return JSON.parse(readFileSync(input,'utf8')) as unknown;
@@ -38,9 +40,15 @@ function readEpochResetGuard(path: string | undefined) {
 let store: Store | undefined;
 try{
   const guard = command === 'reset-epoch' && input !== '--confirm-revoke-all' ? readEpochResetGuard(input) : undefined;
-  store = new Store(resolve(process.env.FORUM_DATA_DIR ?? 'data', 'forum.sqlite'), true,
-    guard ? db => { inspectEpochResetTarget(db, guard); } : undefined);
-  if(command==='bootstrap-owner'){
+  if (command === 'recover-owner-mfa' && (!input || !process.env.FORUM_DATA_DIR?.trim()))
+    throw new Error('Explicit stopped agency and recovery intent required');
+  const recovery = command === 'recover-owner-mfa' ? readOwnerRecoveryIntent(input!) : undefined;
+  let inspectExisting: ((db: DatabaseSync) => void) | undefined;
+  if (guard) inspectExisting = db => { inspectEpochResetTarget(db, guard); };
+  if (recovery) inspectExisting = db => { inspectOwnerRecovery(db, recovery); };
+  store = new Store(resolve(process.env.FORUM_DATA_DIR ?? 'data', 'forum.sqlite'), true, inspectExisting);
+  if (recovery) console.log(JSON.stringify(recoverOwnerMfa(store, recovery)));
+  else if(command==='bootstrap-owner'){
     const raw=parseInput() as {issuer?:unknown};const issuer=new URL(String(raw.issuer));
     if(issuer.protocol!=='https:'||issuer.username||issuer.password||issuer.search||issuer.hash||String(raw.issuer)!==issuer.href||issuer.href.endsWith('/'))throw new Error('Owner issuer must be a canonical trusted HTTPS realm URL');
     console.log(JSON.stringify(bootstrapOwner(store,raw)));

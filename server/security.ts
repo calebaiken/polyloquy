@@ -19,7 +19,7 @@ export interface PendingOwnerProof {readonly purpose:'pending-enrollment'}
 const identityKey='agency-security-v1';
 const clientPattern=/^polyloquy-device-[a-zA-Z0-9_-]{16,80}$/;
 const denied=()=>new DomainError(401,'Authentication required or session unavailable');
-const agencyIdentitySchema=z.object({id:z.uuid(),protocolVersion:z.literal(1),epoch:z.uuid(),accountId:z.uuid(),workspaceId:z.uuid(),issuer:z.url(),subject:z.string().min(1).max(256)}).strict();
+export const agencyIdentitySchema=z.object({id:z.uuid(),protocolVersion:z.literal(1),epoch:z.uuid(),accountId:z.uuid(),workspaceId:z.uuid(),issuer:z.url(),subject:z.string().min(1).max(256)}).strict();
 const pendingTargetSchema=z.object({identity:agencyIdentitySchema,enrollmentId:z.uuid(),deviceId:z.uuid(),clientId:z.string().regex(clientPattern),idpClientId:z.uuid(),profileHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 
 /** Local operator bootstrap is never an unauthenticated HTTP capability. */

@@ -63,6 +63,31 @@ test('encrypted online backup restores WAL data and retires copied installation 
     } finally { restored.close(); }
     assert.equal(live.get<{id:string; body:string}>('settings', 'research')?.body, 'Newer source data');
     assert.equal(JSON.parse(String(live.db.prepare('SELECT data FROM security_devices WHERE id=?').get(device.id)?.data)).state, 'active');
+    await t.test('preserves the recovery audit across a second encrypted snapshot and restore', () => {
+      const intent = join(root, 'recovery-intent.json');
+      writeFileSync(intent, JSON.stringify({expectedAgencyId:owner.id, expectedAccountId:owner.accountId,
+        expectedEpoch:result.epoch, confirmRevokeAll:true}));
+      const recovered = new Store(join(out, 'forum.sqlite'));
+      try { enrollOperatorDevice(recovered, {clientId:'polyloquy-device-replacement_windows_001', label:'Replacement'}); }
+      finally { recovered.close(); }
+      const fence = spawnSync(process.execPath, ['--import', 'tsx', 'server/operator.ts', 'recover-owner-mfa', intent], {
+        env: {...process.env, FORUM_DATA_DIR:out}, encoding:'utf8', windowsHide:true,
+      });
+      assert.equal(fence.status, 0, fence.stderr);
+      const audit = JSON.parse(fence.stdout);
+      assert.equal(audit.revokedDevices, 1);
+      const after = join(root, 'after-recovery');
+      const receipt2 = operator(['capture', out, scratch, certificate, after]);
+      assert.equal(receipt2.epoch, audit.epoch);
+      const copy = join(root, 'audit-copy');
+      operator(['restore', join(after, 'agency.cms'), receipt2.sha256, certificate, key, owner.id, audit.epoch, copy]);
+      const db = new DatabaseSync(join(copy, 'forum.sqlite'));
+      try {
+        const row = db.prepare("SELECT data FROM events WHERE id=? AND type='security.owner_mfa_recovery'").get(audit.auditEventId);
+        assert.equal(JSON.parse(String(row?.data)).epoch, audit.epoch);
+        assert.throws(() => db.prepare('DELETE FROM events WHERE id=?').run(audit.auditEventId), /append-only/);
+      } finally { db.close(); }
+    });
     const refused = join(root, 'refused');
     await t.test('requires the independently retained ciphertext digest and exact binding', async () => {
       await assert.rejects(restoreAgency(archive, '0'.repeat(64), certificate, key, owner.id, owner.epoch, refused), /digest mismatch/);
