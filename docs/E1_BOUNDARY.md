@@ -65,6 +65,8 @@ The Windows recovery test took an online backup while committed discussion data 
 
 An independent run of the compiled operator passed 27 checks, including live-store ownership, missing and unrelated targets, the legacy reset command, a successful guarded reset and refusal of the repeated request. The local receipt is `docs/local/guarded-restore-review/compiled-operator-1.json`, SHA-256 `ecdf1e0f3ba2a9dff97b1507b20cd9650eac452b53be4dc183b2ea0bcd69ac6a`.
 
+The full backend regression subsequently passed 241/241 tests across all 29 registered files on Windows at `b8319f6bd348ba6ba98adc5d8588877e453ee2f5`. One serial command completed in 197.2 seconds with zero failed, skipped or cancelled tests. The post-run audit matched all 253 tracked file hashes and found zero remaining processes in the test job. The receipt SHA-256 is `abc78624080ca56c386d111729c3fcd4276085ea68035dfec3fc681a07dad530`, and the TAP log SHA-256 is `3f8bd51c38b395b1f7e6f9f47ad63af05f7fc04e788cc8866558148fe4cf95b0`.
+
 ## Verification scope and remaining work
 
 The executable authentication tests use real RSA signing/JOSE verification and real HTTP JWKS/introspection/SSE fixtures. They test the API implementation, not a running Keycloak realm. They cover signed-claim failures, wrong scope/binding, password-only assurance, live introspection mismatch/redirect/malformed/oversized/outage responses, revocation races, restart/downgrade refusal, MFA age, logout/restore, stream revocation/expiry/freshness and simulated slow-consumer aborts. The original85 tests remain in the full suite. Saved reports must identify their exact source manifest and final results.
