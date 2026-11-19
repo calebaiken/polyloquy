@@ -14,6 +14,7 @@ import { validateNativeLabFrame, validateRefreshAckPhase } from './native-keyclo
 import { nativeLabEnvironment } from './native-keycloak-env.mjs';
 import {validateBackendCorrespondence,validateCompiledProbeReceipt,inspectFrozenFiles} from './native-keycloak-correspondence.mjs';
 import {NativeStartupBudget} from './native-keycloak-startup.mjs';
+import {checkOwnerLogin} from './native-bootstrap-retirement.mjs';
 const exec = promisify(execFile), app = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // Quarkus request path excludes query parameters from the dedicated identity log.
 const accessLogPattern = 'NATIVE_HTTP %m %R %s';
@@ -34,9 +35,9 @@ async function ps(code) { const { stdout } = await exec('pwsh', ['-NoLogo', '-No
 const options = {};
 for (let index = 2; index < process.argv.length; index++) {
     const flag = process.argv[index];
-    ensure(['--execute', '--flutter-root', '--identity-archives', '--compiled-run', '--compiled-report-sha256','--backend-receipt','--backend-receipt-sha256'].includes(flag) && !Object.hasOwn(options, flag.slice(2)), 'arguments');
-    if (flag === '--execute')
-        options.execute = true;
+    ensure(['--execute', '--bootstrap-retirement', '--flutter-root', '--identity-archives', '--compiled-run', '--compiled-report-sha256','--backend-receipt','--backend-receipt-sha256'].includes(flag) && !Object.hasOwn(options, flag.slice(2)), 'arguments');
+    if (flag === '--execute' || flag === '--bootstrap-retirement')
+        options[flag.slice(2)] = true;
     else {
         const value = process.argv[++index];
         ensure(value && !value.startsWith('--'), 'arguments');
@@ -46,10 +47,12 @@ for (let index = 2; index < process.argv.length; index++) {
 ensure(process.platform === 'win32' && options['flutter-root'], 'explicit_windows_flutter_root');
 ensure(options['backend-receipt']&&/^[a-f0-9]{64}$/.test(options['backend-receipt-sha256']??''),'explicit_backend_receipt_and_hash');
 const flutter = realpathSync(options['flutter-root']);
+const bootstrapRetirement = options['bootstrap-retirement'] === true;
 const runId = randomUUID(), folder = join(app, 'docs/local', `native-keycloak-run-${runId}`);
 mkdirSync(folder);
 const report = { runId, baseRevision: null, scope: 'Actual SDK/Keycloak/PostgreSQL/Windows test targets; form bridge, no installed browser or cross-device release acceptance', policy, spawns: [], resources: [], cases: [], requiredLedger: Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`NK${String(i + 1).padStart(2, '0')}`, { result: 'NOT_RUN', observations: [] }])), status: 'IN_PROGRESS', limitations: ['System-browser/installed Windows NOT_RUN', 'iPhone NOT_RUN', 'Linux NOT_RUN', 'IdP client/session retirement NOT_RUN', 'Wire-level refresh response loss NOT_RUN', 'Shared-SSO retirement isolation NOT_RUN', 'Session root SQL aggregate absence NOT_RUN', 'OS listener/network-isolation readback NOT_RUN'], cleanup: 'NOT_STARTED' };
 const children = new Set(), binaryHashes = new Map();
+if (bootstrapRetirement) report.scenario = 'BOOTSTRAP_RETIREMENT';
 let fixture, wrapper, runtimeRoot, clientConfig, clientLauncher, artifactRefused = false, fixtureSetupAttempted = false;
 const save = () => { fixture?.guardArtifact(report); writeFileSync(join(folder, 'report.json'), JSON.stringify(report, null, 2) + '\n'); };
 save();
@@ -319,6 +322,7 @@ async function stopFixtureProcesses() {
 try {
     report.baseRevision = (await exec('git', ['rev-parse', 'HEAD'], { cwd: app, windowsHide: true })).stdout.trim();
     const files = ['scripts/verify-native-keycloak.mjs', 'scripts/native-keycloak-correspondence.mjs','scripts/native-keycloak-backend-v3.mjs','tests/native-keycloak-backend-v3.test.mjs','tests/native-keycloak-correspondence.test.mjs','scripts/native-keycloak-startup.mjs','scripts/native-keycloak-startup.ps1','tests/native-keycloak-startup.test.mjs','tests/native-keycloak-startup.test.ps1', 'tests/native-keycloak-postgres-archive.test.ps1', 'scripts/native-keycloak-env.mjs', 'scripts/native-keycloak-ownership.ps1', 'tests/native-keycloak-ownership.test.ps1', 'tests/native-keycloak-env.test.mjs', 'scripts/native-keycloak-fixture.mjs', 'scripts/native-keycloak-forms.mjs', 'tests/native-keycloak-forms.test.mjs', 'scripts/native-keycloak-policy.mjs', 'scripts/native-keycloak-frames.mjs', 'scripts/native-keycloak-sql.mjs', 'tests/native-keycloak-frames.test.mjs', 'tests/native-keycloak-sql.test.mjs', 'scripts/start-native-keycloak-lab.ps1', 'scripts/postgres-lab.mjs', 'scripts/keycloak-profile.mjs', 'scripts/export-native-setup.mjs', 'clients/polyloquy/lab/native_keycloak_lab.dart', 'clients/polyloquy/pubspec.lock'];
+    files.push('scripts/native-bootstrap-retirement.mjs', 'tests/native-bootstrap-retirement.test.mjs');
     function clientSources(dir){for(const file of readdirSync(join(app,dir),{withFileTypes:true})){const path=dir+'/'+file.name;if(file.isDirectory())clientSources(path);else if(path.endsWith('.dart'))files.push(path);}}
     clientSources('clients/polyloquy/lib');
     report.inputs = Object.fromEntries(files.map(file => [file, sha(join(app, file))]));
@@ -391,7 +395,7 @@ try {
         const wrapperExecutable=realpathSync((await ps('(Get-Command pwsh).Source')));
         binaryHashes.set(wrapperExecutable,sha(wrapperExecutable));
         await resource('provider_startup', policy.provider);
-        wrapper = ownedProcess(wrapperExecutable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(app, 'scripts/start-native-keycloak-lab.ps1'), '-JavaArchive', join(archives, 'jdk25.zip'), '-KeycloakArchive', join(archives, 'keycloak-26.8.2.zip'), '-PostgresArchive', join(archives, 'postgresql-18.6-5-windows-x64-binaries.zip'), '-CancellationFile', cancellationFile, '-NativeRunId', runId], { label: 'identity-wrapper', seconds: 1800, onDeadline: () => { writeFileSync(cancellationFile, 'Owned outer deadline\n'); void stopOwnedJava().catch(() => { }); }, environment: { ...env(), KC_HTTP_ACCESS_LOG_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_NAME: 'native-probe-http-access', KC_HTTP_ACCESS_LOG_FILE_SUFFIX: '.log', KC_HTTP_ACCESS_LOG_FILE_ROTATE: 'false', KC_HTTP_ACCESS_LOG_PATTERN: accessLogPattern } });
+        wrapper = ownedProcess(wrapperExecutable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(app, 'scripts/start-native-keycloak-lab.ps1'), '-JavaArchive', join(archives, 'jdk25.zip'), '-KeycloakArchive', join(archives, 'keycloak-26.8.2.zip'), '-PostgresArchive', join(archives, 'postgresql-18.6-5-windows-x64-binaries.zip'), '-CancellationFile', cancellationFile, '-NativeRunId', runId, ...(bootstrapRetirement ? ['-BootstrapRetirement'] : [])], { label: 'identity-wrapper', seconds: 1800, onDeadline: () => { writeFileSync(cancellationFile, 'Owned outer deadline\n'); void stopOwnedJava().catch(() => { }); }, environment: { ...env(), KC_HTTP_ACCESS_LOG_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_NAME: 'native-probe-http-access', KC_HTTP_ACCESS_LOG_FILE_SUFFIX: '.log', KC_HTTP_ACCESS_LOG_FILE_ROTATE: 'false', KC_HTTP_ACCESS_LOG_PATTERN: accessLogPattern } });
         const startup=new NativeStartupBudget({runId,wrapperPid:wrapper.child.pid,startedAtMs:wrapper.receipt.startedMonotonic,limits:policy.startup});
         report.startup={limits:policy.startup,observations:[],permits:[]};
         let ready = false;
@@ -474,7 +478,7 @@ try {
         writeFileSync(join(runtimeRoot, 'native-parent-binding.json'), JSON.stringify({ runId, wrapperPid: wrapper.child.pid }) + '\n');
         const { openNativeKeycloakFixture } = await import('./native-keycloak-fixture.mjs');
         fixtureSetupAttempted = true;
-        fixture = await openNativeKeycloakFixture({ bootstrapFile: join(runtimeRoot, 'bootstrap.json'), expectedRuntimeRoot: runtimeRoot, expectedWrapperPid: wrapper.child.pid, runId });
+        fixture = await openNativeKeycloakFixture({ bootstrapFile: join(runtimeRoot, 'bootstrap.json'), expectedRuntimeRoot: runtimeRoot, expectedWrapperPid: wrapper.child.pid, runId, bootstrapRetirement });
         const config = { kind: 'Disposable native Keycloak Windows lab', runId, pairings: fixture.pairings, fixtureControl: fixture.fixtureControl };
         clientConfig = config;
         const configFile = join(runtimeRoot, 'native-client-input.json');
@@ -485,6 +489,17 @@ try {
         clientLauncher = client;
         async function wire() { const lines = await accessBarrier(); return lines.filter(line => line.startsWith(`NATIVE_HTTP POST /realms/${fixture.realm}/protocol/openid-connect/token `)).map(line => Number(line.slice(-3))); }
         async function phase(role, operation, label, expectedSuccess = true) { const before = await wire(); const child = await client(role, operation, label); const result = await child.done; const after = await wire(); result.providerTokenPosts = after.length - before.length; result.providerTokenStatuses = after.slice(before.length); save(); ensure(result.code === (expectedSuccess ? 0 : 1) && !result.timedOut && !result.spawnError, 'UNEXPECTED_CLIENT_OUTCOME'); const entries = result.events.at(-1); ensure(entries?.event === 'end', 'CLIENT_FINAL_RECEIPT_MISSING'); ensure(result.providerTokenPosts === (entries.loginEntries + entries.refreshEntries), 'DRIVER_WIRE_COUNT_MISMATCH'); return result; }
+        if (bootstrapRetirement) {
+            const before = {...fixture.report.counters};
+            const first = await phase('A', 'login', 'bootstrap-owner-before');
+            check('BOOTSTRAP-OWNER-BEFORE', true, checkOwnerLogin(first, before, fixture.report.counters));
+            check('BOOTSTRAP-ADMIN-RETIRED', true, await fixture.retireBootstrap());
+            const after = {...fixture.report.counters};
+            const second = await phase('B', 'login', 'bootstrap-owner-after');
+            const renewed = checkOwnerLogin(second, after, fixture.report.counters);
+            const counts = await fixture.confirmBootstrapRetired();
+            check('BOOTSTRAP-OWNER-AFTER', true, {...renewed, sameBoundOwner:true, counts});
+        } else {
         const first = await phase('A', 'login', 'login-A');
         const write = first.events.find(e => e.event === 'api_write');
         ensure(write, 'AUTHENTICATED_WRITE_NOT_OBSERVED');
@@ -581,6 +596,7 @@ try {
         const outageResult = await outage.done;
         const afterOutage = await fixture.readback();
         check('NK04-provider-refusal', outageResult.code === 0 && outageResult.events.some(e => e.event === 'introspection_unavailable' && e.status === 401) && beforeOutage.counts.rooms === afterOutage.counts.rooms, { fault: 'Actual confidential introspection client disabled. Whole-IdP process crash NOT_RUN.' });
+        }
         report.status = 'PARTIAL_COMPONENT_CHECKS_COMPLETE';
     }
 }
@@ -611,7 +627,9 @@ finally {
         report.fixtureCleanup = 'UNCONFIRMED';
         process.exitCode = 1;
     }
-    if (fixture)
+    if (fixture && bootstrapRetirement)
+        report.bootstrapCleanup = {realmDisposition:fixture.report.realmDisposition, stages:fixture.report.cleanupSteps, status:fixture.report.cleanup, binding:fixture.report.bootstrapBinding};
+    if (fixture && !bootstrapRetirement)
         report.fixtureSql = { schema: fixture.report.sessionSchema, limits: fixture.report.sqlObserverLimits, before: fixture.report.sessionBefore, after: fixture.report.sessionAfter, proof: fixture.report.sessionProof, control: fixture.report.authSessionControl };
     if (wrapper) {
         try {

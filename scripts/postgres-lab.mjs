@@ -32,12 +32,39 @@ export function postgresLab(bootstrapPath) {
       child.stdin.on('error', () => {}); child.stdin.end(sql + '\n');
     });
   }
-  async function query(sql) {
-    const result = await execute(sql);
+  async function query(sql, overrides) {
+    const result = await execute(sql, overrides);
     ensure(result.ok, 'PostgreSQL readback failed; raw credential-bearing diagnostics suppressed');
     try { return JSON.parse(result.stdout); } catch { throw Error('Malformed PostgreSQL readback'); }
   }
   return {
+    async bootstrapCounts({runId, realm, ownerId, adminId}) {
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+      ensure([runId, ownerId, adminId].every(v => typeof v === 'string' && uuid.test(v)) &&
+        ownerId !== adminId && typeof realm === 'string' && realm.startsWith('polyloquy-e1-') &&
+        uuid.test(realm.slice('polyloquy-e1-'.length)), 'Refuse unbound bootstrap SQL identifiers');
+      // Master is a fresh per-run control, so global master row counts catch orphan
+      // client sessions even if the parent or user record was already removed.
+      return query(`WITH m AS (SELECT id FROM public.realm WHERE name='master'),
+     r AS (SELECT id FROM public.realm WHERE name='${realm}'),
+     a AS (SELECT id FROM public.user_entity WHERE realm_id IN(SELECT id FROM m)
+       AND id='${adminId}' AND username='polyloquy-bootstrap-${runId}' AND enabled),
+     o AS (SELECT id FROM public.user_entity WHERE realm_id IN(SELECT id FROM r)
+       AND id='${ownerId}' AND username='owner' AND enabled)
+SELECT json_build_object(
+  'masterRealms',(SELECT count(*) FROM m),
+  'masterUsers',(SELECT count(*) FROM public.user_entity WHERE realm_id IN(SELECT id FROM m)),
+  'temporaryUsers',(SELECT count(*) FROM a),
+  'markedTemporary',(SELECT count(*) FROM public.user_attribute WHERE user_id IN(SELECT id FROM a) AND name='is_temporary_admin' AND value='true'),
+  'adminSessions',(SELECT count(*) FROM public.offline_user_session WHERE realm_id IN(SELECT id FROM m) OR user_id='${adminId}'),
+  'masterClientSessions',(SELECT count(*) FROM public.offline_client_session WHERE realm_id IN(SELECT id FROM m) OR client_id IN(SELECT id FROM public.client WHERE realm_id IN(SELECT id FROM m))),
+  'ownerRealms',(SELECT count(*) FROM r),'owners',(SELECT count(*) FROM o),
+  'ownerOtp',(SELECT count(*) FROM public.credential WHERE user_id IN(SELECT id FROM o) AND type='otp'),
+  'ownerPasswords',(SELECT count(*) FROM public.credential WHERE user_id IN(SELECT id FROM o) AND type='password'))
+WHERE current_setting('transaction_read_only')='on' AND current_database()='polyloquy_identity_lab'
+AND current_user='polyloquy_identity' AND inet_server_addr()='127.0.0.1'::inet AND inet_server_port()=15432;`,
+        { PGOPTIONS:'-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=1000' });
+    },
     async clientSessionCounts(clientIds) {
       ensure(Array.isArray(clientIds)&&clientIds.length>=1&&clientIds.length<=16&&clientIds.every(id=>typeof id==='string'&&/^[a-f0-9-]{36}$/.test(id)), 'Refuse unbounded or malformed client-session readback');
       const rows=clientIds.map(id=>`('${id}')`).join(',');

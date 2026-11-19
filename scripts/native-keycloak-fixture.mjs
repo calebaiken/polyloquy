@@ -10,9 +10,10 @@ import { exportNativeSetup } from './export-native-setup.mjs';
 import { postgresLab } from './postgres-lab.mjs';
 import { nativeSessionSql } from './native-keycloak-sql.mjs';
 import { ownerOtpCredentialId, parseNativeLoginForm } from './native-keycloak-forms.mjs';
+import { retirementName, bootstrapBindingFlags, boundTemporaryId, checkBootstrapCounts } from './native-bootstrap-retirement.mjs';
 import { createApp } from '../dist/server/app.js';
 import { Store } from '../dist/server/storage.js';
-import { bootstrapOwner, enrollOperatorDevice } from '../dist/server/security.js';
+import { agencyIdentity, bootstrapOwner, enrollOperatorDevice } from '../dist/server/security.js';
 import { mock } from '../dist/server/providers/mock.js';
 const base = 'http://127.0.0.1:18181';
 const ensure = (condition, code) => {
@@ -36,13 +37,14 @@ ensure(totp('12345678901234567890', 1) === '287082', 'totp_reference');
  * Secrets remain in this closure; the native child receives public pairing plus
  * an explicitly separate private fixture-control capability, never an IdP/API secret.
  */
-export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntimeRoot, expectedWrapperPid, runId }) {
+export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntimeRoot, expectedWrapperPid, runId, bootstrapRetirement = false }) {
     ensure(process.platform === 'win32' && /^[a-f0-9-]{36}$/.test(runId), 'explicit_windows_run');
     const root = realpathSync(expectedRuntimeRoot), bootstrapPath = realpathSync(bootstrapFile);
     ensure(/^keycloak-postgres-runtime-[a-f0-9-]{36}$/.test(root.split(/[\\/]/).at(-1)) && dirname(bootstrapPath) === root, 'fresh_runtime_path');
     const within = file => { const path = realpathSync(file), tail = relative(root, path); ensure(tail && !tail.startsWith('..') && !isAbsolute(tail), 'fixture_path'); return path; };
     const credentials = JSON.parse(readFileSync(within(bootstrapPath), 'utf8'));
-    ensure(credentials.scope === 'Disposable loopback lab only; never a real owner credential' && credentials.username === 'polyloquy-local-test' && /^[a-f0-9]{64}$/.test(credentials.password), 'synthetic_bootstrap_only');
+    const expectedName = bootstrapRetirement ? retirementName(runId) : 'polyloquy-local-test';
+    ensure(credentials.scope === 'Disposable loopback lab only; never a real owner credential' && credentials.username === expectedName && /^[a-f0-9]{64}$/.test(credentials.password), 'synthetic_bootstrap_only');
     const processRecord = JSON.parse(readFileSync(within(join(root, 'process.json')), 'utf8'));
     const binding = JSON.parse(readFileSync(within(join(root, 'native-parent-binding.json')), 'utf8'));
     ensure(processRecord.wrapperPid === expectedWrapperPid && processRecord.postgresStarted === true && processRecord.version === keycloakVersion && binding.runId === runId && binding.wrapperPid === expectedWrapperPid, 'parent_runtime_binding');
@@ -58,6 +60,7 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
     let adminToken, adminUntil = 0, ownerId, otpSecret, enrolledOtpId, lastOtpStep = -1, createdRealm = false, runtime, bridge, closed = false, seedStore, loginBusy = false, closing, cleanupComplete = false, apiInternalId, realmId, sqlObserver;
     const counters = { adminRequests: 0, authorizations: 0, passwordPosts: 0, otpPosts: 0, callbackDeliveries: 0, badStateResponses: 0, nonceMutations: 0, bridgeRefusals: 0 };
     const report = { runId, realm, keycloakVersion, scope: 'Actual provider/Windows SDK fixture; injected HTTP forms, not OS browser/native installation', counters, checks: [], cleanup: 'NOT_ATTEMPTED' };
+    let retirementId, retirementAttempted = false, bootstrapIdentity;
     const originalMockInvoke = mock.invoke;
     let releaseMock;
     const mockGate = new Promise(ok => { releaseMock = ok; });
@@ -101,14 +104,80 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
         const text = Buffer.concat(parts).toString('utf8');
         return { status: response.status, headers: response.headers, text, json: () => JSON.parse(text) };
     }
-    async function renewAdmin() { const response = await request(`${base}/realms/master/protocol/openid-connect/token`, formPost({ grant_type: 'password', client_id: 'admin-cli', username: credentials.username, password: credentials.password })); ensure(response.status === 200, 'temporary_admin_login'); const token = response.json(); ensure(typeof token.access_token === 'string' && token.expires_in > 5, 'temporary_admin_response'); adminToken = remember(token.access_token); adminUntil = Date.now() + token.expires_in * 1000; }
+    async function renewAdmin(requestSubject = false) {
+        const grant = {grant_type:'password', client_id:'admin-cli', username:credentials.username, password:credentials.password};
+        if (requestSubject) grant.scope = 'openid';
+        const response = await request(base + '/realms/master/protocol/openid-connect/token', formPost(grant));
+        ensure(response.status === 200, 'temporary_admin_login');
+        const token = response.json();
+        ensure(typeof token.access_token === 'string' && token.expires_in > 5, 'temporary_admin_response');
+        adminToken = remember(token.access_token);
+        adminUntil = Date.now() + token.expires_in * 1000;
+    }
     async function admin(path, method = 'GET', body) {
+        ensure(!retirementAttempted, 'bootstrap_use_after_retirement');
         if (!adminToken || Date.now() > adminUntil - 30000)
             await renewAdmin();
         counters.adminRequests++;
         const response = await request(`${base}/admin/${path}`, { method, headers: { authorization: `Bearer ${adminToken}`, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
         ensure(response.status >= 200 && response.status < 300, 'fixture_admin_operation');
         return response.text ? response.json() : undefined;
+    }
+    function assertBoundOwner() {
+        const actual = agencyIdentity(runtime.store);
+        ensure(bootstrapIdentity && actual?.subject === ownerId && actual.issuer === issuer &&
+            ['accountId','id','epoch','workspaceId'].every(k => actual[k] === bootstrapIdentity[k]), 'bound_owner_changed');
+    }
+    async function retireBootstrap() {
+        ensure(bootstrapRetirement === true && !retirementAttempted && report.setupReady &&
+            enrolledOtpId && counters.otpPosts === 1 && counters.callbackDeliveries === 1, 'fixture_bootstrap_retirement_required');
+        assertBoundOwner();
+        await renewAdmin(true);
+        const retirementBearer = adminToken;
+        const found = await admin('realms/master/users?username=' + encodeURIComponent(expectedName) + '&exact=true');
+        ensure(Array.isArray(found) && found.length === 1 && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(found[0]?.id),
+            'single_temporary_master_account');
+        const detail = await admin('realms/master/users/' + found[0].id);
+        // The same bearer has just been accepted by this fixture's admin endpoint.
+        // Its claims are an additional identity cross-check; SQL verifies the marker.
+        ensure(adminToken === retirementBearer, 'bootstrap_bearer_changed');
+        const claims = JSON.parse(Buffer.from(retirementBearer.split('.')[1], 'base64url').toString('utf8'));
+        const view = await request(base + '/realms/master/protocol/openid-connect/userinfo',
+            {headers:{authorization:'Bearer ' + retirementBearer}});
+        const accepted = view.status === 200;
+        const userInfo = accepted ? view.json() : undefined;
+        const binding = {runId,username:credentials.username,found,detail,claims,ownerId,userInfo};
+        report.bootstrapBinding = {userInfoAccepted:accepted, ...bootstrapBindingFlags(binding)};
+        safeSave();
+        retirementId = boundTemporaryId(binding);
+        const args = {runId,realm,ownerId,adminId:retirementId};
+        report.bootstrapBefore = await pg.bootstrapCounts(args);
+        safeSave();
+        checkBootstrapCounts(report.bootstrapBefore, 'before');
+        retirementAttempted = true;
+        report.bootstrapRetirementIntent = 'ONE_RUN_OWNED_TEMPORARY_ACCOUNT';
+        safeSave();
+        let removed;
+        try {
+            removed = await request(base + '/admin/realms/master/users/' + retirementId,
+                {method:'DELETE',headers:{authorization:'Bearer ' + retirementBearer}});
+        } finally { adminToken = undefined; adminUntil = 0; }
+        ensure(removed.status === 204, 'temporary_account_retirement_status');
+        // Only count-only reads repeat while the provider finishes its own cleanup.
+        for (let i = 0; i < 10; ++i) {
+            const current = await pg.bootstrapCounts(args);
+            report.bootstrapAfter = current;
+            safeSave();
+            if (current.masterUsers === 0 && current.adminSessions === 0 && current.masterClientSessions === 0) break;
+            await delay(300);
+        }
+        checkBootstrapCounts(report.bootstrapAfter,'after');
+        return {temporaryMarkerVerified:true, status:204, binding:report.bootstrapBinding, before:report.bootstrapBefore, after:report.bootstrapAfter};
+    }
+    async function confirmBootstrapRetired() {
+        ensure(bootstrapRetirement && retirementAttempted && retirementId, 'bootstrap_retirement_missing');
+        assertBoundOwner();
+        return checkBootstrapCounts(await pg.bootstrapCounts({runId,realm,ownerId,adminId:retirementId}), 'after');
     }
     function parseForm(html, role, stage) {
         return parseNativeLoginForm(html, {issuer, clientId: role.clientId, stage, enrolledOtpId});
@@ -252,6 +321,9 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
                     runtime = undefined;
                 }
             });
+            if (bootstrapRetirement) {
+                report.realmDisposition = 'FRESH_DISPOSABLE_REALM_RETAINED_IN_ACL_PROTECTED_DATABASE';
+            } else {
             await step('authSessionControl', async () => {
                 if (!report.setupReady) {
                     report.authSessionControl = 'NOT_RUN_PARTIAL_SETUP';
@@ -297,12 +369,14 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
                 report.sessionAfter = await sqlObserver.verifyAbsent();
                 ensure(report.sessionAfter.absent, 'persisted_or_auth_sessions_remain');
             });
+            }
             await step('sqlObserverClosed', async () => { sqlObserver?.close(); sqlObserver = undefined; });
             report.sessionProof = report.sessionAfter?.absent && report.sessionAfter?.coverageComplete ? 'COUNTS_ZERO_WITH_ACTUAL_POSITIVE_CONTROLS' : 'INCONCLUSIVE';
             if (mock.invoke === heldMockInvoke)
                 mock.invoke = originalMockInvoke;
             cleanupComplete = failures.length === 0;
-            report.cleanup = cleanupComplete ? 'REALM_SQL_API_BRIDGE_CLOSED' : 'UNCONFIRMED';
+            report.cleanup = !cleanupComplete ? 'UNCONFIRMED' : bootstrapRetirement ?
+                'API_BRIDGE_SQL_CLOSED_DISPOSABLE_REALM_RETAINED' : 'REALM_SQL_API_BRIDGE_CLOSED';
             safeSave();
             if (!cleanupComplete)
                 throw Error('Native fixture cleanup unconfirmed');
@@ -410,7 +484,7 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
         ownerId = owners[0].id;
         const dbPath = join(root, 'native-agency.sqlite'), store = new Store(dbPath);
         seedStore = store;
-        bootstrapOwner(store, { issuer, subject: ownerId });
+        bootstrapIdentity = bootstrapOwner(store, { issuer, subject: ownerId });
         for (const [name, variant] of [['A', 'normal'], ['B', 'normal'], ['state', 'bad_state_then_valid'], ['nonce', 'wrong_nonce'], ['owner', 'wrong_owner'], ['pending', 'normal']]) {
             const clientId = `polyloquy-device-${randomUUID()}`, redirectUri = `http://127.0.0.1:${await unusedCallbackPort()}/callback`;
             await admin(`realms/${realm}/clients`, 'POST', installationClient(clientId, redirectUri));
@@ -442,7 +516,7 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
             async disableIntrospectionClient() { await admin(`realms/${realm}/clients/${apiInternalId}`, 'PUT', { enabled: false }); const actual = await admin(`realms/${realm}/clients/${apiInternalId}`); ensure(actual.enabled === false, 'actual_introspection_client_disabled'); report.checks.push({ introspection: 'ACTUAL_CONFIDENTIAL_CLIENT_DISABLED', processCrash: false }); safeSave(); },
             releaseMock() { report.checks.push({ mock: 'CLIENTS_OBSERVED_CLOSED_RESPONSE_RELEASE', at: performance.now() }); releaseMock(); safeSave(); },
             async readback() { const rows = [...runtime.store.db.prepare("SELECT json_extract(data,'$.state') AS state,COUNT(*) AS count FROM security_devices GROUP BY state").all()]; const counts = Object.fromEntries(['rooms', 'runs', 'messages', 'usage', 'jobs', 'requests'].map(table => [table, runtime.store.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count])); return { devices: rows, counts, invocations: runtime.store.list('runs').reduce((sum, r) => sum + r.invocations, 0), runs: runtime.store.list('runs').map(r => ({ id: r.id, state: r.state, invocations: r.invocations })) }; },
-            close: cleanup,
+            retireBootstrap, confirmBootstrapRetired, close: cleanup,
         };
     }
     catch {

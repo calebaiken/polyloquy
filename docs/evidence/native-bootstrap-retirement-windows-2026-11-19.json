@@ -1,0 +1,227 @@
+{
+  "schema": 1,
+  "scope": "Disposable loopback Keycloak 26.8.2 and PostgreSQL 18.6. Real Windows SDK and agency; injected browser form transport.",
+  "providerStageFloors": {
+    "physicalMiB": 768,
+    "commitMiB": 1536,
+    "diskGiB": 8
+  },
+  "runs": [
+    {
+      "version": "v11",
+      "runId": "3c2962d0-1236-4e67-b0fc-5196eb4e1034",
+      "admission": "PASS",
+      "admissionSha256": "daaedec0f6ef1d06ca0b0d34e1c0e69802f37ad6caf9c375981caa465f610428",
+      "executeSha256": "d12db32a330b39b1c51195c1a31e10f102a8ae176a335d7d232104bb7264fe14",
+      "innerSha256": "2978156c83935b95de8c13e51f16628968e52e436b6bdc7cbd0f25de26fa3863",
+      "status": "NOT_STARTED_RESOURCE_FLOOR",
+      "exit": 1,
+      "failure": "RESOURCE_FLOOR_REFUSED",
+      "cleanup": "OWNED_PROCESSES_CLOSED_BEFORE_NATIVE_FIXTURE",
+      "providerGates": [
+        {
+          "stage": "provider_startup",
+          "physicalMiB": 1349,
+          "commitMiB": 1651,
+          "diskGiB": 13.585155487060547
+        },
+        {
+          "stage": "provider_postgres",
+          "physicalMiB": 977,
+          "commitMiB": 1346,
+          "diskGiB": 12.135311126708984
+        }
+      ],
+      "outerAvailableCommitMiB": 1882.0,
+      "cases": [],
+      "credentialTargetsAbsent": 0,
+      "sourceCompiledAndBinaryDriftOrUnavailableCount": 0,
+      "fixtureSetupAttempted": false
+    },
+    {
+      "version": "v11r1",
+      "runId": "825ff640-6833-4c8a-b855-94d67df7121e",
+      "admission": "PASS",
+      "admissionSha256": "da521823aa39c61649baacfe191a180b986f843bc6c3f6d50c7301274c08b787",
+      "executeSha256": "94b43a184e218b12b170c72037509dc72e0de4a61e4cda54ebb08c6c10545490",
+      "innerSha256": "11fc1e6984b423cb565d5f21c2a8891a3fcedabc49883f47bdf04c4fa5f65d39",
+      "status": "NOT_STARTED_RESOURCE_FLOOR",
+      "exit": 1,
+      "failure": "RESOURCE_FLOOR_REFUSED",
+      "cleanup": "NO_PROVIDER_SPAWNED",
+      "providerGates": [
+        {
+          "stage": "provider_startup",
+          "physicalMiB": 1349,
+          "commitMiB": 1501,
+          "diskGiB": 12.10476303100586
+        }
+      ],
+      "outerAvailableCommitMiB": 1743.0,
+      "cases": [],
+      "credentialTargetsAbsent": 0,
+      "sourceCompiledAndBinaryDriftOrUnavailableCount": 0,
+      "fixtureSetupAttempted": false
+    },
+    {
+      "version": "v12",
+      "runId": "832f1218-9268-4f96-b020-f1c2fad5d84c",
+      "admission": "PASS",
+      "admissionSha256": "fc5d07d757c7f8de8700481921c026cf11674a8d064944e24fb7b771844fe44e",
+      "executeSha256": "9c9f6d780f2313c643e0b9b5c73ed5f4bac203b1f5270ee2e47930fc172164d0",
+      "innerSha256": "015793e958b3f1074dbefcb5c2626a8d82d2b5e8046e4b32009169623cf2f428",
+      "status": "FAILED_OR_INCOMPLETE",
+      "exit": 1,
+      "failure": "TEMPORARY_ADMIN_IDENTITY_DIFFERS",
+      "cleanup": "OWNED_FIXTURE_CLOSED",
+      "providerGates": [
+        {
+          "stage": "provider_startup",
+          "physicalMiB": 1138,
+          "commitMiB": 1648,
+          "diskGiB": 11.764533996582031
+        },
+        {
+          "stage": "provider_postgres",
+          "physicalMiB": 1048,
+          "commitMiB": 1702,
+          "diskGiB": 10.315502166748047
+        },
+        {
+          "stage": "provider_identity",
+          "physicalMiB": 978,
+          "commitMiB": 1650,
+          "diskGiB": 10.268230438232422
+        }
+      ],
+      "outerAvailableCommitMiB": 1881.0,
+      "cases": [
+        {
+          "id": "BOOTSTRAP-OWNER-BEFORE",
+          "result": "PASS",
+          "observations": {
+            "passwordPosts": 1,
+            "otpPosts": 1,
+            "callbackDeliveries": 1,
+            "providerTokenStatuses": [
+              200
+            ],
+            "sdkValidated": true,
+            "agencyRead": true
+          }
+        }
+      ],
+      "credentialTargetsAbsent": 6,
+      "sourceCompiledAndBinaryDriftOrUnavailableCount": 0,
+      "fixtureSetupAttempted": true,
+      "setupCompleted": true,
+      "ownedProcessesClosed": true,
+      "protectedFixtureReportSha256": "519bdaf186e8bf9b152d62da7f279f12d9391d3cfa998cd4c598e743e13bb906",
+      "retirementIntentRecorded": false,
+      "countOnlyRetirementPrecheckReached": false
+    },
+    {
+      "version": "v13",
+      "runId": "835e639f-60a6-447b-a197-b70a5fd80c7e",
+      "admission": "PASS",
+      "admissionSha256": "e1d15c291e402423a52301a4669867c74d5dce2f60e2035292442a737cf09ce2",
+      "executeSha256": "2d88f73393f57bc05ab013680799757e3aec4441b9766dc3c8bda4f1f8478b4d",
+      "innerSha256": "aa258884e1338a10dce047bbc975d445abc08b0b52e8cde1b18144694dd9e901",
+      "status": "FAILED_OR_INCOMPLETE",
+      "exit": 1,
+      "failure": "TEMPORARY_ADMIN_IDENTITY_DIFFERS",
+      "cleanup": "OWNED_FIXTURE_CLOSED",
+      "providerGates": [
+        {
+          "stage": "provider_startup",
+          "physicalMiB": 1082,
+          "commitMiB": 1759,
+          "diskGiB": 10.248348236083984
+        },
+        {
+          "stage": "provider_postgres",
+          "physicalMiB": 1082,
+          "commitMiB": 1766,
+          "diskGiB": 8.799400329589844
+        },
+        {
+          "stage": "provider_identity",
+          "physicalMiB": 1074,
+          "commitMiB": 1697,
+          "diskGiB": 8.755828857421875
+        }
+      ],
+      "outerAvailableCommitMiB": 1922.0,
+      "cases": [
+        {
+          "id": "BOOTSTRAP-OWNER-BEFORE",
+          "result": "PASS",
+          "observations": {
+            "passwordPosts": 1,
+            "otpPosts": 1,
+            "callbackDeliveries": 1,
+            "providerTokenStatuses": [
+              200
+            ],
+            "sdkValidated": true,
+            "agencyRead": true
+          }
+        }
+      ],
+      "credentialTargetsAbsent": 6,
+      "sourceCompiledAndBinaryDriftOrUnavailableCount": 0,
+      "fixtureSetupAttempted": true,
+      "setupCompleted": true,
+      "ownedProcessesClosed": true,
+      "protectedFixtureReportSha256": "f31084632c9baaedbf2fa8a629717607f6e2ec1977d8bc1d650ed75dd3b83c8b",
+      "retirementIntentRecorded": false,
+      "countOnlyRetirementPrecheckReached": false,
+      "binding": {
+        "userInfoAccepted": false,
+        "runNameMatches": true,
+        "singleNamedLookup": true,
+        "lookupIdMatches": true,
+        "detailNameMatches": true,
+        "enabledHuman": true,
+        "distinctOwner": true,
+        "issuerMatches": true,
+        "clientMatches": true,
+        "accessSubjectPresent": false,
+        "accessSubjectMatches": false,
+        "userInfoSubjectMatches": false
+      },
+      "providerUserInfo": {
+        "matchingProviderEvents": 1,
+        "reasonCode": "LIGHTWEIGHT_BEARER_DISALLOWED_FOR_USERINFO",
+        "requestsReturning401": 1
+      }
+    }
+  ],
+  "v13SourceFreezeSha256": "7e1ad12e6d01d78f48f6d8d389cc52731b8c36ecf70c9595c1cd069740ae484d",
+  "v13FrozenInputs": 281,
+  "v13ExternalPins": 9,
+  "v13VerifiedReferenceFiles": 9,
+  "priorVendorExtraction": [
+    {
+      "archive": "jdk25.zip",
+      "archiveSha256": "636bdc13dc649ddc7d5921c5c7d23cca6e44fd19d662b45cc9c02135a6c96c42",
+      "matchedFiles": 431,
+      "matchedBytes": 304138987,
+      "pathAndSha256TreeDigest": "d35454fe39a9b6978ef71a4956fabb86f5a0a612cfeb336ee0071ab374d07953"
+    },
+    {
+      "archive": "keycloak-26.8.2.zip",
+      "archiveSha256": "321ffee62ec28fab18fe885d8cd62cc814edce72a35cd062dc81b504c1a406b3",
+      "matchedFiles": 502,
+      "matchedBytes": 191926502,
+      "pathAndSha256TreeDigest": "715fb30f305cbdcc9c114f7c3eec541c66cd29c24c166c24b47937e731620587"
+    },
+    {
+      "archive": "postgresql-18.6-5-windows-x64-binaries.zip",
+      "archiveSha256": "e2246ba91d22345bc3d017586c09ede52d9df180b1eeb480f050445f1cad84e2",
+      "matchedFiles": 20554,
+      "matchedBytes": 1010746573,
+      "pathAndSha256TreeDigest": "b29db1f72946c1ce2083ab651f2bea9b23c236959912b503696bb9a788a649f5"
+    }
+  ]
+}

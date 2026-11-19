@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory = $true)][string]$KeycloakArchive,
     [Parameter(Mandatory = $true)][string]$PostgresArchive,
     [Parameter(Mandatory = $true)][string]$CancellationFile,
-    [Parameter(Mandatory = $true)][Guid]$NativeRunId
+    [Parameter(Mandatory = $true)][Guid]$NativeRunId,
+    [switch]$BootstrapRetirement
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'native-keycloak-startup.ps1')
@@ -100,7 +101,8 @@ $adminPasswordFile = Join-Path $labRoot 'postgres-admin-password.txt'
 [System.IO.File]::WriteAllText($adminPasswordFile, $adminPassword + "`n", [System.Text.UTF8Encoding]::new($false))
 @{ password = $databasePassword; scope = 'Synthetic isolated PostgreSQL fixture only' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $labRoot 'postgres-credential.json')
 $credentialPath = Join-Path $labRoot 'bootstrap.json'
-@{ username = 'polyloquy-local-test'; password = $password; scope = 'Disposable loopback lab only; never a real owner credential'; database = @{ mode = 'postgresql'; version = '18.6'; host = '127.0.0.1'; port = 15432; name = 'polyloquy_identity_lab'; username = 'polyloquy_identity'; applicationName = 'polyloquy-keycloak-lab' } } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $credentialPath
+$bootstrapName = if ($BootstrapRetirement) { 'polyloquy-bootstrap-' + $NativeRunId.ToString() } else { 'polyloquy-local-test' }
+@{ username = $bootstrapName; password = $password; scope = 'Disposable loopback lab only; never a real owner credential'; database = @{ mode = 'postgresql'; version = '18.6'; host = '127.0.0.1'; port = 15432; name = 'polyloquy_identity_lab'; username = 'polyloquy_identity'; applicationName = 'polyloquy-keycloak-lab' } } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $credentialPath
 $processRecord = @{ wrapperPid = $PID; startedAt = [DateTime]::UtcNow.ToString('o'); bind = '127.0.0.1'; port = 18181; version = '26.8.2'; database = 'PostgreSQL18.6, loopback15432, synthetic isolated cluster'; productionAcceptance = $false; postgresStarted = $false }
 function Save-ProcessRecord { $processRecord | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $labRoot 'process.json') }
 function Invoke-PgControl([string[]]$Arguments, [string]$Receipt) {
@@ -199,7 +201,7 @@ host all all ::0/0 reject
     [System.IO.File]::WriteAllText((Join-Path $labRoot 'postgres-admin-readback.json'), $databaseReadback + "`n", [System.Text.UTF8Encoding]::new($false))
     $env:JAVA_HOME = $javaPath
     $env:JAVA_OPTS = '-Xms32m -Xmx192m -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=32m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k -Djava.awt.headless=true'
-    $env:KC_BOOTSTRAP_ADMIN_USERNAME = 'polyloquy-local-test'
+    $env:KC_BOOTSTRAP_ADMIN_USERNAME = $bootstrapName
     $env:KC_BOOTSTRAP_ADMIN_PASSWORD = $password
     $env:KC_DB = 'postgres'
     $env:KC_DB_URL = 'jdbc:postgresql://127.0.0.1:15432/polyloquy_identity_lab?ApplicationName=polyloquy-keycloak-lab&sslmode=disable'

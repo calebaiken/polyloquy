@@ -1,0 +1,206 @@
+{
+  "schema": 1,
+  "reference": "Windows bootstrap retirement v13",
+  "sourceFreezeSha256": "7e1ad12e6d01d78f48f6d8d389cc52731b8c36ecf70c9595c1cd069740ae484d",
+  "verifierSha256": "ff9f84748f2a1587b5f87db9ae25696434bf5675e0e7ab85d5ffd84176474617",
+  "files": [
+    {
+      "path": "scripts/native-keycloak-fixture.mjs",
+      "baseLFsha256": "4999a7f7d13b4c7a66f39de76bbab05809202e8d385a123be1c683d5b4f9db64",
+      "stagedSha256": "d63f508bfc8da576ece9b1a45f53a8a115da4d89351f96f40d3e1c0bac4dcb6f",
+      "changes": [
+        {
+          "line": 8,
+          "remove": 2,
+          "insert": [
+            "import { realmProfile, ownerScope, installationClient, introspectionClient, apiClientId, keycloakVersion } from '../../../../scripts/keycloak-profile.mjs';\n",
+            "import { exportNativeSetup } from '../../../../scripts/export-native-setup.mjs';\n"
+          ]
+        },
+        {
+          "line": 11,
+          "remove": 2,
+          "insert": [
+            "import { nativeSessionSql } from '../../../../scripts/native-keycloak-sql.mjs';\n",
+            "import { ownerOtpCredentialId, parseNativeLoginForm } from '../../../../scripts/native-keycloak-forms.mjs';\n"
+          ]
+        },
+        {
+          "line": 14,
+          "remove": 4,
+          "insert": [
+            "import { createApp } from '../../../../dist/server/app.js';\n",
+            "import { Store } from '../../../../dist/server/storage.js';\n",
+            "import { agencyIdentity, bootstrapOwner, enrollOperatorDevice } from '../../../../dist/server/security.js';\n",
+            "import { mock } from '../../../../dist/server/providers/mock.js';\n"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "scripts/native-bootstrap-retirement.mjs",
+      "baseLFsha256": "7f286043a1a6dae322fe8027035a675603a5b38bcfd9fd3ae10e9d6d4f6ec809",
+      "stagedSha256": "2a9037654ec5c7ca1f823d2ef9399a5c5d1c873491af9a482d1af9dfc619ef25",
+      "changes": [
+        {
+          "line": 58,
+          "remove": 0,
+          "insert": [
+            "\n"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "scripts/postgres-lab.mjs",
+      "baseLFsha256": "2809a11f19a12289afcd11ccf3627630f5c4ff53d86abd71506534323e576d8c",
+      "stagedSha256": "2809a11f19a12289afcd11ccf3627630f5c4ff53d86abd71506534323e576d8c",
+      "changes": []
+    },
+    {
+      "path": "scripts/start-native-keycloak-lab.ps1",
+      "baseLFsha256": "651b8e2f016666cf164563525f7ca551b50b6ab8cb690868edb2a1cd96c1d8d0",
+      "stagedSha256": "98a2276cb056090c7aa89c9fbbb410eb65d7e70c24f37cd320b336db62cd6f24",
+      "changes": [
+        {
+          "line": 12,
+          "remove": 1,
+          "insert": [
+            ". (Join-Path $PSScriptRoot '../../../../scripts/native-keycloak-startup.ps1')\n"
+          ]
+        },
+        {
+          "line": 18,
+          "remove": 1,
+          "insert": [
+            "$appRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))\n"
+          ]
+        },
+        {
+          "line": 28,
+          "remove": 55,
+          "insert": [
+            "foreach ($package in $packages) {\n",
+            "    Assert-StartupActive\n",
+            "    if ((Get-FileHash -LiteralPath $package.Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $package.Hash) { throw 'Pinned package checksum mismatch; nothing executed.' }\n",
+            "}\n",
+            "foreach ($port in @(18181, 15432)) {\n",
+            "    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)\n",
+            "    try { $listener.Start() } finally { $listener.Stop() }\n",
+            "}\n",
+            "$appRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))\n",
+            "$labRoot = Join-Path (Join-Path $appRoot 'docs\\local') ('keycloak-postgres-runtime-' + [Guid]::NewGuid().ToString())\n",
+            "[System.IO.Directory]::CreateDirectory($labRoot) | Out-Null\n",
+            "# Protect the whole fresh fixture before writing any synthetic credentials or databases.\n",
+            "$acl = Get-Acl -LiteralPath $labRoot\n",
+            "$acl.SetAccessRuleProtection($true, $false)\n",
+            "foreach ($sid in @([System.Security.Principal.WindowsIdentity]::GetCurrent().User, [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {\n",
+            "    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))\n",
+            "}\n",
+            "Set-Acl -LiteralPath $labRoot -AclObject $acl\n",
+            "@{nativeRunId=$NativeRunId.ToString();wrapperPid=$PID;createdAt=[DateTime]::UtcNow.ToString('o');cancellationFile=$expectedControl} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $labRoot 'native-launcher-owner.json')\n",
+            "$startupPhases=[Collections.Generic.List[object]]::new()\n",
+            "function Publish-StartupPhase([ValidateSet('prepare','postgres','identity')][string]$Phase){\n",
+            "    $sequence=$startupPhases.Count+1\n",
+            "    $elapsed=if($sequence -eq 1){0}else{$startupClock.ElapsedMilliseconds}\n",
+            "    $startupPhases.Add([pscustomobject]@{sequence=$sequence;phase=$Phase;elapsedMs=$elapsed})\n",
+            "    $frame=@{version=1;nativeRunId=$NativeRunId.ToString();wrapperPid=$PID;phases=$startupPhases.ToArray()}\n",
+            "    $phasePath=Join-Path $labRoot 'native-startup-phases.json'\n",
+            "    $temporary=Join-Path $labRoot 'native-startup-phases.tmp'\n",
+            "    [IO.File]::WriteAllText($temporary,($frame | ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))\n",
+            "    [IO.File]::Move($temporary,$phasePath,$true)\n",
+            "}\n",
+            "function Wait-StartupPermit([ValidateSet(2,3)][int]$Sequence){\n",
+            "    Wait-NativeStartupPermit -CancellationFile $expectedControl -NativeRunId $NativeRunId -WrapperPid $PID -Sequence $Sequence -Clock $startupClock -JournalFile (Join-Path $labRoot 'native-startup-phases.json')\n",
+            "}\n",
+            "Publish-StartupPhase 'prepare'\n",
+            "foreach ($package in $packages) {\n",
+            "    Assert-StartupActive\n",
+            "    # These fixed archives were verified above. Native ZIP extraction avoids\n",
+            "    # PowerShell's per-entry overhead for the PostgreSQL SDK's many small files.\n",
+            "    $target = Join-Path $labRoot $package.Folder\n",
+            "    if (Test-Path -LiteralPath $target) { throw 'Fresh vendor extraction target already exists.' }\n",
+            "    [IO.Compression.ZipFile]::ExtractToDirectory($package.Path, $target)\n"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "scripts/verify-native-keycloak.mjs",
+      "baseLFsha256": "ee2b1a1c1406b8a3573f465f6264b909712b473e410a07552a705b66841188dc",
+      "stagedSha256": "ff9f84748f2a1587b5f87db9ae25696434bf5675e0e7ab85d5ffd84176474617",
+      "changes": [
+        {
+          "line": 2,
+          "remove": 1,
+          "insert": [
+            "// node --max-old-space-size=192 scripts/verify-native-keycloak.mjs \n"
+          ]
+        },
+        {
+          "line": 12,
+          "remove": 5,
+          "insert": [
+            "import { nativeKeycloakPolicy as policy } from '../../../../scripts/native-keycloak-policy.mjs';\n",
+            "import { validateNativeLabFrame, validateRefreshAckPhase } from '../../../../scripts/native-keycloak-frames.mjs';\n",
+            "import { nativeLabEnvironment } from '../../../../scripts/native-keycloak-env.mjs';\n",
+            "import {validateBackendCorrespondence,validateCompiledProbeReceipt,inspectFrozenFiles} from '../../../../scripts/native-keycloak-correspondence.mjs';\n",
+            "import {NativeStartupBudget} from '../../../../scripts/native-keycloak-startup.mjs';\n"
+          ]
+        },
+        {
+          "line": 18,
+          "remove": 1,
+          "insert": [
+            "const exec = promisify(execFile), app = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');\n"
+          ]
+        },
+        {
+          "line": 64,
+          "remove": 1,
+          "insert": [
+            "    const observer = join(app, 'docs/local/native-bootstrap-v13/Capacity.exe');\n",
+            "    ensure(sha(observer) === '2280afe74eb60149a9c0e4aa52638bd6a5bcdb2f8e65b224a9fff11207292384', 'RESOURCE_OBSERVER_DRIFT');\n",
+            "    const reading = await exec(observer, [], {env:env(), windowsHide:true, timeout:5000, maxBuffer:256});\n",
+            "    const values = /^(\\d{1,9}) (\\d{1,9})$/.exec(reading.stdout.trim());\n",
+            "    ensure(values && !reading.stderr, 'RESOURCE_OBSERVER_REFUSED');\n",
+            "    const sample = {physicalMiB:Number(values[1]), commitMiB:Number(values[2]), at:new Date().toISOString(), source:'Windows K32GetPerformanceInfo'};\n"
+          ]
+        },
+        {
+          "line": 324,
+          "remove": 2,
+          "insert": [
+            "    const files = ['docs/local/native-bootstrap-v13/scripts/verify-native-keycloak.mjs', 'docs/local/native-bootstrap-v13/Capacity.cs', 'docs/local/native-bootstrap-v13/Capacity.exe', 'scripts/native-keycloak-correspondence.mjs','scripts/native-keycloak-backend-v3.mjs','tests/native-keycloak-backend-v3.test.mjs','tests/native-keycloak-correspondence.test.mjs','scripts/native-keycloak-startup.mjs','scripts/native-keycloak-startup.ps1','tests/native-keycloak-startup.test.mjs','tests/native-keycloak-startup.test.ps1', 'scripts/native-keycloak-env.mjs', 'scripts/native-keycloak-ownership.ps1', 'tests/native-keycloak-ownership.test.ps1', 'tests/native-keycloak-env.test.mjs', 'docs/local/native-bootstrap-v13/scripts/native-keycloak-fixture.mjs', 'scripts/native-keycloak-forms.mjs', 'tests/native-keycloak-forms.test.mjs', 'scripts/native-keycloak-policy.mjs', 'scripts/native-keycloak-frames.mjs', 'scripts/native-keycloak-sql.mjs', 'tests/native-keycloak-frames.test.mjs', 'tests/native-keycloak-sql.test.mjs', 'docs/local/native-bootstrap-v13/scripts/start-native-keycloak-lab.ps1', 'docs/local/native-bootstrap-v13/scripts/postgres-lab.mjs', 'scripts/keycloak-profile.mjs', 'scripts/export-native-setup.mjs', 'clients/polyloquy/lab/native_keycloak_lab.dart', 'clients/polyloquy/pubspec.lock'];\n",
+            "    files.push('docs/local/native-bootstrap-v13/scripts/native-bootstrap-retirement.mjs', 'docs/local/native-bootstrap-v13/tests/native-bootstrap-retirement.test.mjs');\n"
+          ]
+        },
+        {
+          "line": 398,
+          "remove": 1,
+          "insert": [
+            "        wrapper = ownedProcess(wrapperExecutable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(app, 'docs/local/native-bootstrap-v13/scripts/start-native-keycloak-lab.ps1'), '-JavaArchive', join(archives, 'jdk25.zip'), '-KeycloakArchive', join(archives, 'keycloak-26.8.2.zip'), '-PostgresArchive', join(archives, 'postgresql-18.6-5-windows-x64-binaries.zip'), '-CancellationFile', cancellationFile, '-NativeRunId', runId, ...(bootstrapRetirement ? ['-BootstrapRetirement'] : [])], { label: 'identity-wrapper', seconds: 1800, onDeadline: () => { writeFileSync(cancellationFile, 'Owned outer deadline\\n'); void stopOwnedJava().catch(() => { }); }, environment: { ...env(), KC_HTTP_ACCESS_LOG_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_NAME: 'native-probe-http-access', KC_HTTP_ACCESS_LOG_FILE_SUFFIX: '.log', KC_HTTP_ACCESS_LOG_FILE_ROTATE: 'false', KC_HTTP_ACCESS_LOG_PATTERN: accessLogPattern } });\n"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "tests/native-bootstrap-retirement.test.mjs",
+      "baseLFsha256": "c6358e42addbb1560a8517ecf7bf2110953393dee3b9f11bdfc66f97b020aa84",
+      "stagedSha256": "ff5fb31519d6a6e2ae9bdea5b5457dfdb2da060b81a50aa258befa88c8b741b4",
+      "changes": [
+        {
+          "line": 46,
+          "remove": 0,
+          "insert": [
+            "\n"
+          ]
+        }
+      ]
+    }
+  ],
+  "Capacity.cs": "9d6015f056106f09405f5297df5b72de2586108b7e6326b0637ea5405721b058",
+  "controller.ps1": "1adfa8d462e45df8d3a6899158037dc8011823b04175c627b944be6ac4ac4e87",
+  "observerExeSha256": "2280afe74eb60149a9c0e4aa52638bd6a5bcdb2f8e65b224a9fff11207292384",
+  "frameworkCompilerSha256": "eca02e6b15cde93009a59a3d129d5a77fb5008f2e1cf62cf573b6737c747ecc3"
+}
