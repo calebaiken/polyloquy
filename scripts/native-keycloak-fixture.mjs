@@ -11,6 +11,7 @@ import { postgresLab } from './postgres-lab.mjs';
 import { nativeSessionSql } from './native-keycloak-sql.mjs';
 import { ownerOtpCredentialId, parseNativeLoginForm } from './native-keycloak-forms.mjs';
 import { retirementName, bootstrapBindingFlags, boundTemporaryId, checkBootstrapCounts } from './native-bootstrap-retirement.mjs';
+import { bootstrapIssuer, verifyBootstrapGrant } from './native-bootstrap-grant.mjs';
 import { createApp } from '../dist/server/app.js';
 import { Store } from '../dist/server/storage.js';
 import { agencyIdentity, bootstrapOwner, enrollOperatorDevice } from '../dist/server/security.js';
@@ -104,15 +105,19 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
         const text = Buffer.concat(parts).toString('utf8');
         return { status: response.status, headers: response.headers, text, json: () => JSON.parse(text) };
     }
-    async function renewAdmin(requestSubject = false) {
+    async function renewAdmin(requestIdentity = false) {
         const grant = {grant_type:'password', client_id:'admin-cli', username:credentials.username, password:credentials.password};
-        if (requestSubject) grant.scope = 'openid';
+        if (requestIdentity) grant.scope = 'openid';
         const response = await request(base + '/realms/master/protocol/openid-connect/token', formPost(grant));
         ensure(response.status === 200, 'temporary_admin_login');
         const token = response.json();
         ensure(typeof token.access_token === 'string' && token.expires_in > 5, 'temporary_admin_response');
         adminToken = remember(token.access_token);
         adminUntil = Date.now() + token.expires_in * 1000;
+        if (requestIdentity) {
+            ensure(typeof token.id_token==='string' && token.id_token.length<=16384, 'missing_bootstrap_id_token');
+            return remember(token.id_token);
+        }
     }
     async function admin(path, method = 'GET', body) {
         ensure(!retirementAttempted, 'bootstrap_use_after_retirement');
@@ -132,7 +137,7 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
         ensure(bootstrapRetirement === true && !retirementAttempted && report.setupReady &&
             enrolledOtpId && counters.otpPosts === 1 && counters.callbackDeliveries === 1, 'fixture_bootstrap_retirement_required');
         assertBoundOwner();
-        await renewAdmin(true);
+        const identityToken = await renewAdmin(true);
         const retirementBearer = adminToken;
         const found = await admin('realms/master/users?username=' + encodeURIComponent(expectedName) + '&exact=true');
         ensure(Array.isArray(found) && found.length === 1 && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(found[0]?.id),
@@ -142,12 +147,11 @@ export async function openNativeKeycloakFixture({ bootstrapFile, expectedRuntime
         // Its claims are an additional identity cross-check; SQL verifies the marker.
         ensure(adminToken === retirementBearer, 'bootstrap_bearer_changed');
         const claims = JSON.parse(Buffer.from(retirementBearer.split('.')[1], 'base64url').toString('utf8'));
-        const view = await request(base + '/realms/master/protocol/openid-connect/userinfo',
-            {headers:{authorization:'Bearer ' + retirementBearer}});
-        const accepted = view.status === 200;
-        const userInfo = accepted ? view.json() : undefined;
-        const binding = {runId,username:credentials.username,found,detail,claims,ownerId,userInfo};
-        report.bootstrapBinding = {userInfoAccepted:accepted, ...bootstrapBindingFlags(binding)};
+        const keys = await request(bootstrapIssuer + '/protocol/openid-connect/certs');
+        ensure(keys.status===200,'bootstrap_master_keys_unavailable');
+        const grant=await verifyBootstrapGrant({idToken:identityToken,accessToken:retirementBearer,jwks:keys.json()});
+        const binding = {runId,username:credentials.username,found,detail,claims,ownerId,grant};
+        report.bootstrapBinding = bootstrapBindingFlags(binding);
         safeSave();
         retirementId = boundTemporaryId(binding);
         const args = {runId,realm,ownerId,adminId:retirementId};

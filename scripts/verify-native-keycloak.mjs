@@ -323,6 +323,16 @@ try {
     report.baseRevision = (await exec('git', ['rev-parse', 'HEAD'], { cwd: app, windowsHide: true })).stdout.trim();
     const files = ['scripts/verify-native-keycloak.mjs', 'scripts/native-keycloak-correspondence.mjs','scripts/native-keycloak-backend-v3.mjs','tests/native-keycloak-backend-v3.test.mjs','tests/native-keycloak-correspondence.test.mjs','scripts/native-keycloak-startup.mjs','scripts/native-keycloak-startup.ps1','tests/native-keycloak-startup.test.mjs','tests/native-keycloak-startup.test.ps1', 'tests/native-keycloak-postgres-archive.test.ps1', 'scripts/native-keycloak-env.mjs', 'scripts/native-keycloak-ownership.ps1', 'tests/native-keycloak-ownership.test.ps1', 'tests/native-keycloak-env.test.mjs', 'scripts/native-keycloak-fixture.mjs', 'scripts/native-keycloak-forms.mjs', 'tests/native-keycloak-forms.test.mjs', 'scripts/native-keycloak-policy.mjs', 'scripts/native-keycloak-frames.mjs', 'scripts/native-keycloak-sql.mjs', 'tests/native-keycloak-frames.test.mjs', 'tests/native-keycloak-sql.test.mjs', 'scripts/start-native-keycloak-lab.ps1', 'scripts/postgres-lab.mjs', 'scripts/keycloak-profile.mjs', 'scripts/export-native-setup.mjs', 'clients/polyloquy/lab/native_keycloak_lab.dart', 'clients/polyloquy/pubspec.lock'];
     files.push('scripts/native-bootstrap-retirement.mjs', 'tests/native-bootstrap-retirement.test.mjs');
+    files.push('scripts/native-bootstrap-grant.mjs', 'tests/native-bootstrap-grant.test.mjs', 'tests/native-keycloak-extraction-space.test.ps1');
+    files.push('node_modules/jose/package.json');
+    function freezeJose(dir) {
+        for (const entry of readdirSync(join(app,dir),{withFileTypes:true})) {
+            const name=dir+'/'+entry.name;
+            if (entry.isDirectory()) freezeJose(name);
+            else if (entry.isFile() && entry.name.endsWith('.js')) files.push(name);
+        }
+    }
+    freezeJose('node_modules/jose/dist/webapi');
     function clientSources(dir){for(const file of readdirSync(join(app,dir),{withFileTypes:true})){const path=dir+'/'+file.name;if(file.isDirectory())clientSources(path);else if(path.endsWith('.dart'))files.push(path);}}
     clientSources('clients/polyloquy/lib');
     report.inputs = Object.fromEntries(files.map(file => [file, sha(join(app, file))]));

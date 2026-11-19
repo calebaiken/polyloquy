@@ -1,4 +1,82 @@
 # Local startup helpers for the isolated Windows native identity fixture.
+function Get-NativeFixtureVolume([string]$Directory) {
+    if (-not ('PolyloquyLab.ExtractionVolume' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace PolyloquyLab {
+    public sealed class ExtractionVolume {
+        public string Root;
+        public long ClusterBytes, AvailableBytes;
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool GetVolumePathName(string path, StringBuilder root, uint size);
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool GetDiskFreeSpace(string root, out uint sectors, out uint bytes, out uint free, out uint total);
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool GetDiskFreeSpaceEx(string path, out ulong available, out ulong size, out ulong totalFree);
+        public static ExtractionVolume Read(string path) {
+            var root = new StringBuilder(32768);
+            uint sectors, bytes, free, total;
+            ulong available, size, totalFree;
+            if (!GetVolumePathName(path, root, (uint)root.Capacity) ||
+                !GetDiskFreeSpace(root.ToString(), out sectors, out bytes, out free, out total) ||
+                !GetDiskFreeSpaceEx(path, out available, out size, out totalFree))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return new ExtractionVolume { Root = root.ToString(), ClusterBytes = checked((long)sectors * bytes),
+                AvailableBytes = checked((long)available) };
+        }
+    }
+}
+'@
+    }
+    return [PolyloquyLab.ExtractionVolume]::Read([IO.Path]::GetFullPath($Directory))
+}
+
+function Measure-NativeVendorAllocation($Packages, [long]$ClusterBytes) {
+    if ($ClusterBytes -lt 512 -or $ClusterBytes -gt 64MB -or ($ClusterBytes -band ($ClusterBytes - 1))) {
+        throw 'Invalid extraction volume allocation unit.'
+    }
+    # Keep the measured 4 KiB projection as a lower bound on smaller-cluster volumes.
+    $unit = [Math]::Max([long]4096, $ClusterBytes)
+    $parts = [ordered]@{}
+    [long]$total = 0
+    [long]$reference = 0
+    foreach ($package in $Packages) {
+        $zip = [IO.Compression.ZipArchive]::new($package.Stream, [IO.Compression.ZipArchiveMode]::Read, $true)
+        try {
+            $entries = if ($package.Folder -ceq 'database') { Get-NativePostgresRuntimeEntries $zip } else { $zip.Entries }
+            [long]$bytes = 0
+            foreach ($entry in $entries) {
+                if (!$entry.Name) { continue }
+                $bytes += ($entry.Length + $unit - 1) -band (-$unit)
+                $reference += ($entry.Length + 4095L) -band (-4096L)
+            }
+            $parts.Add($package.Folder, $bytes)
+            $total += $bytes
+        } finally {
+            $zip.Dispose()
+            $package.Stream.Position = 0
+        }
+    }
+    # The pinned full JDK, full Keycloak and selected PostgreSQL files include
+    # the PostgreSQL vendor licenses. A changed selection needs a new measurement.
+    if ($reference -ne 650756096) { throw 'Pinned vendor allocation projection changed.' }
+    return [pscustomobject]@{ Bytes = $total; Packages = $parts }
+}
+
+function Get-NativeExtractionBudget([long]$AvailableBytes, [long]$RemainingVendorBytes) {
+    if ($AvailableBytes -lt 0 -or $RemainingVendorBytes -lt 0) { throw 'Invalid extraction capacity measurement.' }
+    [long]$required = 8GB + 96MB + $RemainingVendorBytes
+    return [pscustomobject]@{
+        availableBytes = $AvailableBytes; remainingVendorBytes = $RemainingVendorBytes
+        diskFloorBytes = 8GB; runtimeScratchBytes = 96MB; requiredBytes = $required
+        admitted = ($AvailableBytes -ge $required)
+    }
+}
+
 function Get-NativePostgresRuntimeEntries([IO.Compression.ZipArchive]$Archive) {
     $licenses = @(
         'pgsql/commandlinetools_3rd_party_licenses.txt',

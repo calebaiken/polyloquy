@@ -19,6 +19,18 @@ def normalized(path):
     return path.read_text(encoding="utf-8").encode("utf-8")
 
 
+def v13_source(repo, name, expected):
+    working = normalized(repo / name)
+    if digest(working) == expected:
+        return working
+    # Later rehearsals may update the working files. The published v13 tree is
+    # immutable, and the independent LF digest below still checks each input.
+    revision = "a3dc93d059d9bd2ca6cad0088f5a47060519ed3a"
+    blob = subprocess.run(["git", "-C", str(repo), "show", revision + ":" + name],
+                          check=True, capture_output=True, timeout=15).stdout
+    return blob.decode("utf-8").replace("\r\n", "\n").encode("utf-8")
+
+
 def emit(root, name, data):
     path = root / name
     path.parent.mkdir(exist_ok=True, parents=True)
@@ -57,7 +69,7 @@ def main():
                 ".." not in relative.parts, "Invalid or duplicate output path")
         source = (repo / name).resolve()
         require(source.is_relative_to(repo) and source.is_file(), "Invalid reference source")
-        original = normalized(source)
+        original = v13_source(repo, name, row["baseLFsha256"])
         require(digest(original) == row["baseLFsha256"], "Source differs: " + name)
         lines = original.decode("utf-8").splitlines(keepends=True)
         for change in reversed(row["changes"]):

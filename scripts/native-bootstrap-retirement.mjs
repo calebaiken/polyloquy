@@ -5,7 +5,7 @@ export function retirementName(runId) {
     check(typeof runId==='string' && uuid.test(runId),'INVALID_BOOTSTRAP_RUN');
     return 'polyloquy-bootstrap-'+runId;
 }
-export function bootstrapBindingFlags({runId,username,found,detail,claims,ownerId,userInfo}) {
+export function bootstrapBindingFlags({runId,username,found,detail,claims,ownerId,grant}) {
     const name=retirementName(runId);
     const selected=Array.isArray(found) && found.length===1 ? found[0] : undefined;
     const validId=typeof detail?.id==='string' && uuid.test(detail.id);
@@ -21,7 +21,13 @@ export function bootstrapBindingFlags({runId,username,found,detail,claims,ownerI
         clientMatches:claims?.azp==='admin-cli',
         accessSubjectPresent:hasSubject,
         accessSubjectMatches:validId && hasSubject && claims.sub===detail.id,
-        userInfoSubjectMatches:validId && userInfo?.sub===detail.id,
+        grantSubjectMatches:validId && grant?.subject===detail.id,
+        grantSignatureVerified:grant?.signatureVerified===true,
+        grantIssuerVerified:grant?.issuerVerified===true,
+        grantAudienceVerified:grant?.exactAudience===true,
+        grantAuthorizedParty:grant?.authorizedParty===true,
+        grantFresh:grant?.fresh===true,
+        grantAccessHashVerified:grant?.accessTokenHashVerified===true,
     };
 }
 export function boundTemporaryId(input) {

@@ -2,26 +2,30 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {bootstrapBindingFlags,boundTemporaryId,checkBootstrapCounts,checkOwnerLogin,retirementName} from '../scripts/native-bootstrap-retirement.mjs';
+const signedGrant = subject => ({subject,signatureVerified:true,exactAudience:true,authorizedParty:true,
+    issuerVerified:true,fresh:true,accessTokenHashVerified:true});
 test('only the fresh named master account matching the accepted admin subject is eligible',()=>{
     const runId=randomUUID(),name=retirementName(runId),id=randomUUID(),ownerId=randomUUID();
     const detail={id,username:name,enabled:true};
-    const input={runId,username:name,found:[detail],detail,ownerId,userInfo:{sub:id},claims:{sub:id,azp:'admin-cli',iss:'http://127.0.0.1:18181/realms/master'}};
+    const input={runId,username:name,found:[detail],detail,ownerId,grant:signedGrant(id),claims:{sub:id,azp:'admin-cli',iss:'http://127.0.0.1:18181/realms/master'}};
     assert.equal(boundTemporaryId(input),id);
     for(const override of [{username:'polyloquy-local-test'},{ownerId:id},{detail:{...detail,serviceAccountClientId:id}},
         {found:[detail,detail]},{claims:{...input.claims,sub:ownerId}},{runId:randomUUID()},{detail:{...detail,enabled:false}},
-        {userInfo:undefined},{userInfo:{}},{userInfo:{sub:ownerId}},{claims:{...input.claims,sub:null}},
+        {grant:undefined},{grant:{}},{grant:signedGrant(ownerId)},
+        {grant:{...input.grant,issuerVerified:false}},{grant:{...input.grant,accessTokenHashVerified:false}},
+        {grant:{...input.grant,signatureVerified:'true'}},{claims:{...input.claims,sub:null}},
         {claims:{...input.claims,iss:'https://example.invalid'}},{claims:{...input.claims,azp:'unrelated'}}])
         assert.throws(()=>boundTemporaryId({...input,...override}));
 });
 test('the provider binds a lightweight bearer to the exact same temporary subject',()=>{
     const runId=randomUUID(),id=randomUUID(),username=retirementName(runId),ownerId=randomUUID();
     const detail={id,username,enabled:true};
-    const input={runId,username,found:[detail],detail,ownerId,userInfo:{sub:id},claims:{azp:'admin-cli',iss:'http://127.0.0.1:18181/realms/master'}};
+    const input={runId,username,found:[detail],detail,ownerId,grant:signedGrant(id),claims:{azp:'admin-cli',iss:'http://127.0.0.1:18181/realms/master'}};
     const flags=bootstrapBindingFlags(input);
     assert.deepEqual(Object.entries(flags).filter(([,ok])=>!ok).map(([key])=>key),['accessSubjectPresent','accessSubjectMatches']);
     assert.ok(Object.values(flags).every(v=>typeof v==='boolean'));
     assert.equal(boundTemporaryId(input),id);
-    for(const sub of [undefined,null,ownerId,'']) assert.throws(()=>boundTemporaryId({...input,userInfo:{sub}}));
+    for(const subject of [undefined,null,ownerId,'']) assert.throws(()=>boundTemporaryId({...input,grant:signedGrant(subject)}));
     assert.throws(()=>boundTemporaryId({...input,claims:{...input.claims,sub:ownerId}}));
 });
 test('positive account/session controls and intact owner factors are mandatory',()=>{

@@ -63,8 +63,25 @@ try {
         Wait-NativeStartupPermit -CancellationFile $expectedControl -NativeRunId $NativeRunId -WrapperPid $PID -Sequence $Sequence -Clock $startupClock -JournalFile (Join-Path $labRoot 'native-startup-phases.json')
     }
     Publish-StartupPhase 'prepare'
+    $volume = Get-NativeFixtureVolume $labRoot
+    $projection = Measure-NativeVendorAllocation $packages $volume.ClusterBytes
+    $remaining = $projection.Bytes
+    function Get-CurrentExtractionBudget([long]$RemainingBytes) {
+        $current = Get-NativeFixtureVolume $labRoot
+        if ($current.Root -cne $volume.Root -or $current.ClusterBytes -ne $volume.ClusterBytes) {
+            throw 'The extraction volume changed during startup.'
+        }
+        return Get-NativeExtractionBudget $current.AvailableBytes $RemainingBytes
+    }
     foreach ($package in $packages) {
         Assert-StartupActive
+        $budget = Get-CurrentExtractionBudget $remaining
+        if ($remaining -eq $projection.Bytes) {
+            @{ nativeRunId = $NativeRunId.ToString(); clusterBytes = $volume.ClusterBytes; volume = $volume.Root
+               budget = $budget; packageBytes = $projection.Packages } | ConvertTo-Json -Depth 4 |
+                Set-Content -LiteralPath (Join-Path $labRoot 'native-extraction-space.json')
+        }
+        if (!$budget.admitted) { throw 'RESOURCE_FLOOR_REFUSED: vendor allocation and runtime scratch would cross the 8 GiB disk floor.' }
         $target = Join-Path $labRoot $package.Folder
         if (Test-Path -LiteralPath $target) { throw 'Fresh vendor extraction target already exists.' }
         $zip = [IO.Compression.ZipArchive]::new($package.Stream, [IO.Compression.ZipArchiveMode]::Read, $true)
@@ -75,7 +92,9 @@ try {
                 [IO.Compression.ZipFileExtensions]::ExtractToDirectory($zip, $target)
             }
         } finally { $zip.Dispose() }
+        $remaining -= $projection.Packages[$package.Folder]
     }
+    if (!(Get-CurrentExtractionBudget 0).admitted) { throw 'RESOURCE_FLOOR_REFUSED: insufficient runtime scratch after extraction.' }
 } finally {
     foreach ($package in $packages) {
         if ($package.ContainsKey('Stream')) { $package.Stream.Dispose() }
