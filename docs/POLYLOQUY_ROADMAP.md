@@ -55,6 +55,8 @@ The shared client can now claim a ready invitation and verify the installation's
 
 **Full cross-device acceptance:** start a separate secured test server; connect installed desktop and mobile apps to the same agency; create a discussion/task; confirm identical IDs/state on both; close both apps; let authorized work finish on the server; reopen both and observe the completed activity without duplicate execution. Repeat configuration, delegation, approval and artifact flows from either platform. Test server unreachability and device revocation. Native, security, runtime, packaging, deployment and live-provider gates remain distinct.
 
+On Windows, the operator can capture an encrypted backup of the running agency database and restore it into a new directory with a new epoch and revoked device grants. The stopped-service owner recovery command records how many grants it revoked and how many invitations it retired. The combined source passed 254 backend tests, including an encrypted round trip that preserved the recovery audit. PostgreSQL, external workspace files, replacement-factor enrollment and isolated Linux recovery still need separate verification. [Encrypted agency backups](ENCRYPTED_AGENCY_BACKUP.md)
+
 The local single-user development path stays working. No roadmap item authorizes removing loopback protections or exposing the current server before security is implemented and verified. Paid hosting and material build/distribution expenses still require explicit approval.
 
 ## Milestone verification and Git discipline
