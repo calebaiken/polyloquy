@@ -28,6 +28,53 @@ function Import-FlutterAccessibility {
     }
 }
 
+function Read-UiaPasswordFlag($Element, [int]$OwnerPid) {
+    if ($null -eq $Element -or $Element.Current.ProcessId -ne $OwnerPid -or
+        $Element.Current.ControlType -ne [Windows.Automation.ControlType]::Edit) {
+        throw 'Could not identify an edit control belonging to the inspected window.'
+    }
+    # Suppress the UIA default value. An unsupported property must not be
+    # recorded as an observed false password flag.
+    $flag = $Element.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::IsPasswordProperty, $true)
+    if ($flag -isnot [bool]) { throw 'The UIA edit does not expose IsPassword.' }
+    return $flag
+}
+
+function Test-PasswordControls {
+    $control = [ordered]@{ uia = 'UNVERIFIED'; msaa = 'UNVERIFIED' }
+    try {
+        Import-FlutterAccessibility
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        [PolyloquyInstaller.EnrollmentWindow]::WithPasswordControls({
+            param([IntPtr]$Plain, [IntPtr]$Password)
+            try {
+                $control.msaaPlain = [PolyloquyInstaller.EnrollmentWindow]::NativeEditIsProtected($Plain)
+                $control.msaaPassword = [PolyloquyInstaller.EnrollmentWindow]::NativeEditIsProtected($Password)
+                $control.msaa = $(if (!$control.msaaPlain -and $control.msaaPassword) { 'PASS' } else { 'FAIL' })
+            } catch { $control.msaaFailure = $_.Exception.Message }
+            try {
+                $control.uiaPlain = [PolyloquyInstaller.EnrollmentWindow]::NativeUiaEditIsPassword($Plain)
+                $control.uiaPassword = [PolyloquyInstaller.EnrollmentWindow]::NativeUiaEditIsPassword($Password)
+                $control.uia = $(if (!$control.uiaPlain -and $control.uiaPassword) { 'PASS' } else { 'FAIL' })
+            } catch { $control.uiaFailure = $_.Exception.Message }
+        })
+    } catch {
+        $control.uia = 'UNVERIFIED'; $control.msaa = 'UNVERIFIED'
+        $control.failure = $_.Exception.Message
+    }
+    return $control
+}
+
+function Read-FlutterUiaFields([IntPtr]$Handle, [int]$OwnerPid) {
+    $result = [ordered]@{ status = 'UNAVAILABLE'; root = 'FLUTTERVIEW'; client = 'Native IUIAutomation' }
+    try {
+        $fields = [PolyloquyInstaller.EnrollmentWindow]::ReadNativeUiaFields($Handle, $OwnerPid)
+        $result.enrollmentIdIsPassword = $fields[0]; $result.ticketIsPassword = $fields[1]
+        $result.status = 'OBSERVED'
+    } catch { $result.reason = $_.Exception.Message }
+    return $result
+}
+
 function Test-InstalledWindow([Diagnostics.Process]$App, [switch]$Inbox) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $window = [Windows.Automation.AutomationElement]::FromHandle($App.MainWindowHandle)
@@ -83,15 +130,24 @@ function Test-InstalledWindow([Diagnostics.Process]$App, [switch]$Inbox) {
         $ticketField.Current.ControlType -ne [Windows.Automation.ControlType]::Edit) {
         throw 'Windows accessibility exposed the enrollment labels without their editable controls.'
     }
-    if (!$ticketField.Current.IsPassword) { throw 'Windows accessibility did not mark the ticket as a password field.' }
+    $plain = Read-UiaPasswordFlag $idField $App.Id
+    $protected = Read-UiaPasswordFlag $ticketField $App.Id
+    Import-FlutterAccessibility
+    $view = [PolyloquyInstaller.EnrollmentWindow]::FlutterView($App.MainWindowHandle, $App.Id)
+    $nativeFields = Read-FlutterUiaFields $view $App.Id
     $observed = [ordered]@{
-        result = 'PASS'
+        result = $(if (!$plain -and $protected -and $nativeFields.status -eq 'OBSERVED' -and
+            !$nativeFields.enrollmentIdIsPassword -and $nativeFields.ticketIsPassword) { 'PASS' } else { 'PARTIAL' })
+        formOpened = $true
         enrollmentIdControl = $idField.Current.ControlType.ProgrammaticName
         ticketControl = $ticketField.Current.ControlType.ProgrammaticName
-        ticketIsPassword = $ticketField.Current.IsPassword
+        enrollmentIdIsPassword = $plain
+        ticketIsPassword = $protected
+        flutterUia = $nativeFields
     }
     Invoke-Control $cancel
     $null = Find-Control 'Use enrollment invitation'
+    $observed.cancelVerified = $true
     return $observed
 }
 
@@ -234,18 +290,31 @@ try {
             $module[0].FileName
         }
     )
+    $report.passwordControls = Test-PasswordControls
     try {
         $report.enrollmentWindow = Test-InstalledWindow $process
         $report.enrollmentWindow.provider = 'UI Automation'
+        if ($report.passwordControls.uia -ne 'PASS') { $report.enrollmentWindow.result = 'PARTIAL' }
     } catch {
         $uiaFailure = $_.Exception.Message
         try {
             Import-FlutterAccessibility
-            $protected = [PolyloquyInstaller.EnrollmentWindow]::Verify($process.MainWindowHandle, $process.Id)
+            $uiaResult = [ordered]@{ fields = $null }
+            $flags = [PolyloquyInstaller.EnrollmentWindow]::VerifyFields($process.MainWindowHandle, $process.Id, {
+                param([IntPtr]$View)
+                $uiaResult.fields = Read-FlutterUiaFields $View $process.Id
+            })
+            $msaaConfirmed = $report.passwordControls.msaa -eq 'PASS' -and !$flags[0] -and $flags[1]
+            $uia = $uiaResult.fields
+            $uiaObserved = $null -ne $uia -and $uia.status -eq 'OBSERVED' -and $report.passwordControls.uia -eq 'PASS'
+            $uiaConfirmed = $uiaObserved -and !$uia.enrollmentIdIsPassword -and $uia.ticketIsPassword
+            $confirmed = ($msaaConfirmed -or $uiaConfirmed) -and
+                ($report.passwordControls.msaa -ne 'PASS' -or $msaaConfirmed) -and (!$uiaObserved -or $uiaConfirmed)
             $report.enrollmentWindow = [ordered]@{
-                result = $(if ($protected) { 'PASS' } else { 'PARTIAL' })
+                result = $(if ($confirmed) { 'PASS' } else { 'PARTIAL' })
                 provider = 'MSAA'; formOpened = $true; enrollmentIdControl = 'ROLE_SYSTEM_TEXT'
-                ticketControl = 'ROLE_SYSTEM_TEXT'; ticketIsPassword = $protected
+                ticketControl = 'ROLE_SYSTEM_TEXT'; enrollmentIdIsPassword = $flags[0]; ticketIsPassword = $flags[1]
+                flutterUia = $uia
                 cancelVerified = $true; uiaFailure = $uiaFailure
             }
         } catch {
