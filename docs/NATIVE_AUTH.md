@@ -59,7 +59,18 @@ Successful `/api/session/logout` revokes this installation's local agency grant.
 
 ### Managing a second installation
 
-From signed-in connection settings, **Manage installations** reads the authenticated session and its device list. The owner can inspect the full ID, label and grant state of each installation. To retire a peer, select **Revoke** and confirm its full ID. The current installation uses the separate sign-out action. A revoked row may show pending or completed identity-provider cleanup. Older rows may have only the local grant state.
+From signed-in connection settings, **Manage installations** reads the authenticated session and its device list. The owner can inspect the full ID, label and grant state of each installation. To retire a peer, select **Revoke** and confirm its full ID. The current installation uses the separate sign-out action.
+
+**Revoked** means the installation has lost agency access. The revocation response can report identity-provider cleanup as pending. After a list refresh, the row shows the latest cleanup status the agency has recorded.
+
+| Cleanup shown on a revoked installation | What it means |
+| --- | --- |
+| Pending | The agency has recorded unfinished identity-provider cleanup. Check the list again for progress. |
+| Blocked | Automatic cleanup has stopped. Contact your agency operator with the full device ID so they can investigate. |
+| Complete | The agency recorded that identity-provider cleanup finished. |
+| No cleanup status | Older records may report only the local revocation. Provider cleanup is unknown. |
+
+Version 0.1.2 also displayed a blocked cleanup job as pending. The 0.1.3 client identifies blocked jobs on refresh. The operator can inspect the recorded cause and follow the [device cleanup procedure](DEVICE_CLEANUP.md).
 
 If the server requires recent MFA, choose **Verify owner MFA**. The client opens the existing system-browser login with the current installation's verified pairing. After sign-in the owner opens the list and confirms a new selection. If a write loses its response, refresh the list to find out whether the server applied it.
 
