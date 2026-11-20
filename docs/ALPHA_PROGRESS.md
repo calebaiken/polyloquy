@@ -12,6 +12,10 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Preserve a newer unsent draft during an uncertain submission
+
+The encrypted discussion cache keeps a newer unsent draft when an older request in the same discussion has an uncertain response. An explicit retry uses the older request's original key and payload. In the Windows loopback regression, the newer draft survived a delayed cache write, reconnect, retry and fresh app model. Only a verified read of the original discussion reopened the draft. Reconnect and reopen sent zero automatic commands.
+
 ### Shared native mock-agent profile editor
 
 The Agents tab now edits the name, role, responsibilities, working context and availability of an existing mock agent. The editor uses the profile version from its verified workspace view. If another client saves first, the editor keeps the draft and requires an explicit reload before saving against the new version. Switching workspace or session closes the editor. Future runs use the revised profile under the existing exact-action approval boundary.

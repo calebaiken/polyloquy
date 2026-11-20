@@ -14,6 +14,7 @@ import 'auth_support.dart';
 const _room = '11111111-2222-4222-8222-333333333333';
 const _thread = '22222222-3333-4333-8333-444444444444';
 const _oldThread = '33333333-4444-4444-8444-555555555555';
+const _otherThread = '66666666-7777-4777-8777-888888888888';
 const _agent = '44444444-5555-4555-8555-666666666666';
 const _run = '55555555-6666-4666-8666-777777777777';
 
@@ -117,8 +118,14 @@ class _Agency {
             {'id': _room, 'name': 'Verified workspace'},
           ],
           'threads': [
-            if (inRoom)
+            if (inRoom) ...[
               {'id': _thread, 'roomId': _room, 'title': 'Verified discussion'},
+              {
+                'id': _otherThread,
+                'roomId': _room,
+                'title': 'Other discussion',
+              },
+            ],
           ],
           'agents': [
             if (inRoom)
@@ -277,6 +284,90 @@ void main() {
       } finally {
         reopened.dispose();
       }
+    },
+  );
+
+  test(
+    'a new unsent draft survives reconnect, uncertain retry and cold reopen',
+    () async {
+      const pending = 'Earlier request with a missing receipt';
+      const newer = 'Independent unsent draft written offline';
+      const deadline = Duration(seconds: 3);
+      await selectDiscussion(model);
+      model.selectAgent(_agent);
+      model.setDraft(pending);
+      await model.waitForDiscussionCache();
+      agency.uncertain = true;
+      await model.submit();
+      final original = agency.posts.single;
+      expect(original['prompt'], pending);
+      expect(model.pendingPrompt, pending);
+      expect(cache.entries.single.draft, isEmpty);
+
+      final firstWrite = Completer<void>(), releaseFirst = Completer<void>();
+      final writtenDrafts = <String>[];
+      cache.beforeWrite = (entries) async {
+        writtenDrafts.add(entries.single.draft);
+        if (firstWrite.isCompleted) return;
+        firstWrite.complete();
+        await releaseFirst.future;
+      };
+      try {
+        await model.refresh();
+        await firstWrite.future.timeout(deadline);
+        agency.threadResponse = HttpStatus.serviceUnavailable;
+        await model.refresh();
+        expect(model.connected, isFalse);
+        model.setDraft(newer);
+        agency.threadResponse = HttpStatus.ok;
+        await model.foreground();
+        expect(model.connected, isTrue);
+        expect(cache.entries.single.draft, isEmpty);
+        expect(agency.posts, [original]);
+      } finally {
+        releaseFirst.complete();
+      }
+      await model.waitForDiscussionCache();
+      expect(writtenDrafts, isNot(contains(pending)));
+      expect(cache.entries.single.draft, newer);
+
+      final retryWrite = Completer<String>(), releaseRetry = Completer<void>();
+      cache.beforeWrite = (entries) async {
+        if (retryWrite.isCompleted) return;
+        retryWrite.complete(entries.single.draft);
+        await releaseRetry.future;
+      };
+      final retried = model.retryPending();
+      try {
+        expect(await retryWrite.future.timeout(deadline), newer);
+        expect(agency.posts, [original]);
+      } finally {
+        releaseRetry.complete();
+      }
+      await retried;
+      await model.waitForDiscussionCache();
+      expect(agency.posts, [original, original]);
+      expect(model.pendingPrompt, pending);
+      expect(cache.entries.single.draft, newer);
+      cache.beforeWrite = null;
+
+      final previous = model;
+      model = AgencyModel();
+      previous.dispose();
+      await previous.waitForDiscussionCache();
+      await model.connectSecure(_Authorization(agency.origin), cache: cache);
+      await model.selectRoom(_room);
+      await model.selectThread(_otherThread);
+      expect(model.connected, isTrue);
+      expect(model.draft, isEmpty);
+      agency.threadResponse = HttpStatus.serviceUnavailable;
+      await model.selectThread(_thread);
+      expect(model.draft, isEmpty);
+      agency.threadResponse = HttpStatus.ok;
+      await model.foreground();
+      expect(model.draft, newer);
+      expect(model.hasPendingSubmission, isFalse);
+      expect(agency.posts, [original, original]);
     },
   );
 

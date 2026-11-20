@@ -532,7 +532,7 @@ class AgencyModel extends ChangeNotifier {
       threadTitle: _shorten(threadTitle, titleLimit),
       capturedAt: DateTime.now().toUtc(),
       messages: List.unmodifiable(messages.reversed),
-      draft: hasPendingSubmission ? '' : draft,
+      draft: _unsentDraft(draftScope),
     );
     if (_savedDiscussions.length > EncryptedDiscussionCache.maxDiscussions) {
       _savedDiscussions.remove(_savedDiscussions.keys.first);
@@ -548,10 +548,17 @@ class AgencyModel extends ChangeNotifier {
     }
   }
 
+  String _unsentDraft(String scope) {
+    final text = _drafts[scope] ?? '';
+    // The request key stays in memory, so its submitted text must not reopen
+    // as a new draft. Different text is still an unsent edit.
+    return _pending[scope]?.prompt == text ? '' : text;
+  }
+
   void setDraft(String value) {
     final text = _shorten(value, EncryptedDiscussionCache.maxDraftLength);
     _storeDraft(text);
-    _setSavedDraft((roomId, threadId), hasPendingSubmission ? '' : text);
+    _setSavedDraft((roomId, threadId), _unsentDraft(draftScope));
     _changed();
   }
 
@@ -1162,9 +1169,7 @@ class AgencyModel extends ChangeNotifier {
       final cache = _discussionCache;
       if (cache != null) {
         final generation = _generation;
-        // Without the pending request key on disk, a stored copy of its text
-        // could become a second command after an uncertain send and restart.
-        _setSavedDraft((command.roomId, command.threadId), '');
+        _setSavedDraft((command.roomId, command.threadId), _unsentDraft(scope));
         try {
           await _saveDiscussions();
         } catch (_) {
