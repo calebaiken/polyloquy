@@ -12,6 +12,10 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Coordinated Windows database and workspace restore, November 19, 2026
+
+The rehearsal stopped the synthetic agency after an approved workspace write and inline artifact. It sealed the SQLite backup and workspace bytes separately and bound the ciphertext digests and agency epoch in one receipt. The restored copy preserved the exact workspace file, run and artifact. The source database and workspace file matched their pre-restore digests. A changed workspace ciphertext was rejected before restore, and the restored broker refused cross-room reads and repeated execution of the earlier approvals. Local scope checks rejected the prior grant after the epoch changed. Real identity-provider recovery, production-secret custody and isolated Linux recovery remain open. [Coordinated recovery procedure](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database)
+
 ### Windows 0.1.9 installation and Start launch, November 19, 2026
 
 The Windows MSI includes exact-action review and text artifacts at application revision `21cdd53`. Strict Dart analysis and all 140 Flutter tests passed for that revision. Independent cabinet inspection verified all 18 files and three Microsoft-signed runtime DLLs. Standard-user fresh installation, upgrade from the pinned 0.1.8 MSI and uninstall passed. A separate Start-menu trial opened a responsive window from the installed binary, verified the loaded app-local runtimes, closed it cleanly and removed the test installation. Installed sign-in and authenticated tool review remain open. [Windows package and checksums](../packaging/windows/README.md)
