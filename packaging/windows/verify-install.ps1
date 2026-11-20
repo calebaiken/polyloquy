@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
-    [string]$PriorMsi
+    [string]$PriorMsi,
+    [switch]$PackageLifecycleOnly
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -152,7 +153,7 @@ function Test-InstalledWindow([Diagnostics.Process]$App, [switch]$Inbox) {
 }
 
 function Test-EnrollmentWindow([Diagnostics.Process]$App, $Calibration, [string]$Version, [string]$EvidenceRoot) {
-    if ($Version -ceq '0.1.5') {
+    if ($Version -cin @('0.1.5','0.1.6')) {
         $observed = [ordered]@{
             result = 'UNVERIFIED'; provider = 'Flutter MSAA and native Windows IUIAutomation/MSAA'
             scope = 'Owned ticket dialog and form using generated keyboard input; browser enrollment action never invoked'
@@ -222,8 +223,16 @@ $legacyProduct = '{CABEC886-C7B7-499F-BF2F-89A2011EE41A}'
 $legacySha256 = 'dd16ea84403ca3ec836a778527477898a0e1d4d56e5171979193dc550ff4ea28'
 $oldProduct = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'
 $olderProducts = @('{A3C624CD-69D6-4282-ADAF-21504910238D}', '{09242DDB-C75C-48B0-BC72-6678EA0869A6}', '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}')
-if ($productVersion -ceq '0.1.5') {
-    $product = '{627FA0EB-2916-4961-BFBA-BA6A1C88FD88}'
+$ticketProduct = '{627FA0EB-2916-4961-BFBA-BA6A1C88FD88}'
+$ticketSha256 = 'ba2054d2b1f28f2e46d9c0690eb7e81c8391e8cb232773217237808557af2652'
+if ($productVersion -ceq '0.1.6') {
+    $product = '{2568E466-116F-4937-8608-2E65A611D4A7}'
+    $priorProduct = $ticketProduct
+    $priorVersion = '0.1.5'
+    $priorSha256 = $ticketSha256
+    $olderProducts += @($legacyProduct, $oldProduct)
+} elseif ($productVersion -ceq '0.1.5' -and $manifest.msiSha256 -eq $ticketSha256) {
+    $product = $ticketProduct
     $priorProduct = $legacyProduct
     $priorVersion = '0.1.4'
     $priorSha256 = $legacySha256
@@ -267,6 +276,12 @@ foreach ($path in @($installPath, $shortcut, $installerKey, $EvidenceDirectory))
 }
 $output = (New-Item -ItemType Directory -Path $EvidenceDirectory).FullName
 $report = [ordered]@{ scope = 'Current-user MSI installation, Start menu launch, payload identity and uninstall'; result = 'INCOMPLETE'; msiSha256 = $manifest.msiSha256; elevated = $false }
+if ($PackageLifecycleOnly) {
+    $report.scope = 'Current-user MSI registration, shortcut target, installed files, data retention and uninstall'
+    $report.clientLaunch = 'NOT_RUN'
+    $report.enrollmentWindow = [ordered]@{ result = 'NOT_RUN' }
+    $report.inboxWindow = [ordered]@{ result = 'NOT_RUN' }
+}
 $installedByTest = $false
 $priorInstalledByTest = $false
 $process = $null
@@ -338,51 +353,55 @@ try {
     $report.executable = $exe
     # A separate file exercises Windows Installer's exact component ownership during uninstall.
     if (!$PriorMsi) { [IO.File]::WriteAllText($sentinel, $sentinelText) }
-    $launchedAt = [DateTime]::Now
-    Start-Process -FilePath $shortcut
-    $ready = $false
-    for ($try = 0; $try -lt 100; $try++) {
-        $matches = @(Get-Process -Name 'polyloquy' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and $_.StartTime -ge $launchedAt.AddSeconds(-1) })
-        if ($matches.Count -gt 1) { throw 'More than one exact installed process appeared.' }
-        if ($matches.Count -eq 1) {
-            $process = $matches[0]
-            if ($process.MainWindowHandle -ne 0 -and $process.Responding) { $ready = $true; break }
+    if ($PackageLifecycleOnly) {
+        $report.result = 'PASS_PACKAGE_LIFECYCLE'
+    } else {
+        $launchedAt = [DateTime]::Now
+        Start-Process -FilePath $shortcut
+        $ready = $false
+        for ($try = 0; $try -lt 100; $try++) {
+            $matches = @(Get-Process -Name 'polyloquy' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and $_.StartTime -ge $launchedAt.AddSeconds(-1) })
+            if ($matches.Count -gt 1) { throw 'More than one exact installed process appeared.' }
+            if ($matches.Count -eq 1) {
+                $process = $matches[0]
+                if ($process.MainWindowHandle -ne 0 -and $process.Responding) { $ready = $true; break }
+            }
+            Start-Sleep -Milliseconds 250
         }
-        Start-Sleep -Milliseconds 250
-    }
-    if (!$ready) { throw 'The installed window did not become responsive.' }
-    $null = $process.Handle
-    $report.windowTitle = $process.MainWindowTitle
-    $report.pid = $process.Id
-    $report.localCrtModules = @(
-        foreach ($name in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
-            $module = @($process.Modules | Where-Object { $_.ModuleName -eq $name })
-            if ($module.Count -ne 1 -or $module[0].FileName -ne (Join-Path $installPath $name)) { throw "App-local runtime was not loaded: $name" }
-            $module[0].FileName
-        }
-    )
-    $report.passwordControls = Test-PasswordControls
-    $report.enrollmentWindow = Test-EnrollmentWindow $process $report.passwordControls $productVersion $output
-    try {
-        Test-InstalledWindow $process -Inbox
-        $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'UI Automation'; emptyMailboxObserved = $true; conversationRestored = $true }
-    } catch {
-        $uiaFailure = $_.Exception.Message
+        if (!$ready) { throw 'The installed window did not become responsive.' }
+        $null = $process.Handle
+        $report.windowTitle = $process.MainWindowTitle
+        $report.pid = $process.Id
+        $report.localCrtModules = @(
+            foreach ($name in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
+                $module = @($process.Modules | Where-Object { $_.ModuleName -eq $name })
+                if ($module.Count -ne 1 -or $module[0].FileName -ne (Join-Path $installPath $name)) { throw "App-local runtime was not loaded: $name" }
+                $module[0].FileName
+            }
+        )
+        $report.passwordControls = Test-PasswordControls
+        $report.enrollmentWindow = Test-EnrollmentWindow $process $report.passwordControls $productVersion $output
         try {
-            Import-FlutterAccessibility
-            [PolyloquyInstaller.EnrollmentWindow]::VerifyInbox($process.MainWindowHandle, $process.Id)
-            $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'MSAA'; emptyMailboxObserved = $true; conversationRestored = $true; uiaFailure = $uiaFailure }
+            Test-InstalledWindow $process -Inbox
+            $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'UI Automation'; emptyMailboxObserved = $true; conversationRestored = $true }
         } catch {
-            $report.inboxWindow = [ordered]@{ result = 'UNVERIFIED'; uiaFailure = $uiaFailure; msaaFailure = $_.Exception.Message }
+            $uiaFailure = $_.Exception.Message
+            try {
+                Import-FlutterAccessibility
+                [PolyloquyInstaller.EnrollmentWindow]::VerifyInbox($process.MainWindowHandle, $process.Id)
+                $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'MSAA'; emptyMailboxObserved = $true; conversationRestored = $true; uiaFailure = $uiaFailure }
+            } catch {
+                $report.inboxWindow = [ordered]@{ result = 'UNVERIFIED'; uiaFailure = $uiaFailure; msaaFailure = $_.Exception.Message }
+            }
         }
+        if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Installed window did not close normally.' }
+        $report.windowExitCode = $process.ExitCode
+        if ($process.ExitCode -ne 0) { throw "Unexpected app exit code $($process.ExitCode)" }
+        if ($productVersion -cin @('0.1.5','0.1.6') -and $report.enrollmentWindow.result -ne 'PASS') {
+            throw 'The installed native ticket acceptance check failed. See enrollmentWindow.'
+        }
+        $report.result = 'PASS'
     }
-    if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Installed window did not close normally.' }
-    $report.windowExitCode = $process.ExitCode
-    if ($process.ExitCode -ne 0) { throw "Unexpected app exit code $($process.ExitCode)" }
-    if ($productVersion -ceq '0.1.5' -and $report.enrollmentWindow.result -ne 'PASS') {
-        throw 'The installed native ticket acceptance check failed. See enrollmentWindow.'
-    }
-    $report.result = 'PASS'
 } catch {
     $report.failure = $_.Exception.Message
 } finally {
@@ -411,7 +430,7 @@ try {
                 $report.preservedUnownedFile = $true
                 Remove-Item -LiteralPath $sentinel
                 [IO.Directory]::Delete($installPath, $false)
-            } elseif ($report.result -eq 'PASS') { throw 'Uninstall removed the unowned file.' }
+            } elseif ($report.result -in @('PASS','PASS_PACKAGE_LIFECYCLE')) { throw 'Uninstall removed the unowned file.' }
         }
     } catch {
         $report.cleanupFailure = $_.Exception.Message
@@ -420,5 +439,6 @@ try {
     if ($report.Contains('failure')) { $report.result = 'FAIL' }
     $report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $output 'result.json') -Encoding UTF8
 }
-if ($report.result -ne 'PASS') { throw "MSI verification failed. See $output\result.json" }
+$expectedResult = if ($PackageLifecycleOnly) { 'PASS_PACKAGE_LIFECYCLE' } else { 'PASS' }
+if ($report.result -ne $expectedResult) { throw "MSI verification failed. See $output\result.json" }
 $report | ConvertTo-Json -Depth 5
