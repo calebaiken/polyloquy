@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MethodChannel, TextInputFormatter;
 
 import 'agent_inbox_view.dart';
+import 'agency_agent_profile.dart';
 import 'agency_api.dart';
 import 'agency_inbox.dart';
 import 'agency_model.dart';
@@ -751,6 +752,8 @@ class _AgencyScreenState extends State<AgencyScreen>
                     },
                     child: const Text('Select agent'),
                   ),
+                  const SizedBox(height: 8),
+                  AgencyAgentProfileButton(model: model, agent: agent),
                 ],
               ),
             ),

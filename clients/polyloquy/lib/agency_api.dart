@@ -165,6 +165,24 @@ class AgencyApi {
     strictJsonBytes: strictJsonBytes,
   );
 
+  Future<dynamic> updateAgentProfile(
+    String room,
+    String agentId,
+    Json changes, {
+    required void Function() assertRequestCurrent,
+  }) {
+    if (!isAgencyUuid(room) || !isAgencyUuid(agentId)) {
+      throw const AgencyException('Invalid agent profile scope');
+    }
+    return _request(
+      '/api/rooms/$room/agents/$agentId',
+      method: 'PATCH',
+      body: changes,
+      strictJsonBytes: authenticated ? 64 * 1024 : null,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+  }
+
   Future<Json> decideApproval(
     String id,
     String decision,

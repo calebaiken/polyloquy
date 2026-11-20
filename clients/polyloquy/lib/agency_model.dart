@@ -131,6 +131,8 @@ bool _sameApproval(Json first, Json second) => const [
   'createdAt',
 ].every((key) => first[key] == second[key]);
 
+enum AgentProfileSave { saved, stale, unavailable, failed }
+
 class AgencyModel extends ChangeNotifier {
   AgencyApi? _api;
   AgencyApi? get agencyApi => _api;
@@ -146,7 +148,7 @@ class AgencyModel extends ChangeNotifier {
   int _runReviewEpoch = 0;
   Json? _runReviewSnapshot;
   String _selectedRunId = '';
-  bool _runAcceptsApprovals = false, _runReviewSuspended = false;
+  bool _runAcceptsApprovals = false, _interactiveSuspended = false;
   List<Json> _pendingApprovals = const [], _runArtifacts = const [];
   String get selectedRunId => _selectedRunId;
   List<Json> get pendingApprovals => connected ? _pendingApprovals : const [];
@@ -338,7 +340,7 @@ class AgencyModel extends ChangeNotifier {
   }
 
   void suspendRunReview() {
-    _runReviewSuspended = true;
+    _interactiveSuspended = true;
     _invalidateRunReview();
     _changed();
   }
@@ -562,7 +564,7 @@ class AgencyModel extends ChangeNotifier {
   }
 
   Future<void> foreground() async {
-    _runReviewSuspended = false;
+    _interactiveSuspended = false;
     final stopped = _stopReadStream();
     final generation = _generation;
     connected = false;
@@ -763,7 +765,7 @@ class AgencyModel extends ChangeNotifier {
       snapshot = Map.of(next)
         ..remove('approvals')
         ..remove('artifacts');
-      if (!_runReviewSuspended &&
+      if (!_interactiveSuspended &&
           reviewEpoch == _runReviewEpoch &&
           threadId.isNotEmpty) {
         _runReviewSnapshot = next;
@@ -921,6 +923,135 @@ class AgencyModel extends ChangeNotifier {
       },
     );
   }, 'Persistent mock agent created.');
+
+  bool _agentProfileScope(AgencyApi binding, String room) =>
+      !_disposed &&
+      !_interactiveSuspended &&
+      identical(_api, binding) &&
+      room == roomId;
+
+  Json? _editableAgent(String room, String agentId) {
+    if (!isAgencyUuid(room) || !isAgencyUuid(agentId)) return null;
+    final agent = list('agents')
+        .where((agent) => agent['id'] == agentId)
+        .singleOrNull;
+    final version = agent?['version'];
+    if (agent == null ||
+        agent['roomId'] != room ||
+        version is! int ||
+        version < 1 ||
+        agent['label'] is! String ||
+        agent['role'] is! String ||
+        (agent['responsibilities'] != null &&
+            agent['responsibilities'] is! String) ||
+        (agent['context'] != null && agent['context'] is! String) ||
+        agent['enabled'] is! bool ||
+        agent['modelId'] is! String) {
+      return null;
+    }
+    final model = list('models')
+        .where((model) => model['id'] == agent['modelId'])
+        .singleOrNull;
+    return model?['provider'] == 'mock' ? agent : null;
+  }
+
+  bool canEditAgent(AgencyApi binding, String room, String agentId) =>
+      _agentProfileScope(binding, room) &&
+      connected &&
+      !busy &&
+      _editableAgent(room, agentId) != null;
+
+  Future<AgentProfileSave> saveAgentProfile({
+    required AgencyApi binding,
+    required String room,
+    required String agentId,
+    required int expectedVersion,
+    required String label,
+    required String role,
+    required String responsibilities,
+    required String context,
+    required bool enabled,
+  }) async {
+    if (!canEditAgent(binding, room, agentId)) {
+      return AgentProfileSave.unavailable;
+    }
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) && generation == _generation;
+
+    final current = _editableAgent(room, agentId)!;
+    if (current['version'] != expectedVersion) {
+      await refresh();
+      return inScope() ? AgentProfileSave.stale : AgentProfileSave.unavailable;
+    }
+
+    final name = label.trim(), agentRole = role.trim();
+    if (name.isEmpty ||
+        name.length > 80 ||
+        agentRole.isEmpty ||
+        agentRole.length > 160 ||
+        responsibilities.length > 2000 ||
+        context.length > 8000) {
+      return AgentProfileSave.failed;
+    }
+    final changes = {
+      'label': name,
+      'role': agentRole,
+      'responsibilities': responsibilities,
+      'context': context,
+      'enabled': enabled,
+    };
+    final modelId = current['modelId'];
+    const conflictMessage =
+        'Agent profile changed. Refresh before saving again.';
+    busy = true;
+    _changed();
+    try {
+      var outcome = AgentProfileSave.failed;
+      try {
+        final receipt = await binding.updateAgentProfile(
+          room,
+          agentId,
+          {'expectedVersion': expectedVersion, ...changes},
+          assertRequestCurrent: () {
+            if (!inScope() || !connected) {
+              throw const AgencyException('Agent profile is unavailable.');
+            }
+            if (_editableAgent(room, agentId)?['version'] != expectedVersion) {
+              throw const AgencyException(conflictMessage, 409);
+            }
+          },
+        );
+        if (receipt is Json &&
+            receipt['id'] == agentId &&
+            receipt['roomId'] == room &&
+            receipt['modelId'] == modelId &&
+            receipt['version'] is int &&
+            receipt['version'] == expectedVersion + 1 &&
+            changes.entries.every(
+              (field) => receipt[field.key] == field.value,
+            )) {
+          outcome = AgentProfileSave.saved;
+        }
+      } on AgencyException catch (cause) {
+        if (cause.status == 401 || cause.status == 403) {
+          return AgentProfileSave.unavailable;
+        }
+        if (cause.status == 409 && cause.message == conflictMessage) {
+          outcome = AgentProfileSave.stale;
+        }
+      }
+      if (!inScope()) return AgentProfileSave.unavailable;
+      // Even an unconfirmed write may have reached the server. Read back the
+      // profile and leave any later submission to the owner.
+      await refresh();
+      return inScope() ? outcome : AgentProfileSave.unavailable;
+    } finally {
+      busy = false;
+      _changed();
+    }
+  }
+
   Future<void> submit() async {
     if (!canSubmit) return;
     final scope = draftScope;
@@ -1006,7 +1137,7 @@ class AgencyModel extends ChangeNotifier {
         // Only a later authoritative read can make a new review available.
         _invalidateRunReview();
         await refresh();
-        if (inSelection() && !_runReviewSuspended) {
+        if (inSelection() && !_interactiveSuspended) {
           error = failure ?? error;
           if (accepted) {
             notice = decision == 'approve'
@@ -1018,7 +1149,7 @@ class AgencyModel extends ChangeNotifier {
       busy = false;
       _changed();
     }
-    return accepted && inSelection() && !_runReviewSuspended;
+    return accepted && inSelection() && !_interactiveSuspended;
   }
 
   Future<void> _sendPending(String scope, _PendingSubmission command) async {

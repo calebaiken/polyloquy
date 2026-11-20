@@ -12,6 +12,12 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Shared native mock-agent profile editor
+
+The Agents tab now edits the name, role, responsibilities, working context and availability of an existing mock agent. The editor uses the profile version from its verified workspace view. If another client saves first, the editor keeps the draft and requires an explicit reload before saving against the new version. Switching workspace or session closes the editor. Future runs use the revised profile under the existing exact-action approval boundary.
+
+All 154 Flutter tests passed on Windows. The four focused widget cases verified the exact save at phone width, a conflict with draft preservation and explicit reload, and zero writes from a retired workspace or session. The tests used a scripted transport. A Windows installer containing the editor and physical iPhone operation remain open.
+
 ### Packaged backend recovery on Windows
 
 The reproducible archive from revision `9f3d968610ce125eeb99c91a279ef11b18353044` installed all 75 locked production dependencies offline. Its packaged backend completed one deterministic mock inference before the test forcibly stopped the owned Windows process. A new process reclaimed the SQLite owner lock and returned the same version 1 snapshot and all 16 replay events. Resubmitting the original request key returned the same run, with one invocation, one usage row and one result artifact.
