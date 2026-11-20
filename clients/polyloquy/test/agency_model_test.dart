@@ -7,6 +7,37 @@ import 'package:polyloquy/agency_api.dart';
 import 'package:polyloquy/agency_model.dart';
 
 void main() {
+  test('a future event cursor recovers from a fresh snapshot without sending the draft', () async {
+    final agency = await _RecordingAgency.start();
+    final model = agency.model;
+    const deadline = Duration(seconds: 8);
+    var opened = Completer<void>();
+    agency.onEvents = (_) => opened.complete();
+    agency.eventCursor = 32;
+
+    try {
+      await model.connect(agency.origin);
+      await model.selectRoom('room');
+      await opened.future.timeout(deadline);
+      expect(agency.eventCursors, [32]);
+
+      opened = Completer<void>();
+      agency.rewindOnNextStream = 2;
+      await model.selectThread('thread-0');
+      model.setDraft('Keep this local draft');
+      await opened.future.timeout(deadline);
+
+      expect(agency.eventCursors, [32, 32, 2]);
+      expect(model.connected, isTrue);
+      expect(model.snapshot['eventCursor'], 2);
+      expect(model.threadId, 'thread-0');
+      expect(model.draft, 'Keep this local draft');
+      expect(agency.calls, isEmpty);
+    } finally {
+      await agency.close();
+    }
+  });
+
   test('live updates resume after navigating or foregrounding with a refresh queued', () async {
     final runs = <Map<String, dynamic>>[];
     final agency = await _RecordingAgency.start(runs: runs);
@@ -485,6 +516,9 @@ class _RecordingAgency {
   final List<Map<String, dynamic>> runs;
   void Function(HttpResponse)? onEvents;
   dynamic Function(Json)? changeReceipt;
+  int eventCursor = 0;
+  int? rewindOnNextStream;
+  final eventCursors = <int>[];
   final model = AgencyModel();
   final calls = <({String path, Map<String, dynamic> body})>[];
   late final StreamSubscription<HttpRequest> listener;
@@ -512,6 +546,17 @@ class _RecordingAgency {
 
   Future<void> handle(HttpRequest request) async {
     if (request.uri.path == '/api/events') {
+      eventCursors.add(int.parse(request.uri.queryParameters['after']!));
+      final reset = rewindOnNextStream;
+      if (reset != null) {
+        rewindOnNextStream = null;
+        eventCursor = reset;
+        request.response.statusCode = 422;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode({'error': 'Refresh the authoritative snapshot.'}));
+        await request.response.close();
+        return;
+      }
       request.response.bufferOutput = false;
       request.response.headers.contentType = ContentType(
         'text',
@@ -544,7 +589,7 @@ class _RecordingAgency {
       final room = request.uri.queryParameters['roomId'];
       request.response.write(
         jsonEncode({
-          'eventCursor': 0,
+          'eventCursor': eventCursor,
           'rooms': [
             {'id': 'room', 'name': 'Room'},
           ],

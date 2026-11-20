@@ -186,6 +186,49 @@ void main() {
   }
 
   testWidgets(
+    'iOS clears oversized ticket edits and submits only an exact ticket',
+    (tester) async {
+      final session = _PendingEnrollment();
+      final pairing = pairingFixture();
+      await tester.pumpWidget(PolyloquyApp(sessionFactory: (_) => session));
+      await tester.enterText(
+        field('Private agency setup'),
+        jsonEncode(pairing.toJson()),
+      );
+
+      for (final (edit, retained) in [
+        ('${ticket}A', '${ticket}A'),
+        ('$ticket${'A' * 48}', ''),
+        ('$ticket😀', ''),
+      ]) {
+        final controller = await enterInvitation(tester);
+        expect(controller.text, ticket);
+        await tester.enterText(field('Single-use ticket'), edit);
+        expect(controller.text, retained);
+        await press(tester, 'Enroll with browser');
+        expect(session.attempts, isEmpty);
+        expect(
+          find.text('Check the enrollment ID and single-use ticket.'),
+          findsOneWidget,
+        );
+      }
+
+      final controller = await enterInvitation(tester);
+      await press(tester, 'Enroll with browser');
+      expect(controller.text, isEmpty);
+      expect(session.attempts, [
+        (pairing: pairing.namespace, id: enrollmentId, ticket: ticket),
+      ]);
+      session.outcome.completeError(
+        const AuthFailure('synthetic browser outcome'),
+      );
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
     'enrollment submits once and clears the ticket before browser completion',
     (tester) async {
       final session = _PendingEnrollment();

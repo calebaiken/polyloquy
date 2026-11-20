@@ -79,3 +79,57 @@ test('catch-up rejects invalid or future cursors and retains the local Host/Orig
     assert.equal(store.cursor(),0,'Rejected and successful reads must not create state');
   }finally{await app.close();assert.ok(resolve(root).startsWith(resolve(tmpdir())+sep));rmSync(root,{recursive:true,force:true});}
 });
+
+test('SSE rejects the effective future cursor and accepts the fresh global snapshot cursor', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'polyloquy-replay-'));
+  const { app, store } = await createApp({ dbPath: ':memory:', workspaceRoot: root, startScheduler: false });
+  const abort = new AbortController();
+  try {
+    const room: Room = { id: randomUUID(), name: 'Scope', context: '', createdAt: new Date().toISOString() };
+    const other: Room = { ...room, id: randomUUID(), name: 'Separate scope' };
+    store.put('rooms', room);
+    store.put('rooms', other);
+    store.event('sync.fixture', { previous: true }, { roomId: room.id });
+    const head = store.event('sync.fixture', { separateRoom: true }, { roomId: other.id }).id;
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]);
+    const base = `${origin}/api/events?roomId=${room.id}`;
+    const listeners = store.events.listenerCount('event');
+    for (const response of [
+      await fetch(`${base}&after=${head + 1}`, { signal }),
+      await fetch(`${base}&after=0`, { headers: { 'Last-Event-ID': String(head + 1) }, signal }),
+    ]) {
+      assert.equal(response.status, 422);
+      assert.match(response.headers.get('content-type') ?? '', /^application\/json\b/);
+      assert.deepEqual(await response.json(), { error: 'Event cursor is ahead of this server. Refresh the authoritative snapshot.' });
+    }
+    assert.equal(store.events.listenerCount('event'), listeners);
+    assert.equal(store.cursor(), head);
+
+    const snapshot = await fetch(`${origin}/api/state?roomId=${room.id}`, { signal });
+    assert.equal(snapshot.status, 200);
+    const { eventCursor } = await snapshot.json() as { eventCursor: number };
+    assert.equal(eventCursor, head);
+    const stream = await fetch(`${base}&after=${head + 1}&legacyOption=ignored`, {
+      headers: { 'Last-Event-ID': String(eventCursor) },
+      signal,
+    });
+    assert.equal(stream.status, 200);
+    assert.equal(stream.headers.get('content-type'), 'text/event-stream');
+    const event = store.event('sync.fixture', { refreshed: true }, { roomId: room.id });
+    const reader = stream.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (!buffer.includes(`id: ${event.id}\n`) || !buffer.includes(`data: ${JSON.stringify(event)}\n\n`)) {
+      const { done, value } = await reader.read();
+      assert.equal(done, false, 'The reopened stream closed before the first live event');
+      buffer += decoder.decode(value, { stream: true });
+    }
+    assert.deepEqual(buffer.split('\n').filter(line => line.startsWith('id: ')), [`id: ${event.id}`]);
+  } finally {
+    abort.abort();
+    await app.close();
+    assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep));
+    rmSync(root, { recursive: true, force: true });
+  }
+});

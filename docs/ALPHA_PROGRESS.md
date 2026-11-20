@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Recovery from an ahead-of-server event cursor
+
+The server rejects a live event cursor ahead of its current head before opening a stream. The browser retires a terminal EventSource and opens a replacement after obtaining a fresh snapshot. A native regression also verified that reconnecting from the lower cursor retains an unsent draft and makes zero writes.
+
+The exact Windows 0.1.11 MSI recovered against the updated backend after a fixture supplied one stale snapshot cursor. The production endpoint returned HTTP 422 to cursor 1001 while its head was 1. The app displayed the old reading as stale, then showed the latest reading and reopened the stream at fresh snapshot cursor 2. Independent readback confirmed zero writes, zero runs and clean uninstall.
+
+The shared iPhone enrollment field clears an overlong edit before submission. An iOS-platform widget test verified overlength ASCII and Unicode input, zero enrollment calls on invalid submission and one call for the exact 43-character ticket. Strict analysis, both builds, all 269 backend tests and all 146 Flutter tests passed. Signed iPhone installation and authenticated native acceptance remain open.
+
 ### Windows 0.1.11 package for reconnect after a silent stream
 
 The 0.1.11 MSI includes shared-client recovery from a silent live event stream. The candidate changed only the version metadata from the source that passed strict analysis and all 144 Flutter tests. The exact release compiled from 286 pinned files, and independent inspection checked all 18 MSI payload files and three signed Microsoft runtime DLLs. Fresh install, upgrade from the pinned 0.1.10 MSI, Start-menu launch, clean exit and uninstall passed. [Windows package and checksums](../packaging/windows/README.md#0111-windows-package-verification)

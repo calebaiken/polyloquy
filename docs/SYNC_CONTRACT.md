@@ -20,6 +20,8 @@ The server publishes each committed batch in cursor order. A task projection tha
 
 The server sends a heartbeat comment every 15 seconds. The native client closes a live response after 45 seconds without incoming bytes. The existing reconnect path marks the view disconnected and requests a fresh snapshot with backoff. Heartbeat comments and partial bytes renew the timer. Only complete, validated events advance the cursor.
 
+The live endpoint rejects an effective cursor ahead of the current agency head with HTTP 422 before allocating a stream. `Last-Event-ID` takes precedence over the query cursor. Native clients use the ordinary lost-stream path to fetch a fresh snapshot. The browser retires a terminal EventSource, invalidates any snapshot read that began before that failure, and opens a replacement from a fresh snapshot cursor. Ordinary browser reconnects continue through the existing EventSource. [HTML EventSource processing model](https://html.spec.whatwg.org/multipage/server-sent-events.html#processing-model)
+
 The shared client keeps recently read discussions and room navigation in memory for the current connection. Readings are marked stale during a disconnect or a scope change until a fresh snapshot arrives. If the selected scope is unavailable, the client discards the cached reading and returns to the directory. Browsing an offline discussion never submits its draft.
 
 ### Implemented local JSON catch-up

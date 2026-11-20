@@ -255,6 +255,8 @@ export async function createApp(options:AppOptions={}) {
     const header=z.coerce.number().int().min(0).safeParse(req.headers['last-event-id']??after);if(!header.success)throw new DomainError(400,'Invalid event cursor');
     const principal=principals.get(req);
     if(security&&(!principal||!security.canDeliver(principal)))throw new DomainError(401,'Session validation expired; reconnect');
+    // Shipped native clients reserve stream 409 for agency binding changes.
+    if(header.data>store.cursor())throw new DomainError(422,'Event cursor is ahead of this server. Refresh the authoritative snapshot.');
     if(security&&streams.size>=32)throw new DomainError(429,'Event stream capacity reached');
     if(security&&principal&&[...streamOwners.values()].filter(id=>id===principal.deviceId).length>=4)throw new DomainError(429,'Installation stream limit reached');
     let cursor=header.data;reply.hijack();

@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart' show MethodChannel, TextInputFormatter;
 
 import 'agent_inbox_view.dart';
 import 'agency_api.dart';
@@ -915,6 +915,16 @@ class _AgencyScreenState extends State<AgencyScreen>
               enableSuggestions: false,
               enableIMEPersonalizedLearning: false,
               autofillHints: null,
+              inputFormatters: [
+                TextInputFormatter.withFunction((_, proposed) {
+                  // Keep a 44-unit edit invalid at submission. Clear larger
+                  // edits so a paste cannot submit a valid prefix or old value.
+                  if (proposed.text.length <= 44) return proposed;
+                  return const TextEditingValue(
+                    selection: TextSelection.collapsed(offset: 0),
+                  );
+                }),
+              ],
               decoration: const InputDecoration(labelText: 'Single-use ticket'),
             ),
         ],
