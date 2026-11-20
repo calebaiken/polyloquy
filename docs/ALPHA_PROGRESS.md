@@ -22,6 +22,8 @@ The exact 0.1.13 MSI passed fresh installation, upgrade from 0.1.12, Start-menu 
 
 The 0.1.13 foreground trial reached its 120-second timeout before opening the form and removed its test installation. A separate canceled upgrade restored all 18 previous files and the exact shortcut, but access-denied errors during Windows Installer rollback left 0.1.12 advertised. The test-only recovery cleared the remaining registration and paths through the supported predecessor installation and uninstall. Automatic rollback still needs verification in a disposable standard-user Windows session.
 
+A comparison package delayed predecessor removal and passed a complete upgrade plus cancellation before the old product was removed. The post-removal cancellation was requested during finalization and the installer completed the upgrade. Explicit rollback after removal then restored the prior files and shortcut and left incomplete MSI registrations after 237 access-denied operations. Test-only reconciliation verified complete cleanup. Successful automatic rollback after predecessor removal remains open. [Windows package evidence](../packaging/windows/README.md#0113-windows-package-verification)
+
 ### Windows 0.1.12 package for sync version 1
 
 The exact 0.1.12 MSI passed fresh installation, upgrade from the pinned 0.1.11 MSI, Start-menu launch, clean exit and uninstall. Independent inspection verified all 18 files and the three signed Microsoft runtime DLLs. The source release differs from the tested sync implementation only in application version metadata and the acceptance ledger. [Windows package and checksums](../packaging/windows/README.md#0112-windows-package-verification)

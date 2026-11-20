@@ -53,6 +53,12 @@ An additional upgrade trial canceled through Windows Installer after the prior e
 
 Separate recovery quarantined the exact test files, cleared the advertised state with the pinned 0.1.12 MSI, then reinstalled and uninstalled 0.1.12 to clear the remaining test key. Independent readback confirmed that both registrations and all live test paths were absent.
 
+A local comparison MSI used the same 18 payload files and scheduled predecessor removal after `InstallExecute`. A normal upgrade replaced all 18 files, including the unversioned Flutter application, and preserved the synthetic marker. Canceling before predecessor removal returned Windows Installer code 1602 and restored the full 0.1.12 registration, payload, and exact shortcut. When cancellation was requested after predecessor removal during finalization, Windows completed the upgrade with exit code 0. [WiX upgrade scheduling](https://docs.firegiant.com/wix3/xsd/wix/majorupgrade/)
+
+A separate explicit Windows Installer rollback request after confirmed predecessor removal returned 0. The prior files and shortcut returned. Windows logged 237 registry access denials during rollback. The predecessor remained advertised and the comparison package retained an installed registration. [Windows Installer transaction rollback](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msiendtransaction)
+
+Recovery quarantined the verified test payload and cleared both test registrations through their exact MSI packages. A controlled reinstall and uninstall of 0.1.12 removed the remaining test key. Final readback confirmed all live test paths and all three checked product registrations were absent. Successful automatic rollback after predecessor removal remains open.
+
 ## 0.1.12 Windows package verification
 
 The unsigned MSI is 13,185,024 bytes with SHA-256 `eff9107d923d12cb14131fe048f0e9bd29829196e21827c5f05da52a4798045e`. The 15-file portable ZIP is 13,000,272 bytes with SHA-256 `d0565d3a4b3220844ef9b6531024e5d216710ee0318b5fab6bc10a70fab787a7`.
