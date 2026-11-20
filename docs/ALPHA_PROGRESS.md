@@ -20,6 +20,8 @@ Strict analysis, the backend and web builds, all 149 Flutter tests, and all 270 
 
 The exact Windows 0.1.11 MSI made seven unversioned requests in the installed loopback test. The versioned backend returned four snapshot markers and version 1 live headers. The installed client recovered from a stale cursor, showed the updated reading and reopened events at cursor 2. Independent readback confirmed zero writes, zero runs and clean uninstall. All 27 compiled backend files matched the tested build.
 
+Two Windows-hosted builds from `9f3d968610ce125eeb99c91a279ef11b18353044` produced identical Linux archives at SHA-256 `218b6de1583fb9cf8fe10b660cf52f04ea7306e1a0bd38051e835056c60a47e1`. Independent readback verified 50 payload files, 75 locked production packages and exact agreement between all 27 archived backend files and the tested emission. Isolated Linux installation, supervised operation and recovery remain open.
+
 ### Recovery from an ahead-of-server event cursor
 
 The server rejects a live event cursor ahead of its current head before opening a stream. The browser retires a terminal EventSource and opens a replacement after obtaining a fresh snapshot. A native regression also verified that reconnecting from the lower cursor retains an unsent draft and makes zero writes.
