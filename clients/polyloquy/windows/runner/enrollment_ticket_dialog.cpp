@@ -10,6 +10,7 @@
 
 namespace {
 constexpr UINT kShowTicket = WM_APP + 0x42;
+constexpr UINT kReplyTicket = WM_APP + 0x43;
 constexpr int kLength = 43;
 
 bool ReadTicket(HWND dialog, std::string* output) {
@@ -43,8 +44,9 @@ void ClearEdit(HWND dialog) {
 }  // namespace
 
 EnrollmentTicketDialog::EnrollmentTicketDialog(
-    HWND owner, flutter::BinaryMessenger* messenger)
+    HWND owner, HWND view, flutter::BinaryMessenger* messenger)
     : owner_(owner),
+      view_(view),
       channel_(messenger, "app.polyloquy/secure_input",
                &flutter::StandardMethodCodec::GetInstance()) {
   channel_.SetMethodCallHandler(
@@ -84,7 +86,13 @@ bool EnrollmentTicketDialog::Translate(MSG* message) const {
 
 bool EnrollmentTicketDialog::HandleOwnerMessage(UINT message, WPARAM wparam) {
   if (message == kShowTicket) {
-    if (pending_ && request_id_ == wparam && !dialog_) Show();
+    if (pending_ && request_id_ == wparam && !dialog_ && !queued_reply_) Show();
+    return true;
+  }
+  if (message == kReplyTicket) {
+    if (queued_reply_ && request_id_ == wparam) {
+      CompleteQueuedReply(OwnerHasViewFocus());
+    }
     return true;
   }
   if ((!wparam && (message == WM_ACTIVATEAPP || message == WM_SHOWWINDOW)) ||
@@ -122,8 +130,31 @@ void EnrollmentTicketDialog::Show() {
   if (dialog_ == dialog) SetFocus(GetDlgItem(dialog, IDC_ENROLLMENT_TICKET));
 }
 
-void EnrollmentTicketDialog::Finish(const Value* value, bool restore_focus) {
+bool EnrollmentTicketDialog::OwnerHasViewFocus() const {
+  return IsWindowVisible(owner_) && IsWindowEnabled(owner_) &&
+         !IsIconic(owner_) && GetForegroundWindow() == owner_ &&
+         GetFocus() == view_;
+}
+
+void EnrollmentTicketDialog::CompleteQueuedReply(bool deliver) {
+  auto result = std::move(pending_);
+  auto reply = std::exchange(queued_reply_, std::nullopt);
+  if (deliver) {
+    result->Success(*reply);
+  } else {
+    result->Success();
+  }
+  if (auto* ticket = std::get_if<std::string>(&*reply)) {
+    SecureZeroMemory(ticket->data(), ticket->size());
+  }
+}
+
+void EnrollmentTicketDialog::Finish(Value* value, bool restore_focus) {
   if (!pending_) return;
+  if (queued_reply_) {
+    CompleteQueuedReply(false);
+    return;
+  }
   auto result = std::move(pending_);
   HWND dialog = std::exchange(dialog_, nullptr);
   HWND previous = std::exchange(previous_focus_, nullptr);
@@ -137,11 +168,16 @@ void EnrollmentTicketDialog::Finish(const Value* value, bool restore_focus) {
     SetActiveWindow(owner_);
     if (previous && IsChild(owner_, previous)) SetFocus(previous);
   }
-  if (value && foreground && IsWindowVisible(owner_) && !IsIconic(owner_) &&
-      GetAncestor(GetForegroundWindow(), GA_ROOT) == owner_) {
-    result->Success(*value);
-  } else {
+  if (!restore_focus || !foreground || !OwnerHasViewFocus()) {
     result->Success();
+    return;
+  }
+  queued_reply_.emplace(value ? std::move(*value) : Value());
+  pending_ = std::move(result);
+  // The Flutter view has scheduled its lifecycle update on this thread.
+  // Let the message pump dispatch that update before completing the method.
+  if (!PostMessageW(owner_, kReplyTicket, request_id_, 0)) {
+    CompleteQueuedReply(false);
   }
 }
 

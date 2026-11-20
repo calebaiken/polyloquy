@@ -119,6 +119,7 @@ void main() {
       nativeDialog(() => pending.future);
       await tester.pumpWidget(const PolyloquyApp());
       await press(tester, 'Use enrollment invitation');
+      await tester.enterText(field('Enrollment ID'), enrollmentId);
       await press(tester, 'Enter single-use ticket');
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump();
@@ -131,16 +132,73 @@ void main() {
       pending = Completer<String?>();
       await press(tester, 'Replace single-use ticket');
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       await tester.pump();
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
-      await press(tester, 'Use enrollment invitation');
-      pending.complete(ticket);
+      await tester.pump();
+      pending.complete(null);
       await tester.pumpAndSettle();
       expect(find.text('Enter single-use ticket'), findsOneWidget);
       expect(find.text('Replace single-use ticket'), findsNothing);
+      final idField = field('Enrollment ID');
+      final controller = tester.widget<TextField>(idField).controller!;
+      expect(controller.text, enrollmentId);
+
+      pending = Completer<String?>();
+      await press(tester, 'Enter single-use ticket');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(controller.text, isEmpty);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(idField, findsNothing);
+      await press(tester, 'Use enrollment invitation');
+      pending.complete(ticket);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(idField).controller!.text,
+        isEmpty,
+      );
+      expect(find.text('Enter single-use ticket'), findsOneWidget);
+      expect(find.text('Replace single-use ticket'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'Windows discards native replies received before the view resumes',
+    (tester) async {
+      late Completer<String?> pending;
+      nativeDialog(() => pending.future);
+      await tester.pumpWidget(const PolyloquyApp());
+
+      for (final reply in [ticket, null]) {
+        pending = Completer<String?>();
+        await press(tester, 'Use enrollment invitation');
+        final idField = field('Enrollment ID');
+        final controller = tester.widget<TextField>(idField).controller!;
+        expect(controller.text, isEmpty);
+        await tester.enterText(idField, enrollmentId);
+        await press(tester, 'Enter single-use ticket');
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await tester.pump();
+        expect(idField, findsOneWidget);
+
+        pending.complete(reply);
+        await tester.pumpAndSettle();
+        expect(controller.text, isEmpty);
+        expect(idField, findsNothing);
+        expect(find.text('Replace single-use ticket'), findsNothing);
+        expect(find.text(ticket, skipOffstage: false), findsNothing);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pumpAndSettle();
+        expect(idField, findsNothing);
+      }
       await tester.pumpWidget(const SizedBox.shrink());
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
