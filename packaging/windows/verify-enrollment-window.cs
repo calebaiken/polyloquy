@@ -14,6 +14,8 @@ namespace PolyloquyInstaller
         public bool formOpened, initialFocus, nativeCancelReturned, keyboardEntryStaged,
             keyboardReplacementStaged, replacementEscapeCleared, flutterCancelClosed, freshReopen;
         public bool? enrollmentIdIsPassword, msaaTicketIsPassword, uiaTicketIsPassword;
+        public bool? returnedOwnerForeground, returnedInvitationVisible,
+            returnedEnterVisible, returnedReplaceVisible, returnedReplaceEnabled;
     }
 
     // The Windows Flutter engine exposes IAccessible on its FLUTTERVIEW child.
@@ -407,12 +409,21 @@ namespace PolyloquyInstaller
             return thread != 0 && GetGUIThreadInfo(thread, ref info) && info.Focus == edit;
         }
 
-        private static Dictionary<string, Control> TicketForm(IntPtr window, IntPtr view, int pid, bool staged, string[] markers) {
+        private static Dictionary<string, Control> TicketForm(IntPtr window, IntPtr view, int pid, bool staged, string[] markers,
+            TicketReceipt receipt = null) {
             string label = staged ? Replace : Enter;
-            return Wait(window, view, pid, c => c.ContainsKey(EnrollmentId) && c.ContainsKey(Cancel) &&
-                c.ContainsKey(label) && (c[label].State & UnavailableState) == 0 &&
-                (c[Cancel].State & UnavailableState) == 0 && !c.ContainsKey(staged ? Enter : Replace) &&
-                !c.ContainsKey(Ticket), "the expected enrollment form state", false, markers);
+            return Wait(window, view, pid, c => {
+                bool invitationVisible = c.ContainsKey(EnrollmentId) && c.ContainsKey(Cancel);
+                if (receipt != null) {
+                    receipt.returnedInvitationVisible = invitationVisible;
+                    receipt.returnedEnterVisible = c.ContainsKey(Enter);
+                    receipt.returnedReplaceVisible = c.ContainsKey(Replace);
+                    receipt.returnedReplaceEnabled = c.ContainsKey(Replace) && (c[Replace].State & UnavailableState) == 0;
+                }
+                return invitationVisible && c.ContainsKey(label) && (c[label].State & UnavailableState) == 0 &&
+                    (c[Cancel].State & UnavailableState) == 0 && !c.ContainsKey(staged ? Enter : Replace) &&
+                    !c.ContainsKey(Ticket);
+            }, "the expected enrollment form state", false, markers);
         }
 
         private static IntPtr OpenTicket(IntPtr window, IntPtr view, int pid, bool staged, string[] markers, TicketReceipt receipt) {
@@ -451,6 +462,7 @@ namespace PolyloquyInstaller
             var edit = DialogControl(dialog, pid, 1001, "Edit");
             Require(GetWindow(dialog, 4) == window && Owned(window, pid) && Focused(edit) &&
                 (key == 13 || key == 27), "The native dialog key target changed.");
+            Require(GetForegroundWindow() == dialog, "The native ticket dialog lost foreground before the key press.");
             // Post KEYDOWN into the dialog's message loop so IsDialogMessage handles Return/Escape.
             Require(PostMessage(edit, 0x0100, (UIntPtr)key, new IntPtr(1)), "The native dialog key could not be delivered.");
         }
@@ -468,7 +480,10 @@ namespace PolyloquyInstaller
         }
 
         private static void Stage(IntPtr window, IntPtr view, int pid, bool replace, string fixture, string[] markers, TicketReceipt receipt) {
+            var action = replace ? "replace synthetic ticket" : "stage first synthetic ticket";
+            receipt.phase = action + " / open native entry";
             IntPtr dialog = OpenTicket(window, view, pid, replace, markers, receipt);
+            receipt.phase = action + " / check keyboard entry";
             var ok = DialogControl(dialog, pid, 1, "Button");
             for (int i = 0; i < 42; i++) Character(window, dialog, pid, fixture[i]);
             Require(!IsWindowEnabled(ok), "Continue accepted a short synthetic ticket.");
@@ -481,9 +496,12 @@ namespace PolyloquyInstaller
             Require(!IsWindowEnabled(ok), "Continue accepted an overlong synthetic ticket.");
             Character(window, dialog, pid, '\b');
             Require(IsWindowEnabled(ok), "Continue did not recover after correcting the synthetic ticket length.");
+            receipt.phase = action + " / close native entry with Return";
             DialogKey(window, dialog, pid, 13);
             Returned(window, pid);
-            TicketForm(window, view, pid, true, markers);
+            receipt.returnedOwnerForeground = GetForegroundWindow() == window;
+            receipt.phase = action + " / verify staged Flutter state";
+            TicketForm(window, view, pid, true, markers, receipt);
         }
 
         public static void VerifySecureTicket(IntPtr window, int pid, TicketReceipt receipt, Action<IntPtr, int> readyForFocus) {

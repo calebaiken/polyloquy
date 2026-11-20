@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-  <Product Id="1A841DF2-66B1-4085-A838-227B869D8DFE" Name="Polyloquy Alpha"
-           Language="1033" Version="0.1.11" Manufacturer="Polyloquy"
+  <Product Id="472B2A29-60DB-45C3-9F5F-39746F89EF82" Name="Polyloquy Alpha"
+           Language="1033" Version="0.1.12" Manufacturer="Polyloquy"
            UpgradeCode="224AB2D2-47CA-4E84-B310-FBC08BEE2F7A">
     <Package InstallerVersion="500" Platform="x64" InstallScope="perUser"
              InstallPrivileges="limited" Compressed="yes" />
