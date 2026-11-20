@@ -117,6 +117,8 @@ class _AgencyScreenState extends State<AgencyScreen>
       threadId: model.threadId,
       agents: model.list('agents'),
       models: model.list('models'),
+      messages: model.list('messages'),
+      runs: model.list('runs'),
       connected: _foreground && model.connected,
     );
     if (_inboxRevision != model.snapshotRevision) {

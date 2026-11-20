@@ -20,9 +20,10 @@ async function run() {
   }
   try {
     const start = await input.next();
-    if (start.done || !['prepare', 'prepare-approvals'].includes(start.value))
+    if (start.done || !['prepare', 'prepare-approvals', 'prepare-forwarding'].includes(start.value))
       throw Error('Unexpected native agency test phase');
     const approvals = start.value === 'prepare-approvals';
+    const forwarding = start.value === 'prepare-forwarding';
     fixture = await enrollmentHttpFixture();
     const {api} = fixture;
     let requests = 0;
@@ -82,11 +83,49 @@ async function run() {
       emit({artifactId: toolResults[0].id, invocations: final.invocations});
       return;
     }
+    let source;
+    if (forwarding) {
+      await expectCommand('forward-source-complete');
+      const runs = api.store.list('runs');
+      assert.equal(runs.length, 1);
+      const [run] = runs;
+      const deadline = Date.now() + 8000;
+      while (api.store.get('runs', run.id)?.state !== 'completed' && Date.now() < deadline)
+        await delay(50);
+      const final = api.store.require('runs', run.id);
+      assert.equal(final.state, 'completed');
+      assert.equal(final.invocations, 1);
+      const responses = api.store.list('messages', {runId: run.id})
+        .filter(message => message.origin === 'agent' && message.status === 'complete');
+      assert.equal(responses.length, 1);
+      [source] = responses;
+      assert.ok(source.agentId && source.content);
+      emit({runId: run.id, messageId: source.id});
+    }
     await expectCommand('delivered');
-    assert.equal(api.store.list('runs').length, 0);
+    assert.equal(api.store.list('runs').length, forwarding ? 1 : 0);
     assert.equal(api.store.list('agent_tasks').length, 0);
-    assert.equal(api.store.list('communications').length, 1);
-    emit({passive: true});
+    const messages = api.store.list('communications');
+    assert.equal(messages.length, 1);
+    const [request] = messages;
+    if (source) {
+      assert.equal(request.kind, 'work_request');
+      assert.equal(request.roomId, source.roomId);
+      assert.equal(request.threadId, source.threadId);
+      assert.equal(request.sourceMessageId, source.id);
+      assert.equal(request.body, source.content);
+      assert.deepEqual(request.sender, {kind: 'agent', agentId: source.agentId, messageId: source.id});
+      const deliveries = api.store.list('deliveries');
+      assert.equal(deliveries.length, 1);
+      assert.notEqual(deliveries[0].agentId, source.agentId);
+      assert.deepEqual(request.recipientAgentIds, [deliveries[0].agentId]);
+      assert.equal(deliveries[0].communicationId, request.id);
+      assert.equal(deliveries[0].taskId, undefined);
+      assert.equal(request.recipientHuman, false);
+      emit({passive: true, requestId: request.id});
+    } else {
+      emit({passive: true});
+    }
     await expectCommand('both-closed');
     const before = requests;
     const [task] = api.store.list('agent_tasks');
@@ -103,15 +142,37 @@ async function run() {
     assert.equal(requests, before);
     emit({whileDisconnected: true, taskId: task.id, resultId: completed.responseCommunicationId});
     await expectCommand('verify');
-    const [execution] = api.store.list('runs');
+    const execution = api.store.require('runs', completed.runId);
     const results = api.store.list('communications').filter(row => row.kind === 'result');
     const deliveries = api.store.list('deliveries');
     const counts = {tasks: api.store.list('agent_tasks').length, runs: api.store.list('runs').length,
       jobs: api.store.list('jobs').length, usages: api.store.list('usage').length,
       resultCount: results.length, invocations: execution.invocations};
-    const ownerRead = deliveries.some(d => d.communicationId === completed.responseCommunicationId &&
-      !d.agentId && d.status === 'read' && d.readBy === 'owner');
-    emit({...counts, ownerRead});
+    if (source) {
+      assert.equal(results.length, 1);
+      const [result] = results;
+      assert.equal(result.id, completed.responseCommunicationId);
+      assert.equal(result.parentId, request.id);
+      assert.equal(result.rootId, request.id);
+      assert.deepEqual(result.recipientAgentIds, [source.agentId]);
+      assert.equal(result.recipientHuman, false);
+      assert.equal(result.sender.agentId, request.recipientAgentIds[0]);
+      assert.ok(deliveries.some(d => d.communicationId === result.id && d.agentId === source.agentId &&
+        d.status === 'read' && d.readBy === 'owner'));
+      const commands = api.store.db.prepare("SELECT data FROM events WHERE type='security.command_result'").all()
+        .map(row => JSON.parse(row.data));
+      const successfulPosts = (route, statusCode) => commands.filter(entry =>
+        entry.method === 'POST' && entry.route === route && entry.statusCode === statusCode);
+      assert.deepEqual(successfulPosts('/api/rooms/:roomId/communications', 201).map(entry => entry.deviceId),
+        [fixture.owner.id]);
+      assert.deepEqual(successfulPosts('/api/rooms/:roomId/deliveries/:id/activate', 200).map(entry => entry.deviceId),
+        [invite.ready.deviceId]);
+      emit({...counts, agentReadback: true});
+    } else {
+      const ownerRead = deliveries.some(d => d.communicationId === completed.responseCommunicationId &&
+        !d.agentId && d.status === 'read' && d.readBy === 'owner');
+      emit({...counts, ownerRead});
+    }
   } finally {
     commands.close();
     process.stdin.destroy();

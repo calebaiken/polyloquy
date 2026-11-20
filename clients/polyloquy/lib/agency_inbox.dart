@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 
 import 'agency_api.dart';
@@ -9,6 +11,12 @@ import 'agency_pairing.dart' show isAgencyUuid;
 const _invalid = AgencyException(
   'The agency mailbox response could not be verified.',
 );
+const _forwardChanged = AgencyException(
+  'The saved response or its workspace changed. Review the current response before forwarding.',
+);
+const _maxBodyLength = 24000;
+const _maxForwardSources = 24;
+final _participantId = RegExp(r'^[A-Za-z0-9_-]{1,80}$');
 const _states = {
   'queued',
   'running',
@@ -100,11 +108,37 @@ class InboxDraft {
   const InboxDraft._(this.body, this.kind, this.agentIds);
 }
 
+class InboxForwardSource {
+  final String messageId, agentId, body, label;
+  final String _runId, _participantId, _savedDigest;
+  const InboxForwardSource._(
+    this.messageId,
+    this.agentId,
+    this.body,
+    this.label,
+    this._runId,
+    this._participantId,
+    this._savedDigest,
+  );
+
+  bool _sameContent(InboxForwardSource other) =>
+      messageId == other.messageId &&
+      agentId == other.agentId &&
+      _runId == other._runId &&
+      _participantId == other._participantId &&
+      _savedDigest == other._savedDigest;
+
+  bool _same(InboxForwardSource other) =>
+      label == other.label && _sameContent(other);
+}
+
 class InboxPending {
   final String body, kind;
   final List<String> agentIds;
+  final InboxForwardSource? forwardSource;
   final String _thread, _key;
   final InboxDraft? _submittedDraft;
+  bool _retryRefused = false;
   InboxPending._(
     this.body,
     this.kind,
@@ -112,11 +146,15 @@ class InboxPending {
     this._thread,
     this._key,
     this._submittedDraft,
+    this.forwardSource,
   ) : agentIds = List.unmodifiable(ids);
   Json get _payload => {
     'threadId': _thread,
     'kind': kind,
-    'body': body,
+    if (forwardSource case final source?)
+      'sourceMessageId': source.messageId
+    else
+      'body': body,
     'mentions': [
       for (final id in agentIds) {'kind': 'agent', 'agentId': id},
     ],
@@ -144,6 +182,8 @@ class AgencyInbox extends ChangeNotifier {
   bool _more = false, _fresh = false;
   List<Json> _agents = const [], _models = const [];
   List<InboxRow> _items = const [];
+  List<InboxForwardSource> _forwardSources = const [];
+  InboxForwardSource? _forwardSource;
   final _pending = <(String, String), InboxPending>{};
   final _drafts = <(String, String), InboxDraft>{};
   String _error = '', _notice = '';
@@ -164,8 +204,34 @@ class AgencyInbox extends ChangeNotifier {
   bool get hasMore => _more;
   bool get hasPrevious => _after != 0;
   InboxPending? get pending => _pending[(_room, _thread)];
+  List<InboxForwardSource> get forwardSources =>
+      connected ? _forwardSources : const [];
+  InboxForwardSource? get forwardSource => connected ? _forwardSource : null;
+  bool get canRetryPending {
+    final intent = pending;
+    return _ready && intent != null && _canDeliverIntent(intent);
+  }
+
+  bool get canDismissPendingForward {
+    final intent = pending;
+    return _ready &&
+        intent != null &&
+        intent.forwardSource != null &&
+        !_canDeliverIntent(intent);
+  }
+
   InboxDraft get draft =>
       _drafts[(_room, _thread)] ?? const InboxDraft._('', 'note', []);
+
+  bool setForwardSource(String? id) {
+    if (_disposed) return false;
+    final source = id == null ? null : _eligibleSource(id);
+    if (id != null && (!connected || source == null)) return false;
+    if (identical(source, _forwardSource)) return true;
+    _forwardSource = source;
+    _notify();
+    return true;
+  }
 
   bool setDraft({String? body, String? kind, List<String>? agentIds}) {
     if (_disposed ||
@@ -178,7 +244,7 @@ class AgencyInbox extends ChangeNotifier {
     final text = body ?? before.body;
     final type = kind ?? before.kind;
     final ids = agentIds ?? before.agentIds;
-    if (text.length > 24000 ||
+    if (text.length > _maxBodyLength ||
         !const {'note', 'work_request'}.contains(type) ||
         ids.length > 8 ||
         ids.toSet().length != ids.length ||
@@ -220,6 +286,7 @@ class AgencyInbox extends ChangeNotifier {
     _reading = _again = _fresh = _more = false;
     _after = _next = 0;
     _items = const [];
+    _forwardSource = null;
     _error = _notice = '';
   }
 
@@ -230,6 +297,8 @@ class AgencyInbox extends ChangeNotifier {
     required List<Json> agents,
     required List<Json> models,
     required bool connected,
+    List<Json> messages = const [],
+    List<Json> runs = const [],
   }) {
     if (_disposed) return;
     final changedApi = !identical(_api, api);
@@ -238,6 +307,7 @@ class AgencyInbox extends ChangeNotifier {
     final changedOnline = _connected != connected;
     if (changedApi || changedRoom || changedThread) {
       _resetPage();
+      _forwardSources = const [];
       if (changedApi) {
         _bindingIdentity = api == null ? null : Object();
         _pending.clear();
@@ -292,6 +362,7 @@ class AgencyInbox extends ChangeNotifier {
     _models = List.unmodifiable(
       models.map((m) => Map<String, dynamic>.unmodifiable(m)),
     );
+    _projectForwardSources(messages, runs);
     final lostAddress =
         _address != null && _agent(_address) == null && connected;
     if (lostAddress) {
@@ -309,6 +380,99 @@ class AgencyInbox extends ChangeNotifier {
   }
 
   Json? _agent(String? id) => _agents.where((a) => a['id'] == id).firstOrNull;
+
+  InboxForwardSource? _eligibleSource(String id) =>
+      _forwardSources.where((source) => source.messageId == id).firstOrNull;
+
+  Map<String, Json> _uniqueById(List<Json> input) {
+    final rows = <String, Json>{};
+    final seen = <String>{};
+    for (final row in input) {
+      final id = row['id'];
+      if (!isAgencyUuid(id)) continue;
+      if (seen.add(id)) {
+        rows[id] = row;
+      } else {
+        rows.remove(id);
+      }
+    }
+    return rows;
+  }
+
+  void _projectForwardSources(List<Json> messages, List<Json> runs) {
+    if (!connected || !isAgencyUuid(_thread)) {
+      _forwardSources = const [];
+      _forwardSource = null;
+      return;
+    }
+    final previouslyEligible = {
+      for (final source in _forwardSources) source.messageId: source,
+    };
+    final retained = {
+      _forwardSource?.messageId,
+      pending?.forwardSource?.messageId,
+    };
+    final runsById = _uniqueById(runs);
+    final choices = <InboxForwardSource>[];
+    for (final message in _uniqueById(messages).values.toList().reversed) {
+      final id = message['id'] as String;
+      if (choices.length >= _maxForwardSources && !retained.contains(id)) {
+        continue;
+      }
+      final agentId = message['agentId'],
+          runId = message['runId'],
+          participantId = message['participantId'],
+          content = message['content'];
+      if (message['roomId'] != _room ||
+          message['threadId'] != _thread ||
+          message['origin'] != 'agent' ||
+          message['status'] != 'complete' ||
+          !isAgencyUuid(agentId) ||
+          !isAgencyUuid(runId) ||
+          participantId is! String ||
+          _participantId.matchAsPrefix(participantId)?.end !=
+              participantId.length ||
+          content is! String) {
+        continue;
+      }
+      final agent = _agent(agentId);
+      final run = runsById[runId];
+      final participants = run?['participants'];
+      if (agent == null ||
+          run == null ||
+          run['roomId'] != _room ||
+          run['threadId'] != _thread ||
+          run['state'] != 'completed' ||
+          participants is! List) {
+        continue;
+      }
+      final author = participants
+          .whereType<Json>()
+          .where((participant) => participant['id'] == participantId)
+          .singleOrNull;
+      if (author == null || author['agentId'] != agentId) continue;
+      final source = InboxForwardSource._(
+        id,
+        agentId,
+        content.length <= _maxBodyLength
+            ? content
+            : content.substring(0, _maxBodyLength),
+        agent['label'] as String,
+        runId,
+        participantId,
+        sha256.convert(utf8.encode(jsonEncode(content))).toString(),
+      );
+      final previous = previouslyEligible[id];
+      choices.add(
+        previous != null && previous._same(source) ? previous : source,
+      );
+    }
+    _forwardSources = List.unmodifiable(choices);
+    if (!choices.any((source) => identical(source, _forwardSource))) {
+      _forwardSource = null;
+    }
+  }
+
   bool _mockAgent(InboxDelivery d) {
     final a = _agent(d.agentId);
     if (a == null ||
@@ -348,6 +512,7 @@ class AgencyInbox extends ChangeNotifier {
   void closeMailbox() {
     if (_disposed) return;
     _open = false;
+    _forwardSource = null;
     ++_generation;
     _reading = _again = _fresh = false;
     _error = _notice = '';
@@ -490,7 +655,7 @@ class AgencyInbox extends ChangeNotifier {
         ts.length > ds.length ||
         !const {'note', 'work_request', 'result'}.contains(c['kind']) ||
         c['body'] is! String ||
-        (c['body'] as String).length > 24000 ||
+        (c['body'] as String).length > _maxBodyLength ||
         c['createdAt'] is! String ||
         (c['createdAt'] as String).length > 40 ||
         DateTime.tryParse(c['createdAt']) == null ||
@@ -704,16 +869,69 @@ class AgencyInbox extends ChangeNotifier {
     if (!_ready || !isAgencyUuid(_thread) || pending != null) return false;
     final text = body.trim();
     if (text.isEmpty ||
-        text.length > 24000 ||
+        text.length > _maxBodyLength ||
         !const {'note', 'work_request'}.contains(kind) ||
-        agentIds.isEmpty ||
-        agentIds.length > 8 ||
-        agentIds.toSet().length != agentIds.length ||
-        agentIds.any((id) => _agent(id) == null)) {
+        !_validRecipients(agentIds)) {
       _error = 'Select up to eight current workspace agents and enter a message of up to 24,000 characters.';
       _notify();
       return false;
     }
+    final currentDraft = _drafts[(_room, _thread)];
+    final matchingDraft =
+        currentDraft != null &&
+        currentDraft.body.trim() == text &&
+        currentDraft.kind == kind &&
+        listEquals(currentDraft.agentIds, agentIds);
+    return _startDelivery(
+      text,
+      kind,
+      agentIds,
+      submittedDraft: matchingDraft ? currentDraft : null,
+    );
+  }
+
+  Future<bool> forward(
+    InboxForwardSource reviewed, {
+    required String kind,
+    required List<String> agentIds,
+  }) async {
+    if (!_ready || pending != null || !identical(forwardSource, reviewed)) {
+      _error = _forwardChanged.message;
+      _notify();
+      return false;
+    }
+    if (!const {'note', 'work_request'}.contains(kind) ||
+        !_validRecipients(agentIds)) {
+      _error = 'Select up to eight current workspace agents to receive the saved response.';
+      _notify();
+      return false;
+    }
+    return _startDelivery(reviewed.body, kind, agentIds, reviewed: reviewed);
+  }
+
+  bool _validRecipients(List<String> agentIds) =>
+      agentIds.isNotEmpty &&
+      agentIds.length <= 8 &&
+      agentIds.toSet().length == agentIds.length &&
+      agentIds.every((id) => _agent(id) != null);
+
+  bool _canDeliverIntent(InboxPending intent) {
+    final original = intent.forwardSource;
+    if (original == null) return true;
+    if (intent._retryRefused) return false;
+    final current = _eligibleSource(original.messageId);
+    return current != null &&
+        current._sameContent(original) &&
+        _validRecipients(intent.agentIds);
+  }
+
+  Future<bool> _startDelivery(
+    String body,
+    String kind,
+    List<String> agentIds, {
+    InboxDraft? submittedDraft,
+    InboxForwardSource? reviewed,
+  }) async {
     if (_pending.length >= 20) {
       _error = 'Resolve an earlier delivery before sending another message.';
       _notify();
@@ -724,51 +942,90 @@ class AgencyInbox extends ChangeNotifier {
       20,
       (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ).join();
-    final currentDraft = _drafts[(_room, _thread)];
-    final matchingDraft =
-        currentDraft != null &&
-        currentDraft.body.trim() == text &&
-        currentDraft.kind == kind &&
-        listEquals(currentDraft.agentIds, agentIds);
     final intent = InboxPending._(
-      text,
+      body,
       kind,
       agentIds,
       _thread,
       key,
-      matchingDraft ? currentDraft : null,
+      submittedDraft,
+      reviewed,
     );
     _pending[(_room, _thread)] = intent;
-    return _send(intent);
+    return _send(intent, initialForward: reviewed != null);
   }
 
   Future<bool> retrySend() async {
     final intent = pending;
-    return _ready && intent != null ? _send(intent) : false;
+    if (!canRetryPending || intent == null) return false;
+    return _send(intent);
   }
 
-  Future<bool> _send(InboxPending intent) async {
+  bool dismissPendingForward(InboxPending intent) {
+    if (!identical(pending, intent) || !canDismissPendingForward) {
+      return false;
+    }
+    _pending.remove((_room, _thread));
+    _forwardSource = null;
+    _error = '';
+    _notice = 'Local retry cleared. Check Outbox for any earlier delivery.';
+    _notify();
+    return true;
+  }
+
+  bool _matchesSender(Json receipt, InboxForwardSource? original) {
+    final sender = receipt['sender'];
+    if (sender is! Json) return false;
+    if (original == null) return sender['kind'] == 'human';
+    return sender['kind'] == 'agent' &&
+        sender['agentId'] == original.agentId &&
+        sender['messageId'] == original.messageId &&
+        receipt['sourceMessageId'] == original.messageId &&
+        isAgencyUuid(receipt['rootId']);
+  }
+
+  Future<bool> _send(InboxPending intent, {bool initialForward = false}) async {
     final scope = (_room, _thread);
     final generation = _generation;
+    final api = _api!;
     final operation = Object();
+    final original = intent.forwardSource;
+    void assertForwardCurrent() {
+      if (_disposed ||
+          !identical(api, _api) ||
+          generation != _generation ||
+          !identical(_writing, operation) ||
+          !identical(_pending[scope], intent) ||
+          !connected ||
+          !_open ||
+          !_canDeliverIntent(intent) ||
+          (initialForward && !identical(forwardSource, original))) {
+        throw _forwardChanged;
+      }
+    }
+
     _writing = operation;
     _notice = _error = '';
     _notify();
     try {
-      final r = await _api!.request(
-        '/api/rooms/${scope.$1}/communications',
-        method: 'POST',
-        body: intent._payload,
-      );
-      final sender = r is Json ? r['sender'] : null;
+      final r = original == null
+          ? await api.request(
+              '/api/rooms/${scope.$1}/communications',
+              method: 'POST',
+              body: intent._payload,
+            )
+          : await api.sendReviewedCommunication(
+              scope.$1,
+              intent._payload,
+              assertReviewCurrent: assertForwardCurrent,
+            );
       if (r is! Json ||
           !isAgencyUuid(r['id']) ||
           r['roomId'] != scope.$1 ||
           r['threadId'] != scope.$2 ||
           r['body'] != intent.body ||
           r['kind'] != intent.kind ||
-          sender is! Json ||
-          sender['kind'] != 'human' ||
+          !_matchesSender(r, original) ||
           r['recipientHuman'] != false ||
           !listEquals(_ids(r['recipientAgentIds'], 8), intent.agentIds)) {
         throw _invalid;
@@ -781,15 +1038,37 @@ class AgencyInbox extends ChangeNotifier {
         }
       }
       if (generation != _generation) return false;
+      if (original != null && identical(forwardSource, original)) {
+        _forwardSource = null;
+      }
       _notice = 'Message delivered to the addressed inboxes.';
       _again = true;
       return true;
     } catch (e) {
+      final refused =
+          original != null &&
+          e is AgencyException &&
+          const {400, 404, 409}.contains(e.status);
+      if (refused && !initialForward) intent._retryRefused = true;
+      if (initialForward &&
+          (identical(e, _forwardChanged) || refused) &&
+          identical(_pending[scope], intent)) {
+        _pending.remove(scope);
+      }
       if (generation == _generation) {
-        _error = _safeError(
-          e,
-          'Delivery could not be confirmed. Retry the original message to check its delivery.',
-        );
+        if (identical(e, _forwardChanged) || refused) {
+          _forwardSource = null;
+          _error = identical(e, _forwardChanged)
+              ? _forwardChanged.message
+              : initialForward
+              ? 'The agency refused this saved response. Review the current response before forwarding.'
+              : 'The agency refused the retry. Check Outbox for any earlier delivery.';
+        } else {
+          _error = _safeError(
+            e,
+            'Delivery could not be confirmed. Retry the original message to check its delivery.',
+          );
+        }
       }
       return false;
     } finally {
@@ -807,6 +1086,8 @@ class AgencyInbox extends ChangeNotifier {
     ++_generation;
     _api = null;
     _items = const [];
+    _forwardSources = const [];
+    _forwardSource = null;
     _pending.clear();
     _drafts.clear();
     super.dispose();

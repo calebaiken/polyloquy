@@ -13,6 +13,7 @@ const _task = '00000000-0000-4000-8000-000000000006';
 const _run = '00000000-0000-4000-8000-000000000007';
 const _result = '00000000-0000-4000-8000-000000000008';
 const _response = '00000000-0000-4000-8000-000000000009';
+const _participant = '00000000-0000-4000-8000-000000000010';
 
 class _MailboxApi extends AgencyApi {
   _MailboxApi() : super('http://127.0.0.1:4317');
@@ -20,6 +21,7 @@ class _MailboxApi extends AgencyApi {
   bool discardNextReceipt = false;
   bool read = false;
   String? state;
+  String? sourceBody;
   Json? message;
   int bulkResults = 0;
   final writes = <(String, Json)>[];
@@ -46,6 +48,20 @@ class _MailboxApi extends AgencyApi {
     'resultMessageIds': [if (state == 'completed') _result],
     if (state == 'completed') 'responseCommunicationId': _response,
   };
+
+  @override
+  Future<dynamic> sendReviewedCommunication(
+    String roomId,
+    Json body, {
+    required void Function() assertReviewCurrent,
+  }) {
+    assertReviewCurrent();
+    return request(
+      '/api/rooms/$roomId/communications',
+      method: 'POST',
+      body: body,
+    );
+  }
 
   @override
   Future<dynamic> request(
@@ -126,14 +142,20 @@ class _MailboxApi extends AgencyApi {
     }
     writes.add((uri.path, body));
     if (uri.path.endsWith('/communications')) {
+      final source = body['sourceMessageId'];
       message = {
         'id': _message,
         'rootId': _message,
         'roomId': _room,
         'threadId': _thread,
         'kind': body['kind'],
-        'body': body['body'],
-        'sender': <String, dynamic>{'kind': 'human'},
+        'body': source == null ? body['body'] : sourceBody,
+        'sender': <String, dynamic>{
+          'kind': source == null ? 'human' : 'agent',
+          if (source != null) 'agentId': _agent,
+          'messageId': ?source,
+        },
+        'sourceMessageId': ?source,
         'recipientAgentIds': [_agent],
         'recipientHuman': false,
         'createdAt': '2026-11-19T12:00:00Z',
@@ -170,10 +192,13 @@ class _Setup {
     String threadId = _thread,
     int version = 1,
     bool connected = true,
+    String? sourceBody,
     _MailboxApi? transport,
   }) {
+    final connection = transport ?? api;
+    connection.sourceBody = sourceBody;
     inbox.bind(
-      transport ?? api,
+      connection,
       roomId: _room,
       threadId: threadId,
       agents: [
@@ -188,6 +213,32 @@ class _Setup {
       ],
       models: [
         {'id': 'mock-echo', 'provider': 'mock', 'enabled': true},
+      ],
+      messages: [
+        if (sourceBody != null)
+          {
+            'id': _result,
+            'roomId': _room,
+            'threadId': threadId,
+            'origin': 'agent',
+            'status': 'complete',
+            'agentId': _agent,
+            'runId': _run,
+            'participantId': _participant,
+            'content': sourceBody,
+          },
+      ],
+      runs: [
+        if (sourceBody != null)
+          {
+            'id': _run,
+            'roomId': _room,
+            'threadId': threadId,
+            'state': 'completed',
+            'participants': [
+              {'id': _participant, 'agentId': _agent},
+            ],
+          },
       ],
       connected: connected,
     );
@@ -445,6 +496,121 @@ void main() {
       expect(tester.takeException(), isNull);
       await fixture.close(tester);
       next.close();
+    },
+  );
+
+  testWidgets(
+    'reviews the exact saved source, rejects a stale action and preserves a typed message',
+    (tester) async {
+      const first = 'Saved response\n  original excerpt  ';
+      const current = 'Updated response\n  current excerpt  ';
+      const manual = 'Keep this unsent draft';
+      final fixture = _Setup();
+      await fixture.mount(tester);
+      fixture.bind(sourceBody: first);
+      await tester.pumpAndSettle();
+      await _tap(tester, 'New message');
+      await _tap(tester, 'Lyra');
+      await tester.enterText(find.byType(TextField), manual);
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Forward saved response');
+      expect(find.byType(TextField), findsNothing);
+
+      Future<void> choose(String body) async {
+        final picker = find.byKey(const ValueKey('inbox-forward-source'));
+        await tester.ensureVisible(picker);
+        await tester.tap(picker);
+        await tester.pumpAndSettle();
+        await _tap(tester, 'Lyra · $body');
+      }
+
+      await choose(first);
+      expect(find.text('Response from Lyra'), findsOneWidget);
+      expect(
+        tester.widget<SelectableText>(find.byType(SelectableText)).data,
+        first,
+      );
+      expect(fixture.api.writes, isEmpty);
+
+      final forward = find.widgetWithText(FilledButton, 'Forward note');
+      final staleSend = tester.widget<FilledButton>(forward).onPressed!;
+      fixture.bind(sourceBody: current);
+      staleSend();
+      await tester.pumpAndSettle();
+      expect(fixture.api.writes, isEmpty);
+      expect(tester.widget<FilledButton>(forward).onPressed, isNull);
+      expect(find.text('Response from Lyra'), findsNothing);
+
+      await _tap(tester, 'Write message');
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        manual,
+      );
+      await _tap(tester, 'Forward saved response');
+      await choose(current);
+      expect(
+        tester.widget<SelectableText>(find.byType(SelectableText)).data,
+        current,
+      );
+      expect(fixture.api.writes, isEmpty);
+      await _tap(tester, 'Forward note');
+      final payload = fixture.api.writes.single.$2;
+      expect(payload['sourceMessageId'], _result);
+      expect(payload.containsKey('body'), isFalse);
+      expect(fixture.inbox.draft.body, manual);
+      expect(tester.takeException(), isNull);
+      await fixture.close(tester);
+    },
+  );
+
+  testWidgets(
+    'retries a saved forward with its original key until it becomes ineligible',
+    (tester) async {
+      const original = 'Saved response';
+      const newer = 'Changed response';
+      final fixture = _Setup();
+      await fixture.mount(tester);
+      fixture.bind(sourceBody: original);
+      await tester.pumpAndSettle();
+
+      final inbox = fixture.inbox;
+      inbox.setDraft(body: 'Preserve this typed draft');
+      expect(inbox.setForwardSource(_result), isTrue);
+      final reviewed = inbox.forwardSource!;
+      fixture.api.discardNextReceipt = true;
+      expect(
+        await inbox.forward(reviewed, kind: 'note', agentIds: [_agent]),
+        isFalse,
+      );
+      final pending = inbox.pending!;
+      expect(inbox.canRetryPending, isTrue);
+      expect(inbox.dismissPendingForward(pending), isFalse);
+
+      fixture.api.discardNextReceipt = true;
+      expect(await inbox.retrySend(), isFalse);
+      final firstRequest = fixture.api.writes.first.$2;
+      expect(fixture.api.writes.last.$2, firstRequest);
+      expect(firstRequest['requestKey'], isA<String>());
+      expect(firstRequest['sourceMessageId'], _result);
+      expect(firstRequest.containsKey('body'), isFalse);
+      expect(inbox.pending, same(pending));
+
+      fixture.bind(sourceBody: newer);
+      await tester.pumpAndSettle();
+      expect(inbox.canRetryPending, isFalse);
+      expect(await inbox.retrySend(), isFalse);
+      expect(fixture.api.writes, hasLength(2));
+      expect(
+        find.textContaining('leaves any accepted delivery in Outbox'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Clear local retry');
+      expect(inbox.pending, isNull);
+      expect(inbox.forwardSource, isNull);
+      expect(inbox.draft.body, 'Preserve this typed draft');
+      expect(fixture.api.writes, hasLength(2));
+      expect(tester.takeException(), isNull);
+      await fixture.close(tester);
     },
   );
 

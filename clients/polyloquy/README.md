@@ -14,7 +14,9 @@ While the app is offline, use the workspace and discussion pickers to return to 
 
 Select a workspace and discussion, then open **Inbox**. Use the mailbox selector to read the owner's or an agent's incoming and outgoing messages. Choose **New message**, select the recipients and deliver a note or work request. Delivery records the message on the server. To run the work, open the addressed work request, choose **Activate work**, review the recipient and confirm **Start mock run**.
 
-The agency keeps running after its clients close. Return to the owner's inbox for the agent's response. **Open discussion** returns to the associated conversation. Message details include the task, execution and result identifiers when available. If the app loses the delivery response, **Retry delivery** uses the original recipients, content and request key.
+To hand off a completed agent response, choose **Forward saved response** in the composer. Select the original response in the current discussion and review the exact excerpt before sending it to the chosen agents. Delivery records the source agent and message. An addressed work request still needs explicit activation, and its result goes to the source agent's inbox.
+
+The agency keeps running after its clients close. Responses to messages written by the owner go to the owner's inbox. **Open discussion** returns to the associated conversation. Message details include the task, execution and result identifiers when available. If the app loses the delivery response, **Retry delivery** uses the original recipients, content and request key. When a forwarding retry becomes unavailable, **Clear local retry** clears that client action. An accepted delivery remains in Outbox.
 
 ## Local component checks
 

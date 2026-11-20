@@ -40,7 +40,7 @@ class _Installation {
     }
   }
 
-  Future<void> bind(String room, String thread) async {
+  Future<Json> bind(String room, String thread) async {
     final snapshot = await api.snapshot(roomId: room, threadId: thread);
     inbox.bind(
       api,
@@ -48,8 +48,11 @@ class _Installation {
       threadId: thread,
       agents: rows(snapshot, 'agents'),
       models: rows(snapshot, 'models'),
+      messages: rows(snapshot, 'messages'),
+      runs: rows(snapshot, 'runs'),
       connected: true,
     );
+    return snapshot;
   }
 
   Future<void> close() async {
@@ -222,6 +225,144 @@ void main() {
       } finally {
         await author?.close();
         await recipient?.close();
+      }
+    }),
+    timeout: const Timeout(Duration(seconds: 80)),
+  );
+
+  test(
+    'Two authorized installations forward a saved response and recover one agent result',
+    () => _withAgencyFixture((phase) async {
+      final setup = await phase('prepare-forwarding');
+      _Installation? first, second;
+      try {
+        final author = first = await _Installation.connect(
+          setup['owner'] as Json,
+        );
+        final recipient = second = await _Installation.connect(
+          setup['peer'] as Json,
+        );
+        Future<String> create(String path, Json body) async {
+          final response = await author.api.request(
+            path,
+            method: 'POST',
+            body: body,
+          ) as Json;
+          return response['id'] as String;
+        }
+
+        final room = await create('/api/rooms', {'name': 'Forwarding lab'});
+        final thread = await create('/api/rooms/$room/threads', {
+          'title': 'Evidence relay',
+        });
+        final authorAgent = await create('/api/rooms/$room/agents', {
+          'label': 'Observation author',
+          'modelId': 'mock-alpha',
+        });
+        final recipientAgent = await create('/api/rooms/$room/agents', {
+          'label': 'Observation reviewer',
+          'modelId': 'mock-alpha',
+        });
+        final sourceRun = await create('/api/threads/$thread/runs', {
+          'prompt': 'Record a reproducible synthetic observation.',
+          'mode': 'manual',
+          'participants': [
+            {'agentId': authorAgent},
+          ],
+          'limits': {'maxInvocations': 1, 'maxRetries': 0},
+          'requestKey': '1f11c6f0-b095-4a1b-abd7-c7941b5b52ae',
+        });
+        final sourceReceipt = await phase('forward-source-complete');
+        expect(sourceReceipt['runId'], sourceRun);
+        final messageId = sourceReceipt['messageId'] as String;
+        final snapshot = await author.bind(room, thread);
+        await recipient.bind(room, thread);
+        final message = rows(
+          snapshot,
+          'messages',
+        ).singleWhere((row) => row['id'] == messageId);
+        await author.inbox.open(agentId: authorAgent, direction: 'outbox');
+        expect(author.inbox.items, isEmpty);
+        expect(author.inbox.setForwardSource(messageId), isTrue);
+        final source = author.inbox.forwardSource!;
+        expect(source.messageId, messageId);
+        expect(source.agentId, authorAgent);
+        expect(source.body, message['content']);
+        expect(
+          await author.inbox.forward(
+            source,
+            kind: 'work_request',
+            agentIds: [recipientAgent],
+          ),
+          isTrue,
+          reason: author.inbox.error,
+        );
+
+        final passive = await phase('delivered');
+        expect(passive['passive'], isTrue);
+        await recipient.inbox.open(agentId: recipientAgent);
+        final request = recipient.inbox.items.single;
+        expect(request.id, passive['requestId']);
+        expect(request.kind, 'work_request');
+        expect(request.body, message['content']);
+        expect(request.senderAgentId, authorAgent);
+        expect(request.sourceMessageId, messageId);
+        final delivery = request.deliveries.single;
+        expect(delivery.agentId, recipientAgent);
+        expect(delivery.task, isNull);
+        expect(recipient.inbox.canActivate(delivery), isTrue);
+        await recipient.inbox.activate(delivery);
+        expect(recipient.inbox.error, isEmpty);
+        await author.close();
+        first = null;
+        await recipient.close();
+        second = null;
+        final completed = await phase('both-closed');
+        expect(completed['whileDisconnected'], isTrue);
+
+        final reopenedAuthor = first = await _Installation.connect(
+          setup['owner'] as Json,
+        );
+        final reopenedRecipient = second = await _Installation.connect(
+          setup['peer'] as Json,
+        );
+        await reopenedAuthor.bind(room, thread);
+        await reopenedRecipient.bind(room, thread);
+        await reopenedAuthor.inbox.open(agentId: authorAgent);
+        final result = reopenedAuthor.inbox.items.single;
+        expect(result.id, completed['resultId']);
+        expect(result.kind, 'result');
+        expect(result.parentId, request.id);
+        expect(result.taskId, completed['taskId']);
+        expect(result.senderAgentId, recipientAgent);
+        final resultDelivery = result.deliveries.single;
+        expect(resultDelivery.agentId, authorAgent);
+        expect(reopenedAuthor.inbox.canRead(resultDelivery), isTrue);
+        await reopenedAuthor.inbox.markRead(resultDelivery);
+        expect(reopenedAuthor.inbox.error, isEmpty);
+        await reopenedRecipient.inbox.open(agentId: recipientAgent);
+        final confirmed =
+            reopenedRecipient.inbox.items.single.deliveries.single;
+        expect(confirmed.task?.id, completed['taskId']);
+        expect(confirmed.task?.responseCommunicationId, result.id);
+        expect(
+          confirmed.task?.resultMessageIds,
+          contains(result.sourceMessageId),
+        );
+        expect(confirmed.task?.state, 'completed');
+        expect(reopenedRecipient.inbox.canActivate(confirmed), isFalse);
+        expect(await phase('verify'), {
+          'tasks': 1,
+          'runs': 2,
+          'jobs': 2,
+          'usages': 2,
+          'resultCount': 1,
+          'invocations': 1,
+          'agentReadback': true,
+        });
+      } finally {
+        await first?.close();
+        await second?.close();
       }
     }),
     timeout: const Timeout(Duration(seconds: 80)),

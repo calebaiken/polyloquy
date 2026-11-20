@@ -47,6 +47,8 @@ Application revision `21cdd53ceae88da8861526829a10834fbc0aee0e` passed strict Da
 
 Fresh installation, upgrade from 0.1.8 and uninstall passed in the standard Windows account. Both package lifecycle trials verified all 18 installed files, the Start shortcut and retention of an unrelated file during uninstall. The Start launch trial opened a responsive `polyloquy` window from that shortcut, loaded all three bundled runtime DLLs, exited with code 0 and unregistered the package on uninstall. Installed browser sign-in and authenticated tool review remain open.
 
+A separate installed trial used a disposable deterministic loopback agency. It exercised Inbox navigation, discussion selection, exact tool-argument review, explicit approval and opening the resulting artifact. The server recorded one digest-bound approval and two expected mock invocations. The installed app and fixture closed cleanly, and uninstall removed the application.
+
 ## 0.1.8 Windows package verification on November 19, 2026
 
 The unsigned MSI is 13,152,256 bytes with SHA-256 `17813e3514cccfe2087c7cd4316c2a35995c6012e6781ce2d03211f75a48bd0f`. The 15-file portable ZIP is 12,968,583 bytes with SHA-256 `999be1e9f8f66a9abbc32277a0eb2a3a524e8518f60613e7d80f2c327819e06e`.

@@ -12,6 +12,12 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Native forwarding of a saved response
+
+The native Inbox can forward a completed response within its discussion using the saved message's provenance. The composer shows the exact excerpt and verifies the current source and recipients before delivery. The existing passive-delivery and explicit-activation boundary applies. An uncertain delivery can be retried with its original key while the source and recipients remain eligible.
+
+All 143 Flutter tests passed on Windows. In the two-installation fixture, a completed response from one saved agent reached a second agent's Inbox without creating a new run. The second installation then explicitly activated the request once. Both clients closed while it ran. On reconnect, the two installations recovered the same task and result, delivered to the original source agent's Inbox. Independent SQLite readback verified a single activation invocation and result. The fixture used separate signed test grants and deterministic mock agents. An installed build containing forwarding remains open.
+
 ### Coordinated Windows database and workspace restore, November 19, 2026
 
 The rehearsal stopped the synthetic agency after an approved workspace write and inline artifact. It sealed the SQLite backup and workspace bytes separately and bound the ciphertext digests and agency epoch in one receipt. The restored copy preserved the exact workspace file, run and artifact. The source database and workspace file matched their pre-restore digests. A changed workspace ciphertext was rejected before restore, and the restored broker refused cross-room reads and repeated execution of the earlier approvals. Local scope checks rejected the prior grant after the epoch changed. Real identity-provider recovery, production-secret custody and isolated Linux recovery remain open. [Coordinated recovery procedure](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database)
@@ -19,6 +25,8 @@ The rehearsal stopped the synthetic agency after an approved workspace write and
 ### Windows 0.1.9 installation and Start launch, November 19, 2026
 
 The Windows MSI includes exact-action review and text artifacts at application revision `21cdd53`. Strict Dart analysis and all 140 Flutter tests passed for that revision. Independent cabinet inspection verified all 18 files and three Microsoft-signed runtime DLLs. Standard-user fresh installation, upgrade from the pinned 0.1.8 MSI and uninstall passed. A separate Start-menu trial opened a responsive window from the installed binary, verified the loaded app-local runtimes, closed it cleanly and removed the test installation. Installed sign-in and authenticated tool review remain open. [Windows package and checksums](../packaging/windows/README.md)
+
+The installed 0.1.9 app also opened Inbox and returned to Conversation, connected to a disposable loopback agency, and opened the seeded discussion and pending tool action from **Activity**. Windows accessibility exposed the exact review text and the resulting artifact. Closing the first review left the action pending. The explicit approval on reopening sent the exact digest once. Independent SQLite readback found one approved tool artifact, the usual run artifact and two expected mock invocations. The client and fixture closed, and uninstall completed. This check used local development mode. [Installer verification](../packaging/windows/README.md#019-windows-package-verification-on-november-19-2026)
 
 ### Native exact-action review and artifact inspection, November 19, 2026
 

@@ -46,6 +46,7 @@ class _MailboxState extends State<_Mailbox> {
   List<String> get _recipients => inbox.draft.agentIds;
   String get _kind => inbox.draft.kind;
   bool _composing = false;
+  bool _forwarding = false;
   InboxDelivery? _reviewActivation;
   InboxTask? _reviewCancel;
   int? _reviewVersion;
@@ -76,8 +77,12 @@ class _MailboxState extends State<_Mailbox> {
     _direction = inbox.direction;
     _agent = inbox.mailboxAgentId;
     _body = TextEditingController(text: inbox.draft.body);
+    _forwarding = inbox.forwardSource != null;
     _composing =
-        _body.text.isNotEmpty || _recipients.isNotEmpty || _kind != 'note';
+        _forwarding ||
+        _body.text.isNotEmpty ||
+        _recipients.isNotEmpty ||
+        _kind != 'note';
     _openMailbox();
   }
 
@@ -139,22 +144,31 @@ class _MailboxState extends State<_Mailbox> {
     if (_canEdit) setState(update);
   }
 
-  Future<void> _send() async {
-    if (!_ready || inbox.pending != null || !_canSend) return;
-    final delivered = await inbox.send(
-      body: _body.text.trim(),
-      kind: _kind,
-      agentIds: _recipients.toList(),
-    );
+  Future<void> _send(InboxForwardSource? reviewed) async {
+    if (!_ready || inbox.pending != null || !_canSend(reviewed)) return;
+    final recipients = _recipients.toList();
+    final delivered = reviewed == null
+        ? await inbox.send(
+            body: _body.text.trim(),
+            kind: _kind,
+            agentIds: recipients,
+          )
+        : await inbox.forward(reviewed, kind: _kind, agentIds: recipients);
     if (!delivered || !_current) return;
-    setState(() {
-      _composing = false;
-    });
+    setState(_closeComposer);
   }
 
-  bool get _canSend =>
+  void _closeComposer() {
+    inbox.setForwardSource(null);
+    _composing = false;
+    _forwarding = false;
+  }
+
+  bool _canSend(InboxForwardSource? reviewed) =>
       _thread.isNotEmpty &&
-      _body.text.trim().isNotEmpty &&
+      (_forwarding
+          ? reviewed != null && identical(inbox.forwardSource, reviewed)
+          : reviewed == null && _body.text.trim().isNotEmpty) &&
       _recipients.isNotEmpty &&
       _recipients.every((id) => inbox.agents.any((agent) => agent['id'] == id));
 
@@ -164,9 +178,68 @@ class _MailboxState extends State<_Mailbox> {
     _ => 'Note',
   };
 
+  Widget _sourcePicker(
+    List<InboxForwardSource> sources,
+    InboxForwardSource? source,
+  ) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      DropdownButton<String>(
+        key: const ValueKey('inbox-forward-source'),
+        value: source?.messageId,
+        isExpanded: true,
+        menuMaxHeight: 320,
+        hint: const Text('Choose a saved response'),
+        disabledHint: sources.isEmpty
+            ? const Text('No verified saved responses available')
+            : null,
+        items: [
+          for (final option in sources)
+            DropdownMenuItem(
+              value: option.messageId,
+              child: Text(
+                '${option.label} · ${String.fromCharCodes(option.body.runes.take(64))}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+        onChanged: _ready && _canEdit && sources.isNotEmpty
+            ? (id) {
+                if (!_ready || !_canEdit || !_forwarding || id == null) return;
+                final chosen = sources
+                    .where((option) => option.messageId == id)
+                    .firstOrNull;
+                if (chosen != null &&
+                    inbox.forwardSources.any(
+                      (option) => identical(option, chosen),
+                    )) {
+                  inbox.setForwardSource(id);
+                }
+              }
+            : null,
+      ),
+      if (source != null) ...[
+        Text('Response from ${source.label}'),
+        Text(
+          'Excerpt to forward',
+          style: Theme.of(context).textTheme.labelLarge,
+        ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 192),
+          child: SingleChildScrollView(
+            primary: false,
+            child: SelectableText(source.body),
+          ),
+        ),
+      ],
+    ],
+  );
+
   Widget _composer() {
     final pending = inbox.pending;
     if (pending != null) {
+      final canDismiss = _ready && inbox.canDismissPendingForward;
       return Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -180,26 +253,42 @@ class _MailboxState extends State<_Mailbox> {
               Text(
                 '${_kindLabel(pending.kind)} to ${pending.agentIds.map(_label).join(', ')}',
               ),
+              if (pending.forwardSource case final source?)
+                Text('Response from ${source.label}'),
               SelectableText(pending.body),
-              const Text(
-                'Retry sends the same request. It cannot create a second delivery.',
-              ),
+              if (canDismiss)
+                const Text(
+                  'This forward is no longer eligible for retry. Clearing the local retry leaves any accepted delivery in Outbox.',
+                )
+              else
+                const Text(
+                  'Retry sends the same request. It cannot create a second delivery.',
+                ),
               OutlinedButton(
-                onPressed: _ready
+                onPressed: _ready && inbox.canRetryPending
                     ? () async {
-                        if (!_ready || !identical(inbox.pending, pending)) {
+                        if (!_ready ||
+                            !inbox.canRetryPending ||
+                            !identical(inbox.pending, pending)) {
                           return;
                         }
                         final delivered = await inbox.retrySend();
                         if (delivered && _current) {
-                          setState(() {
-                            _composing = false;
-                          });
+                          setState(_closeComposer);
                         }
                       }
                     : null,
                 child: const Text('Retry delivery'),
               ),
+              if (canDismiss)
+                TextButton(
+                  onPressed: () {
+                    if (_ready && inbox.dismissPendingForward(pending)) {
+                      setState(_closeComposer);
+                    }
+                  },
+                  child: const Text('Clear local retry'),
+                ),
             ],
           ),
         ),
@@ -226,6 +315,8 @@ class _MailboxState extends State<_Mailbox> {
         ),
       );
     }
+    final sources = inbox.forwardSources;
+    final reviewed = _forwarding ? inbox.forwardSource : null;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -233,10 +324,42 @@ class _MailboxState extends State<_Mailbox> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'Send as owner',
+              _forwarding ? 'Forward an agent response' : 'Send as owner',
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 8),
+            if (_forwarding || sources.isNotEmpty)
+              Wrap(
+                spacing: 8,
+                children: [
+                  ChoiceChip(
+                    label: const Text('Write message'),
+                    selected: !_forwarding,
+                    onSelected: _canEdit
+                        ? (on) {
+                            if (!on) return;
+                            _edit(() {
+                              inbox.setForwardSource(null);
+                              _forwarding = false;
+                            });
+                          }
+                        : null,
+                  ),
+                  ChoiceChip(
+                    label: const Text('Forward saved response'),
+                    selected: _forwarding,
+                    onSelected: _ready && _canEdit && sources.isNotEmpty
+                        ? (on) {
+                            if (on &&
+                                _ready &&
+                                inbox.forwardSources.isNotEmpty) {
+                              _edit(() => _forwarding = true);
+                            }
+                          }
+                        : null,
+                  ),
+                ],
+              ),
             Wrap(
               spacing: 8,
               children: [
@@ -287,26 +410,29 @@ class _MailboxState extends State<_Mailbox> {
               ],
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: _body,
-              enabled: _canEdit,
-              minLines: 2,
-              maxLines: 6,
-              maxLength: 24000,
-              decoration: const InputDecoration(labelText: 'Message'),
-              onChanged: (value) {
-                if (!_canEdit) return;
-                if (!inbox.setDraft(body: value)) {
-                  _body.value = TextEditingValue(
-                    text: inbox.draft.body,
-                    selection: TextSelection.collapsed(
-                      offset: inbox.draft.body.length,
-                    ),
-                  );
-                }
-                setState(() {});
-              },
-            ),
+            if (_forwarding)
+              _sourcePicker(sources, reviewed)
+            else
+              TextField(
+                controller: _body,
+                enabled: _canEdit,
+                minLines: 2,
+                maxLines: 6,
+                maxLength: 24000,
+                decoration: const InputDecoration(labelText: 'Message'),
+                onChanged: (value) {
+                  if (!_canEdit || _forwarding) return;
+                  if (!inbox.setDraft(body: value)) {
+                    _body.value = TextEditingValue(
+                      text: inbox.draft.body,
+                      selection: TextSelection.collapsed(
+                        offset: inbox.draft.body.length,
+                      ),
+                    );
+                  }
+                  setState(() {});
+                },
+              ),
             if (_kind == 'work_request')
               const Text(
                 'Delivery leaves the request in each recipient’s inbox. Activate it separately to start a mock run.',
@@ -315,17 +441,18 @@ class _MailboxState extends State<_Mailbox> {
               spacing: 8,
               children: [
                 FilledButton(
-                  onPressed: _ready && _canSend ? _send : null,
-                  child: Text(
-                    _kind == 'work_request'
-                        ? 'Deliver work request'
-                        : 'Deliver note',
-                  ),
+                  onPressed: _ready && _canSend(reviewed)
+                      ? () => _send(reviewed)
+                      : null,
+                  child: Text(switch ((_forwarding, _kind)) {
+                    (true, 'work_request') => 'Forward as work request',
+                    (true, _) => 'Forward note',
+                    (false, 'work_request') => 'Deliver work request',
+                    _ => 'Deliver note',
+                  }),
                 ),
                 TextButton(
-                  onPressed: _canEdit
-                      ? () => _edit(() => _composing = false)
-                      : null,
+                  onPressed: _canEdit ? () => _edit(_closeComposer) : null,
                   child: const Text('Close composer'),
                 ),
                 if (inbox.draft.body.isNotEmpty ||
@@ -336,7 +463,7 @@ class _MailboxState extends State<_Mailbox> {
                         ? () => _edit(() {
                             inbox.clearDraft();
                             _body.clear();
-                            _composing = false;
+                            _closeComposer();
                           })
                         : null,
                     child: const Text('Discard draft'),

@@ -181,11 +181,32 @@ class AgencyApi {
     return response;
   }
 
+  Future<dynamic> sendReviewedCommunication(
+    String roomId,
+    Json body, {
+    required void Function() assertReviewCurrent,
+  }) {
+    if (!isAgencyUuid(roomId) ||
+        !isAgencyUuid(body['sourceMessageId']) ||
+        body.containsKey('body')) {
+      throw const AgencyException('Invalid saved-response forwarding request');
+    }
+    return _request(
+      '/api/rooms/$roomId/communications',
+      method: 'POST',
+      body: body,
+      strictJsonBytes: authenticated ? 160 * 1024 : null,
+      expectedSuccess: 201,
+      assertReviewCurrent: assertReviewCurrent,
+    );
+  }
+
   Future<dynamic> _request(
     String path, {
     required String method,
     Json? body,
     int? strictJsonBytes,
+    int expectedSuccess = 200,
     void Function()? assertReviewCurrent,
   }) async {
     if (_closed) throw const AgencyException('Connection closed');
@@ -255,7 +276,7 @@ class AgencyApi {
           (!hasBindingJsonType(response.headers) ||
               (response.statusCode >= 200 &&
                   response.statusCode < 300 &&
-                  response.statusCode != 200))) {
+                  response.statusCode != expectedSuccess))) {
         pending.abort();
         throw AgencyException(
           'Unexpected authenticated response',
