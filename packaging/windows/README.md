@@ -1,8 +1,8 @@
 # Windows x64 alpha installer
 
-Windows 0.1.6 build 7 closes a workspace, discussion or agent naming dialog when the agency session changes. A temporary disconnect keeps the draft available in the same session.
+Windows 0.1.7 build 8 lets you revisit recently opened discussions during a temporary disconnect. Readings and drafts are kept in memory for the current session. If a run submission is uncertain, retrying sends the original request key and payload.
 
-Open `Polyloquy-Alpha-0.1.6-x64.msi` from a standard Windows account and choose **Polyloquy Alpha** in Start. To upgrade 0.1.5, close the client and open the newer MSI in the same account. The package installs to `%LOCALAPPDATA%\Polyloquy Alpha`. An existing unrelated folder or Start shortcut with that name must be moved before a first installation. Close the application before uninstalling **Polyloquy Alpha** in Windows Settings. Windows Installer also accepts `msiexec /x {2568E466-116F-4937-8608-2E65A611D4A7}`.
+Open `Polyloquy-Alpha-0.1.7-x64.msi` from a standard Windows account and choose **Polyloquy Alpha** in Start. To upgrade 0.1.6, close the client and open the newer MSI in the same account. The package installs to `%LOCALAPPDATA%\Polyloquy Alpha`. An existing unrelated folder or Start shortcut with that name must be moved before a first installation. Close the application before uninstalling **Polyloquy Alpha** in Windows Settings. Windows Installer also accepts `msiexec /x {880A765C-A681-4DFA-8BCC-876169787E6E}`.
 
 This private alpha MSI is unsigned. Compare its SHA-256 with the digest accompanying the release. The package contains the Flutter client only. Configure an agency separately using the approved enrollment process. Device access and session retirement remain server operations. Uninstall handles the installed binaries, shortcut and installer registration.
 
@@ -11,7 +11,7 @@ This private alpha MSI is unsigned. Compare its SHA-256 with the digest accompan
 Run the following PowerShell command from this directory on Windows. Choose a new output directory each time.
 
 ```powershell
-.\build.ps1 -ReleaseZip C:\inputs\Polyloquy-Windows-x64-0.1.6.zip -WixZip C:\inputs\wix314-binaries.zip -RuntimeDirectory 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.52.37025\x64\Microsoft.VC145.CRT' -OutputDirectory C:\builds\polyloquy-msi
+.\build.ps1 -ReleaseZip C:\inputs\Polyloquy-Windows-x64-0.1.7-35d1afd.zip -WixZip C:\inputs\wix314-binaries.zip -RuntimeDirectory 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.52.37025\x64\Microsoft.VC145.CRT' -OutputDirectory C:\builds\polyloquy-msi
 ```
 
 The builder pins the application ZIP, WiX 3.14.1 portable tool ZIP and three x64 release-runtime DLLs by SHA-256. The runtime DLLs must also pass Windows Authenticode verification as Microsoft binaries. The WiX archive digest matches the one Tauri uses for this release. WiX is a build dependency under the Microsoft Reciprocal License. [WiX release](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm) · [Tauri WiX pin](https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/msi/mod.rs)
@@ -24,18 +24,26 @@ The build runs the Windows Installer validation suite. Inspect `validation.log` 
 
 ```powershell
 .\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-install-check
-.\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-upgrade-check -PriorMsi C:\inputs\Polyloquy-Alpha-0.1.5-x64.msi
+.\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-upgrade-check -PriorMsi C:\inputs\Polyloquy-Alpha-0.1.6-x64.msi
 ```
 
 Add `-PackageLifecycleOnly` to check current-user registration, all 18 installed files, the Start shortcut target, upgrade data retention and uninstall. This produces `PASS_PACKAGE_LIFECYCLE` when all package checks succeed. The client stays closed and window checks remain `NOT_RUN`.
 
-Use a non-elevated account with no existing Polyloquy Alpha installation, matching folder, or shortcut. The verifier checks for existing registrations of versions 0.1.0 through 0.1.6 and any other product sharing the upgrade code. For the upgrade test, it installs its own copy of the verified 0.1.5 MSI after checking its SHA-256 against `ba2054d2b1f28f2e46d9c0690eb7e81c8391e8cb232773217237808557af2652`.
+Use a non-elevated account with no existing Polyloquy Alpha installation, matching folder, or shortcut. The verifier checks for existing registrations of versions 0.1.0 through 0.1.7 and any other product sharing the upgrade code. For the upgrade test, it installs its own copy of the verified 0.1.6 MSI after checking its SHA-256 against `2009583265c693b1f51fb258c6642d76d1d65247a0b2c535e28d47853d25bc30`.
 
-Verification installs the candidate, checks its Windows Installer registration, opens the Start menu shortcut and inspects the responsive process and loaded runtime paths. It then closes the app and removes the test installation. Logs and a JSON result are written to the new evidence directory. A test-owned marker exercises retention of an unregistered file. For 0.1.5 and 0.1.6, the `enrollmentWindow` check requires a calibrated Windows password control in the installed application. It uses generated test characters to exercise entry, replacement and cancellation while leaving the public setup and enrollment ID empty. The separate inbox check opens the installed Inbox tab, looks for its empty-workspace instruction and returns to Conversation. Both checks run without credentials. Installed browser sign-in, authenticated installation management and cross-device acceptance require separate tests.
+Verification installs the candidate, checks its Windows Installer registration, opens the Start menu shortcut and inspects the responsive process and loaded runtime paths. It then closes the app and removes the test installation. Logs and a JSON result are written to the new evidence directory. A test-owned marker exercises retention of an unregistered file. For versions 0.1.5 through 0.1.7, the `enrollmentWindow` check requires a calibrated Windows password control in the installed application. It uses generated test characters to exercise entry, replacement and cancellation while leaving the public setup and enrollment ID empty. The separate inbox check opens the installed Inbox tab, looks for its empty-workspace instruction and returns to Conversation. Both checks run without credentials. Installed browser sign-in, authenticated installation management and cross-device acceptance require separate tests.
 
 If Windows keeps the installed app behind another window, the verifier writes `foreground-ready.json` in the evidence directory. Click the **polyloquy** title bar or taskbar button before the recorded deadline and leave the window in front. The verifier supplies its own synthetic input. A timeout leaves the installed ticket gate open and the verifier uninstalls the test copy.
 
 For the next major upgrade, advance one of the first three MSI product version fields and generate a new product code. Preserve the upgrade code and stable component ownership. Exercise upgrade, rollback and data retention with both released packages.
+
+## 0.1.7 Windows package verification on November 19, 2026
+
+The unsigned MSI is 13,119,488 bytes with SHA-256 `330061fad4f5418eaddff31ee208b755fba109174ddde44256af3bb836c29a3e`. The 15-file portable ZIP is 12,936,676 bytes with SHA-256 `cd9c7b57993109e5e04297eeab91cef0f8b3eb84c7419cd765c775163ebe233c`.
+
+Application revision `35d1afdde11008ee7641244e9eb0f205548a9284` passed strict Dart analysis and all 114 Flutter tests. Independent inspection of the MSI verified the executable version 0.1.7.8, all 15 application files, three Microsoft-signed runtime DLLs and the upgrade rules for versions 0.1.0 through 0.1.6.
+
+Fresh installation and upgrade from 0.1.6 each verified all 18 installed files and the Start shortcut target under a standard Windows account. The upgrade retired the old registration. Both uninstalls removed the candidate registration and preserved an unrelated test file. These package trials kept the client closed. Installed sign-in, authenticated cross-device recovery, physical iPhone acceptance and isolated Linux deployment remain open.
 
 ## 0.1.6 Windows package verification on November 19, 2026
 
