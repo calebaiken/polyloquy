@@ -26,6 +26,16 @@ $env:KC_DB_POOL_INITIAL_SIZE='1'
 $env:KC_DB_POOL_MIN_SIZE='1'
 $env:KC_DB_POOL_MAX_SIZE='3'
 $env:JAVA_OPTS='-Xms32m -Xmx192m -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=32m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k -Djava.awt.headless=true'
+if(Test-Path -LiteralPath (Join-Path $root 'native-warm-tools.json')){
+    $profileDir=(Resolve-Path -LiteralPath (Join-Path $root 'tool-profile')).Path
+    $scratchDir=(Resolve-Path -LiteralPath (Join-Path $root 'tool-temp')).Path
+    $env:JAVA_OPTS+=' -Duser.home="'+$profileDir+'" -Djava.io.tmpdir="'+$scratchDir+'"'
+    $env:TEMP=$scratchDir
+    $env:TMP=$scratchDir
+    $env:USERPROFILE=$profileDir
+    $env:APPDATA=Join-Path $profileDir 'Roaming'
+    $env:LOCALAPPDATA=Join-Path $profileDir 'Local'
+}
 $env:PATH=(Join-Path $j 'bin')+';'+(Join-Path $env:WINDIR 'System32')
 $memory=Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory
 if($memory.AvailableMBytes -lt 768 -or ($memory.CommitLimit-$memory.CommittedBytes) -lt 1536MB -or

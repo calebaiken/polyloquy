@@ -3,6 +3,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
+import {warmPgEnvironment} from './native-warm-environment.mjs';
 const ensure = (value, code) => {
     if (!value)
         throw Error(`Native SQL observer refused: ${code}`);
@@ -151,7 +152,7 @@ function openNativeSessionSql(bootstrapFile, { runId, wrapperPid, remember = () 
     ensure(credential.scope === 'Synthetic isolated PostgreSQL fixture only' && /^[a-f0-9]{64}$/.test(credential.password), 'synthetic_database_credential');
     remember(credential.password);
     const executable = file(join(root, 'database/pgsql/bin/psql.exe'));
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => ['SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'COMSPEC', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE'].includes(key.toUpperCase())));
+    const env = warmPgEnvironment(root,Object.fromEntries(Object.entries(process.env).filter(([key]) => ['SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'COMSPEC', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE'].includes(key.toUpperCase()))));
     Object.assign(env, { PGPASSWORD: credential.password, PGCONNECT_TIMEOUT: '5', PGSSLMODE: 'disable', PGAPPNAME: 'polyloquy-native-sql-observer', PGOPTIONS: '-c default_transaction_read_only=on -c statement_timeout=5000 -c lock_timeout=1000 -c standard_conforming_strings=on -c search_path=pg_catalog' });
     const args = ['-X', '-q', '-w', '-h', db.host, '-p', String(db.port), '-U', db.username, '-d', db.name, '-At', '-v', 'ON_ERROR_STOP=1'];
     const query = sql => new Promise((resolve, reject) => {

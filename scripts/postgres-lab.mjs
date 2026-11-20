@@ -4,6 +4,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import {warmPgEnvironment} from './native-warm-environment.mjs';
 
 const ensure = (condition, message) => { if (!condition) throw Error(message); };
 export function postgresLab(bootstrapPath) {
@@ -21,7 +22,7 @@ export function postgresLab(bootstrapPath) {
   const executable = within(join(root, 'database/pgsql/bin/psql.exe'));
   const { password } = JSON.parse(readFileSync(within(join(root, 'postgres-credential.json')), 'utf8'));
   ensure(typeof password === 'string' && /^[a-f0-9]{64}$/.test(password), 'Malformed synthetic database credential');
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('PG')));
+  const env = warmPgEnvironment(root,Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('PG'))));
   Object.assign(env, { PGPASSWORD: password, PGCONNECT_TIMEOUT: '5', PGSSLMODE: 'disable', PGAPPNAME: 'polyloquy-postgres-verifier' });
   const args = ['-X', '-w', '-h', config.host, '-p', String(config.port), '-U', config.username, '-d', config.name, '-At', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose'];
   function execute(sql, overrides = {}) {

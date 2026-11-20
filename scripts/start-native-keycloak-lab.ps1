@@ -7,11 +7,16 @@ param(
     [Parameter(Mandatory = $true)][string]$CancellationFile,
     [Parameter(Mandatory = $true)][Guid]$NativeRunId,
     [switch]$BootstrapRetirement,
-    [switch]$PrepareLostOwnerRecovery
+    [switch]$PrepareLostOwnerRecovery,
+    [string]$WarmControlFile
 )
 $ErrorActionPreference = 'Stop'
 if($PrepareLostOwnerRecovery -and -not $BootstrapRetirement){throw 'Recovery fixture requires initial bootstrap retirement mode.'}
 . (Join-Path $PSScriptRoot 'native-keycloak-startup.ps1')
+if($WarmControlFile){
+    if(-not $PrepareLostOwnerRecovery){throw 'Warm tools require the explicit isolated recovery scenario.'}
+    . (Join-Path $PSScriptRoot 'native-warm-tools.ps1')
+}
 $startupClock=[Diagnostics.Stopwatch]::StartNew()
 if (-not $IsWindows) { throw 'This helper is an isolated Windows lab, not a deployment installer.' }
 # Fork of the previously verified launcher, preserving its old source/evidence.
@@ -71,7 +76,54 @@ try {
     Publish-StartupPhase 'prepare'
     $volume = Get-NativeFixtureVolume $labRoot
     $projection = Measure-NativeVendorAllocation $packages $volume.ClusterBytes
-    $remaining = $projection.Bytes
+    $warmSavedEnvironment=@{}
+    $nativeNode=$null
+    if($WarmControlFile){
+        $controlDir=Join-Path $appRoot 'docs/local/native-bootstrap-v17'
+        $control=(Get-Item -LiteralPath $WarmControlFile)
+        if($control.Directory.FullName -ine [IO.Path]::GetFullPath($controlDir) -or $control.Length -gt 4096 -or
+            ($control.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unexpected warm tools control'}
+        $warm=Get-Content -Raw -LiteralPath $control.FullName | ConvertFrom-Json
+        $me=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
+        $parent=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$me.ParentProcessId)
+        $keeper=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$warm.keeperPid)
+        $cache=[IO.Path]::GetFullPath((Join-Path $appRoot '../../.tooling/identity-test'))
+        if($warm.schema -ne 1 -or $warm.mode -cne 'TRUSTED_WORKSPACE_TOOLS' -or $control.Name -cne ('warm-control-'+[guid]::Parse($warm.id).ToString()+'.json') -or
+           $warm.archiveRoot -ine $cache -or $warm.javaFiles -ne 431 -or $warm.postgresFiles -ne 1588 -or !$keeper -or !$parent -or
+           $parent.ParentProcessId -ne $keeper.ProcessId -or $parent.Name -ine 'node.exe' -or $keeper.Name -ine 'pwsh.exe' -or
+           !$keeper.CommandLine.Contains('run-v17.ps1') -or $parent.CommandLine -notmatch 'verify-native-keycloak\.mjs' -or
+           [IO.Path]::GetDirectoryName($packages[0].Path) -ine $cache){throw 'Warm tools keeper binding failed'}
+        $nativeNode=$parent.ExecutablePath
+        $warmLease=Start-NativeWarmToolLease -ArchiveRoot $cache
+        try{
+            $warmBytes=Get-NativeWarmProjectionBytes $warmLease
+            $required=$projection.Packages['identity']+$warmBytes
+            $current=Get-NativeFixtureVolume $labRoot
+            $budget=Get-NativeExtractionBudget $current.AvailableBytes $required
+            @{nativeRunId=$NativeRunId.ToString();mode='TRUSTED_WORKSPACE_TOOLS';budget=$budget;
+                privateToolBytes=$warmBytes;privateKeycloakBytes=$projection.Packages['identity'];clusterBytes=$volume.ClusterBytes} |
+                ConvertTo-Json -Depth 4 | Out-File -LiteralPath (Join-Path $labRoot 'native-extraction-space.json') -NoClobber
+            if(!$budget.admitted){throw 'RESOURCE_FLOOR_REFUSED: warm projection, private Keycloak and scratch do not fit'}
+            $private=Initialize-NativeWarmTools $warmLease $labRoot
+            if ($private.PrivateFiles -ne 94 -or $private.ProjectedBytes -ne $warmBytes) {throw 'Incomplete private executable projection'}
+            if(!(Test-NativeWarmToolLease $warmLease)){throw 'Warm tool projection could not be reverified'}
+            $warmPgBin=$warmLease.PostgresBin
+        }finally{ Close-NativeWarmToolLease $warmLease }
+        # The separate outer keeper retains read leases throughout process shutdown.
+        $packagesToExtract=@($packages | Where-Object Folder -ceq 'identity')
+        $remaining=[long]$projection.Packages['identity']
+        foreach($dir in @('tool-temp','tool-profile','tool-profile/Roaming','tool-profile/Local')){
+            $newDir=Join-Path $labRoot $dir
+            if(Test-Path -LiteralPath $newDir){throw 'Unexpected existing warm tool state'}
+            [IO.Directory]::CreateDirectory($newDir)|Out-Null
+        }
+        @{schema=1;mode='TRUSTED_WORKSPACE_TOOLS';runId=$NativeRunId.ToString();wrapperPid=$PID;
+            control=$control.FullName;controlId=$warm.id;keeperPid=$warm.keeperPid} |
+            ConvertTo-Json | Out-File -LiteralPath (Join-Path $labRoot 'native-warm-tools.json') -NoClobber
+    }else{
+        $packagesToExtract=$packages
+        $remaining=$projection.Bytes
+    }
     function Get-CurrentExtractionBudget([long]$RemainingBytes) {
         $current = Get-NativeFixtureVolume $labRoot
         if ($current.Root -cne $volume.Root -or $current.ClusterBytes -ne $volume.ClusterBytes) {
@@ -79,10 +131,10 @@ try {
         }
         return Get-NativeExtractionBudget $current.AvailableBytes $RemainingBytes
     }
-    foreach ($package in $packages) {
+    foreach ($package in $packagesToExtract) {
         Assert-StartupActive
         $budget = Get-CurrentExtractionBudget $remaining
-        if ($remaining -eq $projection.Bytes) {
+        if (!$WarmControlFile -and $remaining -eq $projection.Bytes) {
             @{ nativeRunId = $NativeRunId.ToString(); clusterBytes = $volume.ClusterBytes; volume = $volume.Root
                budget = $budget; packageBytes = $projection.Packages } | ConvertTo-Json -Depth 4 |
                 Set-Content -LiteralPath (Join-Path $labRoot 'native-extraction-space.json')
@@ -114,6 +166,17 @@ $identityCommand = Join-Path $labRoot 'identity\keycloak-26.8.2\bin\kc.bat'
 $pgBin = Join-Path $labRoot 'database\pgsql\bin'
 $pgControl = Join-Path $pgBin 'pg_ctl.exe'
 $pgData = Join-Path $labRoot 'pgdata'
+if($WarmControlFile){
+    foreach($key in @('PATH','TEMP','TMP','USERPROFILE','APPDATA','LOCALAPPDATA')){
+        $warmSavedEnvironment[$key]=[Environment]::GetEnvironmentVariable($key,'Process')
+    }
+    $env:PATH=@($pgBin,(Join-Path $env:WINDIR 'System32'),$warmPgBin,$PSHOME,(Split-Path -Parent $nativeNode)) -join ';'
+    $env:TEMP=Join-Path $labRoot 'tool-temp'
+    $env:TMP=$env:TEMP
+    $env:USERPROFILE=Join-Path $labRoot 'tool-profile'
+    $env:APPDATA=Join-Path $env:USERPROFILE 'Roaming'
+    $env:LOCALAPPDATA=Join-Path $env:USERPROFILE 'Local'
+}
 foreach ($required in @((Join-Path $javaPath 'bin\java.exe'), $identityCommand, $pgControl, (Join-Path $pgBin 'initdb.exe'), (Join-Path $pgBin 'psql.exe'))) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw 'Verified archive layout differs from the pinned packages.' }
 }
@@ -226,6 +289,7 @@ host all all ::0/0 reject
     [System.IO.File]::WriteAllText((Join-Path $labRoot 'postgres-admin-readback.json'), $databaseReadback + "`n", [System.Text.UTF8Encoding]::new($false))
     $env:JAVA_HOME = $javaPath
     $env:JAVA_OPTS = '-Xms32m -Xmx192m -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=32m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k -Djava.awt.headless=true'
+    if($WarmControlFile){$env:JAVA_OPTS+=' -Duser.home="'+$env:USERPROFILE+'" -Djava.io.tmpdir="'+$env:TEMP+'"'}
     $env:KC_BOOTSTRAP_ADMIN_USERNAME = $bootstrapName
     $env:KC_BOOTSTRAP_ADMIN_PASSWORD = $password
     $env:KC_DB = 'postgres'
@@ -247,7 +311,8 @@ host all all ::0/0 reject
         $request=Get-Content -LiteralPath $maintenance -Raw|ConvertFrom-Json
         if($request.runId -cne $NativeRunId.ToString() -or $request.recoveryId -cne $intent.recoveryId -or [long]$request.auditEventId -lt 1){throw 'invalid recovery handoff'}
         $tool=Join-Path $PSScriptRoot 'recover-native-owner.mjs'
-        $reply=& (Get-Command node -CommandType Application).Source --max-old-space-size=128 $tool bootstrap-offline $labRoot $NativeRunId.ToString() $request.auditEventId
+        if(!$nativeNode){$nativeNode=(Get-Command node -CommandType Application).Source}
+        $reply=& $nativeNode --max-old-space-size=128 $tool bootstrap-offline $labRoot $NativeRunId.ToString() $request.auditEventId
         if($LASTEXITCODE -ne 0 -or ($reply|ConvertFrom-Json).status -cne 'OFFLINE_AUTHORITY_CONFIRMED'){throw 'offline owner recovery authority unconfirmed'}
         Assert-StartupActive
         $memory=Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory
@@ -280,6 +345,7 @@ host all all ::0/0 reject
     } finally {
         $processRecord.finishedAt = [DateTime]::UtcNow.ToString('o')
         Save-ProcessRecord
+        foreach($key in $warmSavedEnvironment.Keys){[Environment]::SetEnvironmentVariable($key,$warmSavedEnvironment[$key],'Process')}
         $adminPassword = $null
         $databasePassword = $null
         $password = $null

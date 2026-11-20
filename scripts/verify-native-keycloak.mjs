@@ -15,6 +15,7 @@ import { nativeLabEnvironment } from './native-keycloak-env.mjs';
 import {validateBackendCorrespondence,validateCompiledProbeReceipt,inspectFrozenFiles} from './native-keycloak-correspondence.mjs';
 import {NativeStartupBudget,waitForNativeStartupPermit} from './native-keycloak-startup.mjs';
 import {checkOwnerLogin} from './native-bootstrap-retirement.mjs';
+import {warmController,warmPgEnvironment} from './native-warm-environment.mjs';
 const exec = promisify(execFile), app = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // Quarkus request path excludes query parameters from the dedicated identity log.
 const accessLogPattern = 'NATIVE_HTTP %m %R %s';
@@ -35,9 +36,9 @@ async function ps(code) { const { stdout } = await exec('pwsh', ['-NoLogo', '-No
 const options = {};
 for (let index = 2; index < process.argv.length; index++) {
     const flag = process.argv[index];
-    ensure(['--execute', '--bootstrap-retirement', '--recover-owner-sessions', '--recovery-operator-root','--recovery-operator-receipt',
+    ensure(['--execute', '--bootstrap-retirement', '--recover-owner-sessions','--warm-workspace-tools', '--recovery-operator-root','--recovery-operator-receipt',
         '--recovery-operator-sha256','--flutter-root', '--identity-archives', '--compiled-run', '--compiled-report-sha256','--backend-receipt','--backend-receipt-sha256'].includes(flag) && !Object.hasOwn(options, flag.slice(2)), 'arguments');
-    if (['--execute','--bootstrap-retirement','--recover-owner-sessions'].includes(flag))
+    if (['--execute','--bootstrap-retirement','--recover-owner-sessions','--warm-workspace-tools'].includes(flag))
         options[flag.slice(2)] = true;
     else {
         const value = process.argv[++index];
@@ -50,6 +51,9 @@ ensure(options['backend-receipt']&&/^[a-f0-9]{64}$/.test(options['backend-receip
 const flutter = realpathSync(options['flutter-root']);
 const bootstrapRetirement = options['bootstrap-retirement'] === true;
 const recoverOwner=options['recover-owner-sessions']===true;
+const warmTools=options['warm-workspace-tools']===true;
+const warmControl=warmTools?process.env.POLYLOQUY_NATIVE_WARM_CONTROL:undefined;
+if(warmTools){ensure(recoverOwner,'WARM_ONLY_EXPLICIT_RECOVERY');warmController(app,warmControl);}
 const operatorOptions=['recovery-operator-root','recovery-operator-receipt','recovery-operator-sha256'];
 ensure(recoverOwner ? bootstrapRetirement&&operatorOptions.every(k=>options[k])&&/^[a-f0-9]{64}$/.test(options['recovery-operator-sha256']) :
     operatorOptions.every(k=>!options[k]),'EXPLICIT_RECOVERY_OPERATOR_BINDING');
@@ -59,6 +63,7 @@ const report = { runId, baseRevision: null, scope: 'Actual SDK/Keycloak/PostgreS
 const children = new Set(), binaryHashes = new Map();
 if (bootstrapRetirement) report.scenario = 'BOOTSTRAP_RETIREMENT';
 if(recoverOwner)report.scenario='OWNER_RECOVERY_SESSIONS';
+if(warmTools)report.toolDistribution='TRUSTED_WORKSPACE_CACHE_PRIVATE_ENTRYPOINTS_AND_STATE';
 let recoveryOperator;
 let fixture, wrapper, runtimeRoot, clientConfig, clientLauncher, artifactRefused = false, fixtureSetupAttempted = false;
 const save = () => { fixture?.guardArtifact(report); writeFileSync(join(folder, 'report.json'), JSON.stringify(report, null, 2) + '\n'); };
@@ -262,7 +267,7 @@ async function stopFixtureProcesses() {
                 const actual = await ps(`$p=[Diagnostics.Process]::GetProcessById(${Number(lines[0])});try{$p.MainModule.FileName}finally{$p.Dispose()}`);
                 ensure(actual === executable, 'FALLBACK_POSTGRES_PROCESS');
                 const control = join(runtimeRoot, 'database/pgsql/bin/pg_ctl.exe');
-                const { stdout } = await exec(control, ['-D', data, '-m', 'fast', '-w', '-t', '30', 'stop'], { env: env(), windowsHide: true, timeout: 35000, maxBuffer: 65536 });
+                const { stdout } = await exec(control, ['-D', data, '-m', 'fast', '-w', '-t', '30', 'stop'], { env: warmPgEnvironment(runtimeRoot,env()), windowsHide: true, timeout: 35000, maxBuffer: 65536 });
                 report.fallbackPostgresStop = { command: 'Exact fresh-root pg_ctl fast stop', diagnosticBytes: stdout.length };
             }
         });
@@ -289,7 +294,7 @@ async function stopFixtureProcesses() {
         if (existsSync(control) && existsSync(data)) {
             const inspectStatus = async () => {
                 try {
-                    await exec(control, ['-D', data, 'status'], { env: env(), windowsHide: true, timeout: 15000, maxBuffer: 65536 });
+                    await exec(control, ['-D', data, 'status'], { env: warmPgEnvironment(runtimeRoot,env()), windowsHide: true, timeout: 15000, maxBuffer: 65536 });
                     return 0;
                 } catch (error) {
                     if (typeof error.code !== 'number') throw error;
@@ -306,7 +311,7 @@ async function stopFixtureProcesses() {
                 const executable = join(runtimeRoot, 'database/pgsql/bin/postgres.exe');
                 const actual = await ps(`$p=[Diagnostics.Process]::GetProcessById(${pid});try{$p.MainModule.FileName}finally{$p.Dispose()}`);
                 ensure(actual === executable, 'FINAL_POSTGRES_PROCESS');
-                await exec(control, ['-D', data, '-m', 'fast', '-w', '-t', '30', 'stop'], { env: env(), windowsHide: true, timeout: 35000, maxBuffer: 65536 });
+                await exec(control, ['-D', data, '-m', 'fast', '-w', '-t', '30', 'stop'], { env: warmPgEnvironment(runtimeRoot,env()), windowsHide: true, timeout: 35000, maxBuffer: 65536 });
                 report.finalPostgresStop = 'EXACT_CLUSTER_FAST_STOP';
             }
             report.postgresStatus = before === 0 ? await inspectStatus() : before;
@@ -331,7 +336,8 @@ try {
     const files = ['scripts/verify-native-keycloak.mjs', 'scripts/native-keycloak-correspondence.mjs','scripts/native-keycloak-backend-v3.mjs','tests/native-keycloak-backend-v3.test.mjs','tests/native-keycloak-correspondence.test.mjs','scripts/native-keycloak-startup.mjs','scripts/native-keycloak-startup.ps1','tests/native-keycloak-startup.test.mjs','tests/native-keycloak-startup.test.ps1', 'tests/native-keycloak-postgres-archive.test.ps1', 'scripts/native-keycloak-env.mjs', 'scripts/native-keycloak-ownership.ps1', 'tests/native-keycloak-ownership.test.ps1', 'tests/native-keycloak-env.test.mjs', 'scripts/native-keycloak-fixture.mjs', 'scripts/native-keycloak-forms.mjs', 'tests/native-keycloak-forms.test.mjs', 'scripts/native-keycloak-policy.mjs', 'scripts/native-keycloak-frames.mjs', 'scripts/native-keycloak-sql.mjs', 'tests/native-keycloak-frames.test.mjs', 'tests/native-keycloak-sql.test.mjs', 'scripts/start-native-keycloak-lab.ps1', 'scripts/postgres-lab.mjs', 'scripts/keycloak-profile.mjs', 'scripts/export-native-setup.mjs', 'clients/polyloquy/lab/native_keycloak_lab.dart', 'clients/polyloquy/pubspec.lock'];
     files.push('scripts/native-bootstrap-retirement.mjs', 'tests/native-bootstrap-retirement.test.mjs');
     files.push('scripts/native-bootstrap-grant.mjs', 'tests/native-bootstrap-grant.test.mjs', 'tests/native-keycloak-extraction-space.test.ps1');
-    files.push('scripts/native-owner-recovery-copy.mjs','scripts/native-owner-recovery-fence.mjs');
+    files.push('scripts/native-owner-recovery-copy.mjs','scripts/native-owner-recovery-fence.mjs','scripts/native-warm-environment.mjs');
+    if(warmTools)files.push('scripts/native-warm-tools.ps1','tests/native-warm-tools.test.ps1','tests/native-warm-environment.test.mjs');
     if(recoverOwner)files.push('scripts/native-owner-recovery-provider.mjs','scripts/native-owner-recovery-runtime.ps1',
         'scripts/native-owner-recovery-command.ps1','scripts/recover-native-owner.mjs','scripts/native-owner-sessions.mjs',
         'scripts/native-owner-recovery-rehearsal.mjs','scripts/native-recovery-operator-correspondence.mjs',
@@ -424,7 +430,7 @@ try {
         const wrapperExecutable=realpathSync((await ps('(Get-Command pwsh).Source')));
         binaryHashes.set(wrapperExecutable,sha(wrapperExecutable));
         await resource('provider_startup', policy.provider);
-        wrapper = ownedProcess(wrapperExecutable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(app, 'scripts/start-native-keycloak-lab.ps1'), '-JavaArchive', join(archives, 'jdk25.zip'), '-KeycloakArchive', join(archives, 'keycloak-26.8.2.zip'), '-PostgresArchive', join(archives, 'postgresql-18.6-5-windows-x64-binaries.zip'), '-CancellationFile', cancellationFile, '-NativeRunId', runId, ...(bootstrapRetirement ? ['-BootstrapRetirement'] : []), ...(recoverOwner ? ['-PrepareLostOwnerRecovery'] : [])], { label: 'identity-wrapper', seconds: 1800, onDeadline: () => { writeFileSync(cancellationFile, 'Owned outer deadline\n'); void stopOwnedJava().catch(() => { }); }, environment: { ...env(), KC_HTTP_ACCESS_LOG_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_NAME: 'native-probe-http-access', KC_HTTP_ACCESS_LOG_FILE_SUFFIX: '.log', KC_HTTP_ACCESS_LOG_FILE_ROTATE: 'false', KC_HTTP_ACCESS_LOG_PATTERN: accessLogPattern } });
+        wrapper = ownedProcess(wrapperExecutable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', join(app, 'scripts/start-native-keycloak-lab.ps1'), '-JavaArchive', join(archives, 'jdk25.zip'), '-KeycloakArchive', join(archives, 'keycloak-26.8.2.zip'), '-PostgresArchive', join(archives, 'postgresql-18.6-5-windows-x64-binaries.zip'), '-CancellationFile', cancellationFile, '-NativeRunId', runId, ...(bootstrapRetirement ? ['-BootstrapRetirement'] : []), ...(recoverOwner ? ['-PrepareLostOwnerRecovery'] : []), ...(warmTools ? ['-WarmControlFile',warmControl] : [])], { label: 'identity-wrapper', seconds: 1800, onDeadline: () => { writeFileSync(cancellationFile, 'Owned outer deadline\n'); void stopOwnedJava().catch(() => { }); }, environment: { ...env(), KC_HTTP_ACCESS_LOG_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_ENABLED: 'true', KC_HTTP_ACCESS_LOG_FILE_NAME: 'native-probe-http-access', KC_HTTP_ACCESS_LOG_FILE_SUFFIX: '.log', KC_HTTP_ACCESS_LOG_FILE_ROTATE: 'false', KC_HTTP_ACCESS_LOG_PATTERN: accessLogPattern } });
         const startup=new NativeStartupBudget({runId,wrapperPid:wrapper.child.pid,startedAtMs:wrapper.receipt.startedMonotonic,limits:policy.startup});
         report.startup={limits:policy.startup,observations:[],permits:[]};
         let ready = false;
