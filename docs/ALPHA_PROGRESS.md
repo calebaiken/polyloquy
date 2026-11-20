@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Ordered agency events and offline discussion reading, November 19, 2026
+
+The Windows integration at `35d1afd` matches live event order and payloads to durable replay. Before the fix, two live test clients missed four committed events during task activation and completion. Both clients now receive the entire ordered replay sequence while the task uses one mock invocation. A separate transaction test confirms that later changes to a payload cannot change the earlier event.
+
+The Flutter client retains recently viewed discussions in memory, with limits of 24 room and discussion entries and 4 MiB of encoded data. Changing scope or reconnecting requires a fresh snapshot before sending. A confirmed denial discards cached readings. A run retry uses the original request key, and the client waits for a matching admission receipt before clearing the pending intent.
+
+Strict TypeScript and Dart analysis and the compiled server build passed. The Flutter suite passed all 114 tests. The backend verified all 264 cases across 32 files. Windows interrupted the first serial run at the memory reserve. A separate serial run completed the interrupted file and all remaining files, with the partial cases excluded from the total. Installed private HTTPS sign-in, physical iPhone convergence, persistent encrypted offline storage, and isolated Linux deployment and recovery remain open.
+
 ### Windows enrollment ticket and private HTTPS readiness, November 19, 2026
 
 The Windows 0.1.5 candidate introduces a native password dialog for the single-use ticket. In 0.1.4, a calibrated installed check found that MSAA reported the Flutter ticket as an ordinary edit. The 0.1.5 application passed 97 Flutter tests and compiled with Visual Studio. Both Windows accessibility APIs identified the blank ticket as protected when a verifier instantiated the dialog resource from the MSI payload. Fresh installation and upgrade from 0.1.4 verified 18 installed files, Start launch, Inbox navigation and uninstall. Both installed ticket checks ended before the dialog opened because the window remained in the background. [Windows enrollment change](https://github.com/calebaiken/polyloquy/pull/15)
