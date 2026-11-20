@@ -37,6 +37,14 @@ If Windows keeps the installed app behind another window, the verifier writes `f
 
 For the next major upgrade, advance one of the first three MSI product version fields and generate a new product code. Preserve the upgrade code and stable component ownership. Exercise upgrade, rollback and data retention with both released packages.
 
+## 0.1.6 Windows package verification on November 19, 2026
+
+The unsigned MSI is 13,115,392 bytes. Its SHA-256 is `2009583265c693b1f51fb258c6642d76d1d65247a0b2c535e28d47853d25bc30`. The 15-file portable ZIP has SHA-256 `97c52d376b471d4cc5ccdd43013bf63563883999af293fc3085a305fcc09374b`.
+
+The clean Windows x64 release used app revision `f03aba61ae389af22d3fe05e4a955ebd27448ed8`. CMake installs the root native asset index from Flutter's production manifest. The executable reports version 0.1.6.7. Strict Dart analysis passed, as did all 15 focused tests and all 104 tests in the full suite.
+
+Independent inspection matched all 18 files in the MSI cabinet to the verified release and three Microsoft-signed runtime DLLs. Standard-user trials verified fresh installation, upgrade from the pinned 0.1.5 MSI, the Start shortcut target and uninstall. Both trials retained an unrelated test file and left the client closed. Installed launch, enrollment, browser sign-in, iPhone and Linux acceptance remain open.
+
 ## 0.1.5 Windows verification on November 19, 2026
 
 The unsigned MSI is 13,139,968 bytes with SHA-256 `ba2054d2b1f28f2e46d9c0690eb7e81c8391e8cb232773217237808557af2652`. The release ZIP has SHA-256 `c9d3f85dbcdc85e84f6f5590096bd17609531a65e9e2b1f3d9380e51668d84c4`. Application revision `78ea5b570efb2346407953729fcca2fc1b6d7c2a` passed 97 Flutter tests. Strict Dart analysis found no issues on the same source files.
