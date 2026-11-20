@@ -310,6 +310,8 @@ host all all ::0/0 reject
     if($PrepareLostOwnerRecovery -and (Test-Path -LiteralPath $maintenance) -and -not (Test-Path -LiteralPath $expectedControl)){
         $request=Get-Content -LiteralPath $maintenance -Raw|ConvertFrom-Json
         if($request.runId -cne $NativeRunId.ToString() -or $request.recoveryId -cne $intent.recoveryId -or [long]$request.auditEventId -lt 1){throw 'invalid recovery handoff'}
+        . (Join-Path $PSScriptRoot 'native-owner-recovery-permit.ps1')
+        Wait-NativeOwnerOfflinePermit $labRoot $NativeRunId ([guid]$intent.recoveryId) ([long]$request.auditEventId) $expectedControl
         $tool=Join-Path $PSScriptRoot 'recover-native-owner.mjs'
         if(!$nativeNode){$nativeNode=(Get-Command node -CommandType Application).Source}
         $reply=& $nativeNode --max-old-space-size=128 $tool bootstrap-offline $labRoot $NativeRunId.ToString() $request.auditEventId

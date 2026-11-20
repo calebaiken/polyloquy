@@ -1,6 +1,6 @@
 # Read-only OS binding for one live disposable fixture. The caller supplies no endpoints.
 param([Parameter(Mandatory=$true)][string]$RuntimeRoot,[Parameter(Mandatory=$true)][Guid]$RunId,
-      [Parameter(Mandatory=$true)][ValidateSet('Offline','Online')][string]$Mode)
+      [Parameter(Mandatory=$true)][ValidateSet('Offline','Online')][string]$Mode,[switch]$ForBootstrap)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath $RuntimeRoot).Path
 if([IO.Path]::GetFileName($root) -notmatch '^keycloak-postgres-runtime-[0-9a-f-]{36}$'){throw 'recovery runtime path'}
@@ -32,5 +32,16 @@ if($Mode -eq 'Online'){
 }else{
     $listeners=@([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()|Where-Object Port -eq 18181)
     if($listeners.Count -gt 0 -or $java.Count -gt 0){throw 'recovery provider must be stopped'}
+}
+if($ForBootstrap){
+    if($Mode -ne 'Offline'){throw 'Offline bootstrap requires the existing JVM to be stopped'}
+    $current=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
+    $caller=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$current.ParentProcessId)
+    if(!$caller -or $caller.Name -ine 'node.exe' -or $caller.ParentProcessId -ne $wrapper.ProcessId -or
+       !$caller.CommandLine.Contains('recover-native-owner.mjs') -or !$caller.CommandLine.Contains('bootstrap-offline') -or
+       !$caller.CommandLine.Contains($RunId.ToString())){throw 'Offline bootstrap requires the actual launcher-owned operator'}
+    $capacity=Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory
+    if($capacity.AvailableMBytes -lt 768 -or ($capacity.CommitLimit-$capacity.CommittedBytes) -lt 1536MB -or
+       [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root)).AvailableFreeSpace -lt 8GB){throw 'Offline operator resource floor'}
 }
 Write-Output 'OWNED_RECOVERY_RUNTIME'

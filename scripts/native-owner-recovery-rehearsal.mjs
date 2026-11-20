@@ -6,6 +6,7 @@ import {promisify} from 'node:util';
 import {nativeLabEnvironment} from './native-keycloak-env.mjs';
 import {demand} from './native-owner-recovery-fence.mjs';
 import {checkBootstrapCounts} from './native-bootstrap-retirement.mjs';
+import {permitStoppedProvider} from './native-owner-recovery-permit.mjs';
 
 const execute=promisify(execFile);
 async function discoveryIssuer(url){
@@ -32,7 +33,7 @@ async function safeChild(args,{env=nativeLabEnvironment(),timeout=60000}={}){
 // The original Keycloak JVM and both SDK sessions must already have been observed.
 // The wrapper retains its private PostgreSQL cluster through exactly this handoff.
 export async function rehearseOwnerSessionRecovery({fixture,root,runId,operatorPath,phaseTool,
-    stopOwnedJava,check,capacity,wrapperActive,revalidateOperator,staleClient}){
+    stopOwnedJava,check,capacity,expectedWrapperPid,wrapperActive,revalidateOperator,staleClient}){
     const copy=await fixture.stageLostOwnerCopy();
     const {database,providerBefore,...expected}=copy;
     const input=join(dirname(database),'recovery-input.json');
@@ -45,15 +46,15 @@ export async function rehearseOwnerSessionRecovery({fixture,root,runId,operatorP
         audit.epoch!==audit.previousEpoch&&Number.isSafeInteger(audit.auditEventId)&&audit.auditEventId>0&&
         Number.isSafeInteger(audit.revokedDevices)&&audit.revokedDevices>0&&Number.isSafeInteger(audit.retiredEnrollments)&&
         audit.retiredEnrollments>=0&&audit.activeDevices===0&&audit.pendingEnrollments===0,'RECOVERY_OPERATOR_FENCE_UNCONFIRMED');
-    await capacity();
     await fixture.requestOfflineRecovery(audit.auditEventId);
     check('OWNER-RECOVERY-AGENCY-FENCED',true,{revokedDevices:audit.revokedDevices,activeDevices:0,
         retiredEnrollments:audit.retiredEnrollments,pendingEnrollments:0,epochChanged:true,matchedStoredOwner:true,
         persistedUserSessions:providerBefore.userSessions,persistedClientSessions:providerBefore.clientSessions});
-    await stopOwnedJava();
+    const startupDeadline=Date.now()+500000;
+    const readPermit=await permitStoppedProvider({root,runId,auditEventId:audit.auditEventId,
+        expectedWrapperPid,stopOwnedJava,wrapperActive,capacity,deadline:startupDeadline});
     const ready=join(root,'owner-recovery','offline-admin-created.json');
     const discovery=fixture.issuer+'/.well-known/openid-configuration';
-    const startupDeadline=Date.now()+500000;
     let restarted=false;
     while(Date.now()<startupDeadline){
         demand(wrapperActive(),'RECOVERY_WRAPPER_STOPPED');
@@ -67,12 +68,13 @@ export async function rehearseOwnerSessionRecovery({fixture,root,runId,operatorP
     demand(restarted,'RECOVERY_PROVIDER_RESTART_UNCONFIRMED');
     const phase=mode=>safeChild([phaseTool,mode,root,runId,String(audit.auditEventId)]);
     try{
+        const offlinePermit=readPermit();
         const result=await phase('revoke-sessions');
         demand(result.status==='OWNER_SESSIONS_REVOKED'&&result.before?.userSessions===providerBefore.userSessions&&
             result.before.clientSessions===providerBefore.clientSessions&&
             result.counts?.userSessions===0&&result.counts.clientSessions===0&&result.counts.owner===1&&
             result.counts.ownerOtp===1&&result.counts.ownerPasswords===1,'RECOVERY_LIVE_SESSION_REVOCATION_UNCONFIRMED');
-        check('OWNER-RECOVERY-SESSIONS-REVOKED',true,{before:result.before,after:result.counts,offlineTemporaryAdminUsed:true});
+        check('OWNER-RECOVERY-SESSIONS-REVOKED',true,{before:result.before,after:result.counts,offlineTemporaryAdminUsed:true,offlinePermit});
         const stale=await staleClient();
         const end=stale.events.at(-1);
         demand(stale.code===1&&!stale.timedOut&&!stale.spawnError&&JSON.stringify(stale.providerTokenStatuses)==='[400]'&&

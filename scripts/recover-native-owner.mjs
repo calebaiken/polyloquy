@@ -11,6 +11,7 @@ import {withStoppedRecoveryFence,demand,uuidPattern} from './native-owner-recove
 import {recoverySessionProvider} from './native-owner-recovery-provider.mjs';
 import {revokeOwnerSessions} from './native-owner-sessions.mjs';
 import {checkBootstrapCounts} from './native-bootstrap-retirement.mjs';
+import {verifyOfflineCaller} from './native-owner-recovery-permit.mjs';
 
 const exec=promisify(execFile);
 const scripts=dirname(fileURLToPath(import.meta.url));
@@ -48,7 +49,10 @@ async function main(){
     const folder=join(root,'owner-recovery');
     const db=join(folder,'agency','forum.sqlite');
     const conditions=['-RuntimeRoot',root,'-RunId',runId];
-    const verifyProcess=()=>powershell('native-owner-recovery-runtime.ps1',[...conditions,'-Mode',mode==='bootstrap-offline'?'Offline':'Online'],
+    const offlineCaller=fresh=>verifyOfflineCaller({root,runId,recoveryId:scope.recoveryId,auditEventId:Number(eventText),callerPid:process.ppid,checkFresh:fresh});
+    const challenge=mode==='bootstrap-offline'?offlineCaller(true):null;
+    const verifyProcess=()=>powershell('native-owner-recovery-runtime.ps1',[...conditions,'-Mode',mode==='bootstrap-offline'?'Offline':'Online',
+        ...(mode==='bootstrap-offline'?['-ForBootstrap']:[])],
         'OWNED_RECOVERY_RUNTIME');
     await verifyProcess();
     demand(realpathSync(folder)===folder&&realpathSync(dirname(db))===dirname(db),'RECOVERY_STAGED_PATH');
@@ -76,8 +80,9 @@ async function main(){
             const secret=randomBytes(32).toString('hex');
             await verifyProcess();
             stillFenced();
+            demand(offlineCaller(false)===challenge,'RECOVERY_OFFLINE_HANDOFF_CHANGED');
             save(secretFile,{...expected,password:secret});
-            await powershell('native-owner-recovery-command.ps1',[...conditions,'-RecoveryId',scope.recoveryId],
+            await powershell('native-owner-recovery-command.ps1',[...conditions,'-RecoveryId',scope.recoveryId,'-AuditEventId',eventText],
                 'RECOVERY_COMMAND_FINISHED',{POLYLOQUY_FIXTURE_RECOVERY_SECRET:secret},275000);
             demand(offlineRowsMatch(await pg.recoveryOfflineControls(scope.recoveryId),true),'RECOVERY_TEMPORARY_AUTHORITY_UNCONFIRMED');
             save(ready,{...expected,result:'CONFIRMED_FROM_PROVIDER'});

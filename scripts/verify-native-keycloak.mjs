@@ -342,6 +342,8 @@ try {
         'scripts/native-owner-recovery-command.ps1','scripts/recover-native-owner.mjs','scripts/native-owner-sessions.mjs',
         'scripts/native-owner-recovery-rehearsal.mjs','scripts/native-recovery-operator-correspondence.mjs',
         'tests/native-recovery-operator-correspondence.test.mjs','tests/native-owner-recovery.test.mjs');
+    if(recoverOwner)files.push('scripts/native-owner-recovery-permit.mjs','scripts/native-owner-recovery-permit.ps1',
+        'tests/native-owner-recovery-permit.test.mjs','tests/native-owner-recovery-permit.test.ps1');
     files.push('node_modules/jose/package.json');
     function freezeJose(dir) {
         for (const entry of readdirSync(join(app,dir),{withFileTypes:true})) {
@@ -544,9 +546,10 @@ try {
                 const {rehearseOwnerSessionRecovery}=await import('./native-owner-recovery-rehearsal.mjs');
                 await rehearseOwnerSessionRecovery({fixture,root:runtimeRoot,runId,operatorPath:recoveryOperator.operatorPath,
                     revalidateOperator:()=>recoveryOperator.revalidate(),phaseTool:join(app,'scripts/recover-native-owner.mjs'),
-                    stopOwnedJava,check,capacity:()=>resource('provider_offline_recovery',policy.provider),
+                    stopOwnedJava,expectedWrapperPid:wrapper.child.pid,check,capacity:()=>resource('provider_offline_recovery',policy.provider),
                     staleClient:()=>phase('A','restore','recovery-revoked-client',false),
-                    wrapperActive:()=>children.has(wrapper.child)&&!existsSync(cancellationFile)});
+                    wrapperActive:()=>children.has(wrapper.child)&&wrapper.child.exitCode===null&&
+                        wrapper.child.signalCode===null&&!existsSync(cancellationFile)});
             }
         } else {
         const first = await phase('A', 'login', 'login-A');
@@ -706,6 +709,19 @@ finally {
             }
             save();
         }
+    }
+    if(recoverOwner&&runtimeRoot&&existsSync(join(runtimeRoot,'owner-recovery'))){
+        try{
+            const {authorityDisposition}=await import('./native-owner-recovery-permit.mjs');
+            const path=join(runtimeRoot,'owner-recovery');
+            const disposition=authorityDisposition({authorityIntent:existsSync(join(path,'temporary-operator.json')),
+                creationConfirmed:existsSync(join(path,'offline-admin-created.json')),
+                retirementConfirmed:report.cases.some(row=>row.id==='OWNER-RECOVERY-AUTHORITY-RETIRED'&&row.result==='PASS'),
+                isolatedProcessesClosed:report.ownedProcessesClosed===true});
+            report.recoveryAuthorityDisposition=disposition;
+            writeFileSync(join(path,'authority-disposition.json'),JSON.stringify(disposition)+'\n',{flag:'wx',mode:0o600});
+            if(disposition.status==='TEMPORARY_AUTHORITY_UNCONFIRMED_RETAINED')process.exitCode=1;
+        }catch{report.authorityDispositionUnconfirmed=true;process.exitCode=1;}
     }
     report.fixtureSetupAttempted = fixtureSetupAttempted;
     report.cleanup = !wrapper ? 'NO_PROVIDER_SPAWNED' : !fixtureSetupAttempted

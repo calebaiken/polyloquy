@@ -1,14 +1,25 @@
 # The parent has the stopped-agency lock and has proved the dedicated database idle.
 param([Parameter(Mandatory=$true)][string]$RuntimeRoot,[Parameter(Mandatory=$true)][Guid]$RunId,
-      [Parameter(Mandatory=$true)][Guid]$RecoveryId)
+      [Parameter(Mandatory=$true)][Guid]$RecoveryId,[Parameter(Mandatory=$true)][long]$AuditEventId)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath $RuntimeRoot).Path
 $me=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
 $parent=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$me.ParentProcessId)
+$owner=Get-Content -Raw -LiteralPath (Join-Path $root 'native-launcher-owner.json')|ConvertFrom-Json
 $agencyLock=Join-Path $root 'owner-recovery/agency/forum.sqlite.lock'
 if(-not $parent -or $parent.Name -ine 'node.exe' -or -not $parent.CommandLine.Contains('recover-native-owner.mjs') -or
+   $parent.ParentProcessId -ne $owner.wrapperPid -or $owner.nativeRunId -cne $RunId.ToString() -or
    -not $parent.CommandLine.Contains('bootstrap-offline') -or -not $parent.CommandLine.Contains($RunId.ToString()) -or
    (Get-Content -LiteralPath $agencyLock -Raw).Trim() -cne $parent.ProcessId.ToString()){throw 'guarded stopped-agency parent required'}
+. (Join-Path $PSScriptRoot 'native-owner-recovery-permit.ps1')
+$dir=Join-Path $root 'owner-recovery'
+$witness=Get-Content -Raw -LiteralPath (Join-Path $dir 'stopped-provider.json')|ConvertFrom-Json
+$consumed=Get-Content -Raw -LiteralPath (Join-Path $dir 'offline-permit-consumed.json')|ConvertFrom-Json
+if($witness.runId -cne $RunId.ToString() -or $witness.recoveryId -cne $RecoveryId.ToString() -or
+   $witness.auditEventId -ne $AuditEventId -or $witness.wrapperPid -ne $parent.ParentProcessId -or
+   (Test-Path -LiteralPath (Join-Path $dir 'offline-permit.json'))){throw 'offline bootstrap permit binding required'}
+# The wrapper consumed the permit at startup. This process measures its own floor immediately before the JVM.
+Assert-NativeRecoveryGrant $consumed $witness $consumed.issuedMs
 $os=& (Join-Path $PSScriptRoot 'native-owner-recovery-runtime.ps1') -RuntimeRoot $root -RunId $RunId -Mode Offline
 if($os -cne 'OWNED_RECOVERY_RUNTIME'){throw 'unbound recovery runtime'}
 $purpose=Get-Content -LiteralPath (Join-Path $root 'native-owner-recovery-intent.json') -Raw|ConvertFrom-Json
