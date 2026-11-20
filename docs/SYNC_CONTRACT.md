@@ -18,6 +18,8 @@ Future persistent cache keys must include **agency ID + restore/reset epoch + ac
 
 The server publishes each committed batch in cursor order. A task projection that commits a result during delivery queues its notifications behind the older events. Live frames carry the payload saved for their own cursor even when execution code updates the same object later in the transaction.
 
+The server sends a heartbeat comment every 15 seconds. The native client closes a live response after 45 seconds without incoming bytes. The existing reconnect path marks the view disconnected and requests a fresh snapshot with backoff. Heartbeat comments and partial bytes renew the timer. Only complete, validated events advance the cursor.
+
 The shared client keeps recently read discussions and room navigation in memory for the current connection. Readings are marked stale during a disconnect or a scope change until a fresh snapshot arrives. If the selected scope is unavailable, the client discards the cached reading and returns to the directory. Browsing an offline discussion never submits its draft.
 
 ### Implemented local JSON catch-up

@@ -106,6 +106,76 @@ void main() {
     }
   });
 
+  test(
+    'event heartbeats keep a connection live until its response goes silent',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final connected = Completer<HttpResponse>();
+      final listener = server.listen((request) async {
+        final response = request.response;
+        if (request.uri.path == '/api/events') {
+          response.bufferOutput = false;
+          response.headers.contentType = ContentType('text', 'event-stream');
+          response.done.catchError((Object _) {});
+          response.write(
+            'id: 1\ndata: {"id":1,"roomId":"room","type":"ready"}\n\n',
+          );
+          await response.flush();
+          connected.complete(response);
+        } else {
+          response.headers.contentType = ContentType.json;
+          response.write(jsonEncode({'ok': true}));
+          await response.close();
+        }
+      });
+      final api = AgencyApi('http://127.0.0.1:${server.port}');
+      final events = StreamIterator(
+        api.events('room', 0, idleTimeout: const Duration(seconds: 1)),
+      );
+      try {
+        expect(
+          await events.moveNext().timeout(const Duration(seconds: 5)),
+          isTrue,
+        );
+        expect(events.current, 1);
+        final response = await connected.future;
+        final next = expectLater(
+          events.moveNext().timeout(const Duration(seconds: 5)),
+          completion(isTrue),
+        );
+        // Heartbeats span more than one idle period without making a new event.
+        for (var count = 0; count < 6; count++) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          response.write(': heartbeat\n\n');
+          await response.flush();
+        }
+        response.write(
+          'id: 2\ndata: {"id":2,"roomId":"room","type":"next"}\n\n',
+        );
+        await response.flush();
+        await next;
+        expect(events.current, 2);
+
+        await expectLater(
+          events.moveNext().timeout(const Duration(seconds: 5)),
+          throwsA(
+            isA<AgencyException>().having(
+              (error) => error.message,
+              'message',
+              'Live event stream is idle',
+            ),
+          ),
+        );
+        expect(await api.request('/api/health'), {'ok': true});
+      } finally {
+        await events.cancel();
+        api.close();
+        await server.close(force: true);
+        await listener.cancel();
+      }
+    },
+  );
+
   test('event byte limits reject an unterminated line before line decoding can grow without bound', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final listener = server.listen((request) async {
@@ -318,7 +388,8 @@ void main() {
       final streamEvent = mobile
           .events(roomId, before['eventCursor'] as int)
           .first;
-      const prompt = 'Verify shared native transport without live model billing';
+      const prompt =
+          'Verify shared native transport without live model billing';
       workspace.selectAgent(agent['id'] as String);
       workspace.setDraft(prompt);
       expect(workspace.canSubmit, isTrue);
@@ -327,7 +398,10 @@ void main() {
       expect(workspace.notice, startsWith('Run admitted.'));
       expect(workspace.hasPendingSubmission, isFalse);
       expect(workspace.draft, isEmpty);
-      final admitted = await desktop.snapshot(roomId: roomId, threadId: threadId);
+      final admitted = await desktop.snapshot(
+        roomId: roomId,
+        threadId: threadId,
+      );
       final run = rows(admitted, 'runs').single;
       expect(run['requestKey'], matches(RegExp(r'^[0-9a-f]{40}$')));
       expect(run['state'], anyOf('queued', 'running'));

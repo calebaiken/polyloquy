@@ -9,6 +9,8 @@ import 'session_authorization.dart';
 typedef Json = Map<String, dynamic>;
 
 final _approvalDigest = RegExp(r'^[0-9a-f]{64}$');
+// The agency sends a heartbeat every 15 seconds.
+const _eventIdleTimeout = Duration(seconds: 45);
 
 bool isApprovalDigest(Object? value) =>
     value is String && value.length == 64 && _approvalDigest.hasMatch(value);
@@ -392,7 +394,11 @@ class AgencyApi {
 
   /// Existing durable room events are invalidation signals; always upsert snapshots,
   /// never concatenate accumulated text or dispatch from an event/model response.
-  Stream<int> events(String roomId, int after) {
+  Stream<int> events(
+    String roomId,
+    int after, {
+    Duration idleTimeout = _eventIdleTimeout,
+  }) {
     final connection = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     StreamSubscription<int>? upstream;
@@ -428,6 +434,7 @@ class AgencyApi {
               connection,
               roomId,
               after,
+              idleTimeout,
               canceled.future,
               () => stopping,
             ).listen(
@@ -455,6 +462,7 @@ class AgencyApi {
     HttpClient connection,
     String roomId,
     int after,
+    Duration idleTimeout,
     Future<void> canceled,
     bool Function() isStopped,
   ) async* {
@@ -503,7 +511,16 @@ class AgencyApi {
       var frame = '';
       var rawFrameBytes = 0, rawLineBytes = 0;
       var previousCarriageReturn = false;
-      final bounded = response.transform(
+      // Heartbeat comments and chunks of an in-progress frame both show
+      // transport activity. Neither advances the cursor on its own.
+      final active = response.timeout(
+        idleTimeout,
+        onTimeout: (sink) {
+          sink.addError(const AgencyException('Live event stream is idle'));
+          sink.close();
+        },
+      );
+      final bounded = active.transform(
         StreamTransformer<List<int>, List<int>>.fromHandlers(
           handleData: (chunk, sink) {
             for (final byte in chunk) {
