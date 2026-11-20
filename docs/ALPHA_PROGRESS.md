@@ -12,6 +12,12 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Production listener and runtime recovery, November 19, 2026
+
+The production entry point binds the loopback listener before reconciling task projections and starting the scheduler. A failed bind closes the application and releases the SQLite ownership lock. On Windows, a real occupied-port test preserved the existing listener, queued run, task projection, usage and events. A successful restart recovered the interrupted run. Retrying its request returned the same run without another inference.
+
+Strict TypeScript, the server build, and all 266 backend tests passed. The source and compiled entry each passed the focused Windows startup tests, including connection shutdown with an open event stream. The unchanged client passed all 23 focused Flutter cases against the newly emitted integrated server. The termination test called the registered handlers through a child-process bridge. Linux service supervision and isolated Linux deployment remain open.
+
 ### Ordered agency events and offline discussion reading, November 19, 2026
 
 The Windows integration at `35d1afd` matches live event order and payloads to durable replay. Before the fix, two live test clients missed four committed events during task activation and completion. Both clients now receive the entire ordered replay sequence while the task uses one mock invocation. A separate transaction test confirms that later changes to a payload cannot change the earlier event.
