@@ -16,6 +16,8 @@ The reported case `OWNER-RECOVERY-AUTHORITY-RETIRED` explicitly records `replace
 
 ### Interrupted runs
 
+While the launcher awaits a PostgreSQL or Keycloak startup permit, the verifier can sample capacity again after a low reading. It issues a permit only on a fresh reading that meets every existing floor. Each sample must fit the original ten-second permit lifetime and the phase and total startup deadlines. A changed journal, wrapper exit or cancellation ends the request. The additive v16 preparation script takes the independently verified local v15 freeze and refusal-summary hashes as inputs. Its `--check-only` mode calculates the overlay without writing files or starting a provider.
+
 Private journals record intent before an administrative write. A repeated session-revocation phase can confirm independent zero counts after an interrupted response. Positive remaining rows produce an unresolved outcome and prevent a second logout request. An existing agency lock, partially copied destination, unexpected owner, another administrator, mismatched recovery epoch, unexpected factor, resource refusal or unverifiable process binding prevents a passing result. Process shutdown, local credential-target readback and source drift are recorded separately.
 
 Keycloak documents the offline temporary-administrator operation, the stopped-node requirement and temporary-account retirement. Its versioned REST API documents per-user logout. [Keycloak administrator recovery](https://www.keycloak.org/server/bootstrap-admin-recovery) · [Keycloak 26.8.2 Admin REST API](https://www.keycloak.org/docs-api/26.8.2/rest-api/index.html)

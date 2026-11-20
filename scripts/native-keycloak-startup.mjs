@@ -4,6 +4,30 @@ const keys=(value,allowed)=>value&&typeof value==='object'&&!Array.isArray(value
 const names=['prepare','postgres','identity'];
 export const nativeStartupLimits=Object.freeze({prepareSeconds:300,postgresSeconds:120,identitySeconds:240,totalSeconds:660});
 export const startupPermitMaxAgeMs=10000;
+// Recheck a fluctuating measurement only during the original, still-owned permit request.
+// A sample that completes after expiry cannot authorize a permit.
+export async function waitForNativeStartupPermit({budget,sequence,journalSha256,now,assertCurrent,sample,pause}){
+ const state=budget.tick(now());
+ ensure(state.sequence===sequence&&state.needsPermit,'STARTUP_PERMIT_ORDER');
+ const deadline=Math.min(state.deadlineAtMs,budget.startedAtMs+state.phaseStartedMs+startupPermitMaxAgeMs);
+ for(;;){
+  assertCurrent();
+  const begin=now();
+  budget.tick(begin);
+  ensure(begin<deadline,'STARTUP_PERMIT_EXPIRED');
+  try{await sample();}
+  catch(error){
+   if(error?.message!=='RESOURCE_FLOOR_REFUSED')throw error;
+   const after=now();
+   budget.tick(after);
+   if(after>=deadline)throw error;
+   await pause(Math.min(500,deadline-after));
+   continue;
+  }
+  assertCurrent();
+  return budget.grant(sequence,now(),journalSha256);
+ }
+}
 export class NativeStartupBudget {
  #history=[];#permits=new Set();#lastNow;
  constructor({runId,wrapperPid,startedAtMs,limits=nativeStartupLimits}){

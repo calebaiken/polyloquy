@@ -13,7 +13,7 @@ import { nativeKeycloakPolicy as policy } from './native-keycloak-policy.mjs';
 import { validateNativeLabFrame, validateRefreshAckPhase } from './native-keycloak-frames.mjs';
 import { nativeLabEnvironment } from './native-keycloak-env.mjs';
 import {validateBackendCorrespondence,validateCompiledProbeReceipt,inspectFrozenFiles} from './native-keycloak-correspondence.mjs';
-import {NativeStartupBudget} from './native-keycloak-startup.mjs';
+import {NativeStartupBudget,waitForNativeStartupPermit} from './native-keycloak-startup.mjs';
 import {checkOwnerLogin} from './native-bootstrap-retirement.mjs';
 const exec = promisify(execFile), app = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // Quarkus request path excludes query parameters from the dedicated identity log.
@@ -448,8 +448,14 @@ try {
                             const state=startup.observe(frame,performance.now());
                             if(report.startup.observations.at(-1)?.sequence!==state.sequence){report.startup.observations.push({...state,observedAtMs:performance.now()});save();}
                             if(state.needsPermit){
-                                await resource('provider_'+state.phase,policy.provider);
-                                const permit=startup.grant(state.sequence,performance.now(),sha(phasePath)),permitPath=join(folder,'startup-permit-'+state.sequence+'.json');
+                                const journalSha256=sha(phasePath);
+                                const permit=await waitForNativeStartupPermit({budget:startup,sequence:state.sequence,journalSha256,
+                                    now:()=>performance.now(),pause:delay,sample:()=>resource('provider_'+state.phase,policy.provider),
+                                    assertCurrent:()=>{ensure(!existsSync(cancellationFile)&&children.has(wrapper.child)&&
+                                        wrapper.child.exitCode===null&&wrapper.child.signalCode===null,'OWNED_RUN_CANCELLED');
+                                        ensure(sha(phasePath)===journalSha256&&JSON.stringify(liveJson(phasePath))===JSON.stringify(frame),
+                                            'STARTUP_JOURNAL_CHANGED_DURING_ADMISSION');}});
+                                const permitPath=join(folder,'startup-permit-'+state.sequence+'.json');
                                 ensure(!existsSync(permitPath),'STARTUP_PERMIT_ALREADY_EXISTS');
                                 writeFileSync(permitPath+'.tmp',JSON.stringify(permit));renameSync(permitPath+'.tmp',permitPath);
                                 report.startup.permits.push({sequence:state.sequence,resourceIndex:report.resources.length-1,issuedAtMs:performance.now()});save();
