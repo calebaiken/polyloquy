@@ -27,6 +27,27 @@ node scripts/export-native-setup.mjs native-setup-input.json
 
 The helper opens a read-only, consistent SQLite snapshot, requires the current schema and active current-epoch grant, and derives owner/agency/account/workspace/issuer/client identifiers from that database. It performs no migration or grant mutation. SQLite may maintain auxiliary WAL metadata during reads. Its output is a bounded public setup record, containing no bearer, refresh, introspection or provider secret. Deliver it through a trusted operator channel and paste it into the app's **Private agency setup** field. Configuration authenticity matters: the app trusts the selected agency origin and exact issuer/owner tuple, rather than discovering identity from a token. Production setup accepts HTTPS agency/issuer URLs only. Test-only HTTP injection exists in isolated fixture constructors, without a CLI/environment/configuration switch.
 
+### Check the private HTTPS endpoints before sign-in
+
+On the client machine, save the public setup record supplied by the operator as `setup.json`. From the repository root, run the following with Node 24 in the Windows profile that will use the app.
+
+```text
+node --use-system-ca scripts/check-private-https.mjs setup.json
+```
+
+The command makes three credential-free HTTPS GET requests. An agency running in OIDC mode should record one ordinary anonymous denial. The next two requests check the configured issuer’s discovery document and public signing keys. The command applies normal hostname validation and includes the profile’s system CA trust. It follows no redirects and has a 15-second network deadline. Its one-line JSON result identifies the stage and omits setup values and response bodies. [Node certificate trust](https://nodejs.org/api/cli.html#--use-system-ca) · [Keycloak endpoints](https://www.keycloak.org/securing-apps/oidc-layers)
+
+| Result stage | What to check |
+| --- | --- |
+| `environment` | Use the command above in a shell with standard Node and TLS settings. Extra CA files, TLS verification overrides and debug or preload options can change what the check observes. |
+| `input` | Use the exported native setup JSON, including the exact platform and registered callback. |
+| `agency` | Check certificate trust, hostname, routing and OIDC mode. The agency must return its authentication-required JSON with HTTP 401 at `/api/session`. |
+| `discovery` | Check issuer TLS, routing, the exact realm and endpoint URLs, and advertised S256 and RS256 support. |
+| `jwks` | Check the realm’s signing-key endpoint, its certificate, and its public RSA signing keys. |
+| `complete` | The anonymous agency response and public issuer metadata passed. Continue with browser sign-in to test the actual installation grant, owner identity, MFA and session binding. |
+
+A failed network stage can also report `certificate`, `connection` or `timeout`. Inspect the named stage’s certificate and hostname, network reachability, or service availability respectively. A stage failure without a transport reason can indicate an unexpected HTTP response or metadata that disagrees with the setup.
+
 Choose **Sign in with browser**. The client requires authorization code with S256, state/nonce, exact callback, fixed issuer/endpoints, RS256, the exact owner and installation, API audience and MFA assurance. It verifies the authenticated agency session's agency/epoch/account/workspace binding before storing an active session. Provider keys and confidential server introspection credentials stay on the server.
 
 ## Enroll a new installation
