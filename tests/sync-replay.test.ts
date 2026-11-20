@@ -80,6 +80,57 @@ test('catch-up rejects invalid or future cursors and retains the local Host/Orig
   }finally{await app.close();assert.ok(resolve(root).startsWith(resolve(tmpdir())+sep));rmSync(root,{recursive:true,force:true});}
 });
 
+test('snapshot, replay and SSE negotiate one synchronization version before allocating a stream', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'polyloquy-replay-'));
+  const { app, store } = await createApp({ dbPath: ':memory:', workspaceRoot: root, startScheduler: false });
+  const abort = new AbortController();
+  try {
+    const room: Room = { id: randomUUID(), name: 'Versioned scope', context: '', createdAt: new Date().toISOString() };
+    store.put('rooms', room);
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(7000)]);
+    const snapshot = `${origin}/api/state?roomId=${room.id}`;
+    const replay = `${origin}/api/events/replay?roomId=${room.id}`;
+    const stream = `${origin}/api/events?roomId=${room.id}`;
+    const listeners = store.events.listenerCount('event');
+    for (const url of [snapshot, replay, stream]) {
+      for (const value of ['', '0', '01', '1.0', '1%0A', '1000000000', '1&protocolVersion=1']) {
+        const response = await fetch(`${url}&protocolVersion=${value}`, { signal });
+        assert.equal(response.status, 400, `${url} rejects protocolVersion=${value}`);
+        assert.match(response.headers.get('content-type') ?? '', /^application\/json\b/);
+        await response.json();
+      }
+      const unsupported = await fetch(`${url}&protocolVersion=2`, { signal });
+      assert.equal(unsupported.status, 406);
+      assert.deepEqual(await unsupported.json(), { error: 'Unsupported synchronization protocol version' });
+    }
+    assert.equal(store.events.listenerCount('event'), listeners);
+    assert.equal(store.cursor(), 0);
+
+    for (const url of [snapshot, replay]) {
+      const legacy = await fetch(url, { signal });
+      const negotiated = await fetch(`${url}&protocolVersion=1`, { signal });
+      assert.equal(legacy.status, 200);
+      assert.equal(negotiated.status, 200);
+      const body = await legacy.json() as { protocolVersion: number };
+      assert.equal(body.protocolVersion, 1);
+      assert.deepEqual(await negotiated.json(), body);
+    }
+    for (const query of ['', '&protocolVersion=1']) {
+      const response = await fetch(stream + query, { signal });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('x-polyloquy-sync-version'), '1');
+      assert.equal(response.headers.get('content-type'), 'text/event-stream');
+      await response.body!.cancel();
+    }
+  } finally {
+    abort.abort();
+    await app.close();
+    assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('SSE rejects the effective future cursor and accepts the fresh global snapshot cursor', async () => {
   const root = mkdtempSync(join(tmpdir(), 'polyloquy-replay-'));
   const { app, store } = await createApp({ dbPath: ':memory:', workspaceRoot: root, startScheduler: false });

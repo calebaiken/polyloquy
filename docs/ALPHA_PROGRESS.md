@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Synchronization protocol negotiation
+
+Snapshot, live events and replay accept version 1 and continue to serve earlier clients that omit the version. The server rejects an unsupported version before projecting a snapshot or opening an event stream. The updated clients retire incompatible streams and preserve the last compatible reading. The native client keeps the unsent draft and discards an in-flight snapshot if the stream rejects its version.
+
+Strict analysis, the backend and web builds, all 149 Flutter tests, and all 270 backend tests passed on the same source. One earlier full run timed out waiting for an approval button in the browser integration test. The isolated test and the subsequent full rerun passed. The failure receipt is retained.
+
+The exact Windows 0.1.11 MSI made seven unversioned requests in the installed loopback test. The versioned backend returned four snapshot markers and version 1 live headers. The installed client recovered from a stale cursor, showed the updated reading and reopened events at cursor 2. Independent readback confirmed zero writes, zero runs and clean uninstall. All 27 compiled backend files matched the tested build.
+
 ### Recovery from an ahead-of-server event cursor
 
 The server rejects a live event cursor ahead of its current head before opening a stream. The browser retires a terminal EventSource and opens a replacement after obtaining a fresh snapshot. A native regression also verified that reconnecting from the lower cursor retains an unsent draft and makes zero writes.

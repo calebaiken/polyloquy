@@ -8,6 +8,14 @@ import 'session_authorization.dart';
 
 typedef Json = Map<String, dynamic>;
 
+const _syncProtocolVersion = 1;
+const _syncVersionParameter = 'protocolVersion';
+const _syncVersionHeader = 'x-polyloquy-sync-version';
+const _unsupportedSyncVersion = AgencyException(
+  'Unsupported synchronization protocol version',
+  HttpStatus.notAcceptable,
+);
+
 final _approvalDigest = RegExp(r'^[0-9a-f]{64}$');
 // The agency sends a heartbeat every 15 seconds.
 const _eventIdleTimeout = Duration(seconds: 45);
@@ -256,15 +264,18 @@ class AgencyApi {
         const Duration(seconds: 15),
       );
       stamp?.assertCurrent();
-      if (method == 'GET' &&
-          Uri.parse(path).path == '/api/state' &&
-          const {403, 404, 409}.contains(response.statusCode)) {
-        // A proxy may return a non-JSON error page. Its denial still
-        // invalidates locally displayed readings for this scope.
-        snapshotDenial = AgencyException(
-          'The selected agency scope is unavailable.',
-          response.statusCode,
-        );
+      if (method == 'GET' && Uri.parse(path).path == '/api/state') {
+        if (response.statusCode == HttpStatus.notAcceptable) {
+          pending.abort();
+          throw _unsupportedSyncVersion;
+        }
+        if (const {403, 404, 409}.contains(response.statusCode)) {
+          // A proxy denial can invalidate local readings even without JSON.
+          snapshotDenial = AgencyException(
+            'The selected agency scope is unavailable.',
+            response.statusCode,
+          );
+        }
       }
       if (response.statusCode == 401) {
         pending.abort();
@@ -342,6 +353,7 @@ class AgencyApi {
   Future<Json> snapshot({String roomId = '', String threadId = ''}) async {
     final query = Uri(
       queryParameters: {
+        _syncVersionParameter: '$_syncProtocolVersion',
         if (roomId.isNotEmpty) 'roomId': roomId,
         if (threadId.isNotEmpty) 'threadId': threadId,
       },
@@ -351,6 +363,11 @@ class AgencyApi {
         result['eventCursor'] is! int ||
         (result['eventCursor'] as int) < 0) {
       throw const AgencyException('Invalid server snapshot');
+    }
+    final version = result[_syncVersionParameter];
+    if (result.containsKey(_syncVersionParameter) &&
+        (version is! num || version != _syncProtocolVersion)) {
+      throw _unsupportedSyncVersion;
     }
     for (final key in [
       'rooms',
@@ -480,7 +497,11 @@ class AgencyApi {
       stamp?.assertCurrent();
       final path = Uri(
         path: '/api/events',
-        queryParameters: {'roomId': roomId, 'after': '$after'},
+        queryParameters: {
+          'roomId': roomId,
+          'after': '$after',
+          _syncVersionParameter: '$_syncProtocolVersion',
+        },
       );
       final opening = connection.getUrl(origin.resolveUri(path));
       unawaited(
@@ -504,7 +525,16 @@ class AgencyApi {
         if (response.statusCode == 401 || response.statusCode == 409) {
           _authorization?.reject(response.statusCode);
         }
+        if (response.statusCode == HttpStatus.notAcceptable) {
+          throw _unsupportedSyncVersion;
+        }
         throw const AgencyException('Event stream unavailable');
+      }
+      final versions = response.headers[_syncVersionHeader];
+      if (versions != null &&
+          (versions.length != 1 || versions.single != '$_syncProtocolVersion')) {
+        pending.abort();
+        throw _unsupportedSyncVersion;
       }
       var cursor = after;
       var frameId = '';

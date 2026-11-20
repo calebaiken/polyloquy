@@ -84,9 +84,10 @@ export interface UsageRecord {
   inputTokens: number; outputTokens: number; costUsd: number; estimated: boolean; createdAt: string;
 }
 export interface AuditEvent { id: number; roomId?: string; runId?: string; type: string; data: unknown; createdAt: string }
+export const SYNC_PROTOCOL_VERSION = 1 as const;
 /** Transport-neutral catch-up page. Event IDs are ordered cursors and may contain gaps. */
 export interface ReplayPage {
-  protocolVersion: 1; roomId: string; events: AuditEvent[];
+  protocolVersion: typeof SYNC_PROTOCOL_VERSION; roomId: string; events: AuditEvent[];
   nextCursor: number; headCursor: number; hasMore: boolean;
 }
 export interface Artifact { id: string; roomId: string; runId: string; name: string; content: string; createdAt: string }

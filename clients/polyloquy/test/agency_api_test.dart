@@ -22,6 +22,124 @@ void main() {
     api.close();
   });
 
+  test('sync advertises v1 and accepts legacy or negotiated responses', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final requests = <({String method, Uri uri})>[];
+    var declaresSnapshotVersion = false;
+    Object? snapshotVersion;
+    var streamVersions = <String>[];
+    var streamStatus = HttpStatus.ok;
+    var snapshotStatus = HttpStatus.ok;
+    final snapshot = {
+      'eventCursor': 9,
+      for (final key in [
+        'rooms',
+        'threads',
+        'agents',
+        'messages',
+        'runs',
+        'models',
+        'approvals',
+        'artifacts',
+      ])
+        key: [],
+    };
+    final listener = server.listen((request) async {
+      requests.add((method: request.method, uri: request.uri));
+      final response = request.response;
+      if (request.uri.path == '/api/events') {
+        response.statusCode = streamStatus;
+        response.headers.contentType = ContentType('text', 'event-stream');
+        for (final version in streamVersions) {
+          response.headers.add('X-Polyloquy-Sync-Version', version);
+        }
+        response.write(
+          'id: 10\ndata: {"id":10,"roomId":"room","type":"run.updated"}\n\n',
+        );
+      } else if (snapshotStatus == HttpStatus.notAcceptable) {
+        response.statusCode = snapshotStatus;
+        response.headers.contentType = ContentType.html;
+        response.write('<html>Unsupported response</html>');
+      } else {
+        response.headers.contentType = ContentType.json;
+        response.write(
+          jsonEncode({
+            ...snapshot,
+            if (declaresSnapshotVersion) 'protocolVersion': snapshotVersion,
+          }),
+        );
+      }
+      await response.close();
+    });
+
+    final api = AgencyApi('http://127.0.0.1:${server.port}');
+    final unsupported = throwsA(
+      isA<AgencyException>()
+          .having((error) => error.status, 'status', HttpStatus.notAcceptable)
+          .having(
+            (error) => error.message,
+            'message',
+            'Unsupported synchronization protocol version',
+          ),
+    );
+    try {
+      Future<Json> readSnapshot() => api.snapshot(roomId: 'room', threadId: 't');
+      expect(await readSnapshot(), snapshot);
+      declaresSnapshotVersion = true;
+      snapshotVersion = 1;
+      expect(await readSnapshot(), {...snapshot, 'protocolVersion': 1});
+      snapshotVersion = 1.0;
+      expect(await readSnapshot(), {...snapshot, 'protocolVersion': 1.0});
+      for (final version in [null, '1', 1.5, 2]) {
+        snapshotVersion = version;
+        await expectLater(readSnapshot(), unsupported);
+      }
+      snapshotStatus = HttpStatus.notAcceptable;
+      await expectLater(readSnapshot(), unsupported);
+
+      for (final versions in const <List<String>>[[], ['1']]) {
+        streamVersions = versions;
+        expect(await api.events('room', 9).toList(), [10]);
+      }
+      for (final versions in const [
+        ['2'],
+        ['01'],
+        ['1', '1'],
+      ]) {
+        streamVersions = versions;
+        final received = <int>[];
+        await expectLater(
+          api.events('room', 9).map((event) {
+            received.add(event);
+            return event;
+          }).toList(),
+          unsupported,
+        );
+        expect(received, isEmpty);
+      }
+      streamStatus = HttpStatus.notAcceptable;
+      streamVersions = ['1'];
+      await expectLater(api.events('room', 9).toList(), unsupported);
+
+      expect(requests, hasLength(14));
+      for (final request in requests) {
+        expect(request.method, 'GET');
+        expect(request.uri.queryParametersAll['protocolVersion'], ['1']);
+        expect(request.uri.queryParameters['roomId'], 'room');
+        if (request.uri.path == '/api/state') {
+          expect(request.uri.queryParameters['threadId'], 't');
+        } else {
+          expect(request.uri.path, '/api/events');
+          expect(request.uri.queryParameters['after'], '9');
+        }
+      }
+    } finally {
+      api.close();
+      await server.close(force: true);
+      await listener.cancel();
+    }
+  });
+
   test('snapshot and stream reject foreign scope and malformed frames without mutation', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final listener = server.listen((request) async {

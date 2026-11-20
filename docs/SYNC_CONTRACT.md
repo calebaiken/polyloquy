@@ -10,7 +10,15 @@ Future persistent cache keys must include **agency ID + restore/reset epoch + ac
 
 ## Snapshot and event protocol
 
-1. After future authentication/binding validation, fetch an authorized snapshot with an event watermark. Current `/api/state` returns authoritative room/thread data and `eventCursor` through the single database owner. Snapshot construction and its watermark contain no asynchronous yield; distributed workers will require an explicit transactional snapshot contract.
+### Version negotiation
+
+Snapshot, live event and JSON replay requests accept the optional query parameter `protocolVersion=1`. An omitted parameter selects the original version 1 contract. Supply one canonical positive decimal version of up to nine ASCII digits. Malformed or repeated values receive HTTP 400. A well-formed unsupported version receives HTTP 406 before a response is projected or a stream is opened.
+
+Snapshot and replay JSON include the numeric marker `protocolVersion: 1`. Live event responses include `X-Polyloquy-Sync-Version: 1`. Updated native and browser clients request version 1 when loading a snapshot and opening events. A snapshot without the marker follows the approved legacy version 1 path. An explicit mismatch stops the stream, leaves the last compatible reading and draft available, and reports the incompatibility. An explicit refresh can retry version 1. Native clients check the live response header before consuming frames. Serve snapshot and live routes under the same version policy. Browser EventSource cannot expose a rejection status, so it backs off and obtains a fresh snapshot after a terminal stream error.
+
+### Applying snapshots and events
+
+1. After any required authentication and binding validation, fetch an authorized snapshot with an event watermark. Current `/api/state` returns authoritative room/thread data and `eventCursor` through the single database owner. Snapshot construction and its watermark contain no asynchronous yield. Distributed workers will require an explicit transactional snapshot contract.
 2. Subscribe to the existing room-scoped SSE stream after that cursor. Current streams send full accumulated message updates, not append-only text deltas. Upsert by entity ID and server revision; never concatenate replayed partial text.
 3. Catch up through SSE replay or bounded JSON pages. Event IDs strictly increase globally and may contain gaps within a room. Timestamps are display metadata, not ordering authority. Clients must not require adjacent IDs.
 4. Persist a cursor only after its corresponding state/cache update succeeds. Ignore already applied IDs, reject out-of-scope events and never advance from a malformed frame. Unknown future event types should trigger a scoped snapshot refresh rather than speculative state mutation.
@@ -56,4 +64,4 @@ The new page is bounded by row count, not a strict serialized-byte budget. Event
 
 ## Production gates
 
-Before remote use: versioned API negotiation, persistent agency/epoch identity, per-resource and stream authorization, device credential rotation/revocation, cache confidentiality/cleanup, idempotency for every queueable write, approval replay tests and secure attachment transfer. Before multi-process scheduling: leases/fencing and crash/accounting exercises. Before native acceptance: Windows and iPhone tests against the same separate server, including both clients closed during execution.
+Before remote use, verify the deployed synchronization negotiation, persistent agency/epoch identity, per-resource and stream authorization, device credential rotation and revocation, cache confidentiality and cleanup, idempotency for every queueable write, approval replay tests and secure attachment transfer. Multi-process scheduling requires leases, fencing, crash recovery and accounting exercises. Native acceptance requires Windows and iPhone tests against the same separate server, including both clients closed during execution.

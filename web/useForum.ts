@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, emptyState, parseEvent, statePath } from './api.js';
+import { SYNC_PROTOCOL_VERSION } from '../shared/types.js';
+import { api, ApiError, emptyState, parseEvent, statePath } from './api.js';
 import type { ForumState } from './api.js';
 
 const eventTypes = ['run.updated', 'job.updated', 'message.updated', 'approval.updated', 'artifact.created', 'usage.recorded', 'room.created', 'thread.created', 'agent.created', 'agent.updated'];
@@ -44,12 +45,21 @@ export function useForum(roomId: string, threadId: string) {
       const ownVersion = ++version;
       controller = new AbortController();
       try {
-        const next = await api<ForumState>(statePath(roomId, threadId), undefined, 'GET', controller.signal);
+        const payload = await api<unknown>(statePath(roomId, threadId), undefined, 'GET', controller.signal);
         if (!alive || ownVersion !== version) return;
+        if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+          throw new Error('Invalid server snapshot');
+        }
+        if ('protocolVersion' in payload && payload.protocolVersion !== SYNC_PROTOCOL_VERSION) {
+          throw new ApiError('Unsupported synchronization protocol version', 406);
+        }
+        const next = payload as ForumState;
         setState({ ...emptyState, ...next });
         setError('');
         if (roomId && !source) {
-          const query = new URLSearchParams({ roomId, after: String(next.eventCursor ?? 0) });
+          const query = new URLSearchParams({
+            roomId, after: String(next.eventCursor ?? 0), protocolVersion: String(SYNC_PROTOCOL_VERSION),
+          });
           const current = new EventSource(`/api/events?${query.toString()}`);
           source = current;
           const changed = (event: MessageEvent<string>) => {
@@ -84,6 +94,18 @@ export function useForum(roomId: string, threadId: string) {
         }
       } catch (cause) {
         if (alive && ownVersion === version && !(cause instanceof DOMException && cause.name === 'AbortError')) {
+          if (cause instanceof ApiError && cause.status === 406) {
+            const obsolete = source;
+            source = undefined;
+            obsolete?.close();
+            if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+            refreshAgain = false;
+            recovering = false;
+            recoveryDelay = firstRecoveryDelayMs;
+            setStream('idle');
+            setError('Unsupported synchronization protocol version');
+            return;
+          }
           setError(cause instanceof Error ? cause.message : 'Unable to load local forum');
           if (recovering) scheduleRecovery();
         }

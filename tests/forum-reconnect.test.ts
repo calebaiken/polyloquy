@@ -46,11 +46,12 @@ test('terminal web event stream refreshes the scoped snapshot before resuming fr
   const requests: { url: string; method?: string; signal?: AbortSignal | null }[] = [];
   const queued: (() => Response | Promise<Response>)[] = [];
   let cursor = 12;
-  const snapshot = (eventCursor: number) => Response.json({ ...emptyState, eventCursor });
-  const deferSnapshot = (eventCursor: number) => {
+  const snapshot = (eventCursor: number, protocolVersion?: unknown) =>
+    Response.json({ ...emptyState, eventCursor, protocolVersion });
+  const deferSnapshot = (eventCursor: number, protocolVersion?: number) => {
     let release!: () => void;
     const response = new Promise<Response>(resolve => {
-      release = () => resolve(snapshot(eventCursor));
+      release = () => resolve(snapshot(eventCursor, protocolVersion));
     });
     return { response, release };
   };
@@ -72,7 +73,8 @@ test('terminal web event stream refreshes the scoped snapshot before resuming fr
       });
       await waitFor(() => assert.equal(sources.length, 1));
       const rejected = sources[0]!;
-      assert.equal(rejected.url, '/api/events?roomId=room&after=12');
+      assert.equal(rejected.url, '/api/events?roomId=room&after=12&protocolVersion=1');
+      assert.equal(forum.result.current.state.protocolVersion, undefined);
 
       await act(async () => {
         rejected.fail(TestEventSource.CONNECTING);
@@ -88,7 +90,7 @@ test('terminal web event stream refreshes the scoped snapshot before resuming fr
       const staleSignal = requests[1]?.signal;
       assert.ok(staleSignal);
       cursor = 3;
-      const fresh = deferSnapshot(cursor);
+      const fresh = deferSnapshot(cursor, 1);
       queued.push(() => Response.json({ error: 'Temporary snapshot failure' }, { status: 503 }), () => fresh.response);
       await act(async () => {
         rejected.fail(TestEventSource.CLOSED);
@@ -105,13 +107,14 @@ test('terminal web event stream refreshes the scoped snapshot before resuming fr
       assert.equal(sources.length, 1);
       await act(async () => { fresh.release(); });
       await waitFor(() => assert.equal(sources.length, 2));
-      assert.equal(sources[1]?.url, '/api/events?roomId=room&after=3');
+      assert.equal(sources[1]?.url, '/api/events?roomId=room&after=3&protocolVersion=1');
       assert.equal(forum.result.current.state.eventCursor, 3);
+      assert.equal(forum.result.current.state.protocolVersion, 1);
       assert.equal(forum.result.current.error, '');
       await act(async () => { sources[1]!.open(); });
       assert.equal(forum.result.current.stream, 'connected');
       assert.deepEqual(requests.map(request => [request.method, request.url]),
-        Array.from({ length: 5 }, () => ['GET', '/api/state?roomId=room&threadId=thread']));
+        Array.from({ length: 5 }, () => ['GET', '/api/state?roomId=room&threadId=thread&protocolVersion=1']));
 
       cursor = 7;
       act(() => { sources[1]!.fail(TestEventSource.CLOSED); });
@@ -119,9 +122,38 @@ test('terminal web event stream refreshes the scoped snapshot before resuming fr
       await waitFor(() => assert.equal(sources.length, 3));
       await act(async () => { await wait(250); });
       assert.equal(sources.length, 3);
-      assert.equal(sources[2]?.url, '/api/events?roomId=next&after=7');
+      assert.equal(sources[2]?.url, '/api/events?roomId=next&after=7&protocolVersion=1');
       assert.deepEqual(requests.slice(5).map(request => [request.method, request.url]),
-        [['GET', '/api/state?roomId=next&threadId=topic']]);
+        [['GET', '/api/state?roomId=next&threadId=topic&protocolVersion=1']]);
+
+      for (const version of [2, '1', null, 1.5]) {
+        queued.push(() => snapshot(90, version));
+        await act(async () => { await forum.result.current.refresh(); });
+        assert.equal(forum.result.current.error, 'Unsupported synchronization protocol version');
+        assert.equal(forum.result.current.state.eventCursor, 7);
+        assert.equal(sources[2]?.closeCalls, 1);
+        assert.equal(sources.length, 3);
+      }
+
+      await act(async () => { await forum.result.current.refresh(); });
+      assert.equal(sources.length, 4);
+      assert.equal(forum.result.current.error, '');
+      queued.push(() => new Response('<html>Unsupported response</html>', {
+        status: 406, headers: { 'content-type': 'text/html' },
+      }));
+      await act(async () => { await forum.result.current.refresh(); });
+      assert.equal(sources[3]?.closeCalls, 1);
+      assert.equal(forum.result.current.state.eventCursor, 7);
+      assert.equal(forum.result.current.error, 'Unsupported synchronization protocol version');
+
+      queued.push(() => snapshot(90, 2));
+      forum.rerender({ roomId: 'incompatible', threadId: 'topic' });
+      await waitFor(() => assert.equal(requests.at(-1)?.url, '/api/state?roomId=incompatible&threadId=topic&protocolVersion=1'));
+      await waitFor(() => assert.equal(forum.result.current.loading, false));
+      assert.equal(forum.result.current.error, 'Unsupported synchronization protocol version');
+      assert.equal(forum.result.current.state.eventCursor, 0);
+      assert.equal(sources.length, 4);
+      assert.ok(requests.every(request => request.method === 'GET'));
     } finally {
       cleanup();
     }

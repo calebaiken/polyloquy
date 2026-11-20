@@ -7,6 +7,100 @@ import 'package:polyloquy/agency_api.dart';
 import 'package:polyloquy/agency_model.dart';
 
 void main() {
+  test('an incompatible snapshot retires the current stream and keeps the draft', () async {
+    final agency = await _RecordingAgency.start();
+    final model = agency.model;
+    const deadline = Duration(seconds: 8);
+    var opened = Completer<void>();
+    agency.onEvents = (_) => opened.complete();
+
+    try {
+      await model.connect(agency.origin);
+      final api = model.agencyApi;
+      await model.selectRoom('room');
+      await opened.future.timeout(deadline);
+      opened = Completer<void>();
+      await model.selectThread('thread-0');
+      await opened.future.timeout(deadline);
+      model.setDraft('Keep this local draft');
+
+      agency.snapshotProtocolVersion = 2;
+      agency.eventCursor = 5;
+      final rejected = model.refresh();
+      await model.refresh();
+      await rejected;
+      expect(model.connected, isFalse);
+      expect(model.refreshing, isFalse);
+      expect(model.snapshot['eventCursor'], 0);
+      expect(model.draft, 'Keep this local draft');
+      expect(model.agencyApi, same(api));
+      expect(agency.eventCursors, [0, 0]);
+
+      agency.snapshotProtocolVersion = 1;
+      opened = Completer<void>();
+      await model.refresh();
+      await opened.future.timeout(deadline);
+      expect(model.connected, isTrue);
+      expect(model.snapshot['eventCursor'], 5);
+      expect(agency.eventCursors, [0, 0, 5]);
+      expect(model.draft, 'Keep this local draft');
+      expect(agency.calls, isEmpty);
+    } finally {
+      await agency.close();
+    }
+  });
+
+  test('an incompatible stream invalidates a snapshot already in flight', () async {
+    final agency = await _RecordingAgency.start();
+    final model = agency.model;
+    const deadline = Duration(seconds: 8);
+    const incompatibility = 'Unsupported synchronization protocol version';
+    final streamRequested = Completer<void>();
+    final rejectStream = Completer<void>();
+    final snapshotRequested = Completer<void>();
+    final releaseSnapshot = Completer<void>();
+    final rejected = Completer<void>();
+    void observeRejection() {
+      if (model.error == incompatibility && !rejected.isCompleted) {
+        rejected.complete();
+      }
+    }
+
+    model.addListener(observeRejection);
+    agency.beforeEvents = (response) async {
+      if (!streamRequested.isCompleted) streamRequested.complete();
+      await rejectStream.future;
+      response.headers.set('X-Polyloquy-Sync-Version', '2');
+    };
+    try {
+      await model.connect(agency.origin);
+      await model.selectRoom('room');
+      await streamRequested.future.timeout(deadline);
+      agency.beforeSnapshot = () async {
+        if (!snapshotRequested.isCompleted) snapshotRequested.complete();
+        await releaseSnapshot.future;
+      };
+      final pending = model.refresh();
+      await snapshotRequested.future.timeout(deadline);
+      rejectStream.complete();
+      await rejected.future.timeout(deadline);
+
+      agency.eventCursor = 5;
+      releaseSnapshot.complete();
+      await pending.timeout(deadline);
+      expect(model.connected, isFalse);
+      expect(model.snapshot['eventCursor'], 0);
+      expect(model.error, incompatibility);
+      expect(agency.eventCursors, [0]);
+      expect(agency.calls, isEmpty);
+    } finally {
+      model.removeListener(observeRejection);
+      if (!rejectStream.isCompleted) rejectStream.complete();
+      if (!releaseSnapshot.isCompleted) releaseSnapshot.complete();
+      await agency.close();
+    }
+  });
+
   test('a future event cursor recovers from a fresh snapshot without sending the draft', () async {
     final agency = await _RecordingAgency.start();
     final model = agency.model;
@@ -515,9 +609,12 @@ class _RecordingAgency {
   final int loseResponses, threadCount;
   final List<Map<String, dynamic>> runs;
   void Function(HttpResponse)? onEvents;
+  Future<void> Function(HttpResponse)? beforeEvents;
+  Future<void> Function()? beforeSnapshot;
   dynamic Function(Json)? changeReceipt;
   int eventCursor = 0;
   int? rewindOnNextStream;
+  int? snapshotProtocolVersion;
   final eventCursors = <int>[];
   final model = AgencyModel();
   final calls = <({String path, Map<String, dynamic> body})>[];
@@ -557,6 +654,8 @@ class _RecordingAgency {
         await request.response.close();
         return;
       }
+      final prepare = beforeEvents;
+      if (prepare != null) await prepare(request.response);
       request.response.bufferOutput = false;
       request.response.headers.contentType = ContentType(
         'text',
@@ -586,10 +685,14 @@ class _RecordingAgency {
         jsonEncode(change == null ? receipt : change(receipt)),
       );
     } else {
+      final prepare = beforeSnapshot;
+      if (prepare != null) await prepare();
       final room = request.uri.queryParameters['roomId'];
       request.response.write(
         jsonEncode({
           'eventCursor': eventCursor,
+          if (snapshotProtocolVersion != null)
+            'protocolVersion': snapshotProtocolVersion,
           'rooms': [
             {'id': 'room', 'name': 'Room'},
           ],

@@ -782,9 +782,8 @@ class AgencyModel extends ChangeNotifier {
         _subscribe(api, generation, next['eventCursor'] as int);
       }
     } catch (cause) {
-      final denied =
-          cause is AgencyException &&
-          const {401, 403, 404, 409}.contains(cause.status);
+      final status = cause is AgencyException ? cause.status : null;
+      final denied = const {401, 403, 404, 409}.contains(status);
       // A late denial on this API can retire an earlier cached scope even
       // after navigation. A reply from a retired API never touches its successor.
       if (!_disposed &&
@@ -793,11 +792,12 @@ class AgencyModel extends ChangeNotifier {
         _invalidateRunReview();
         connected = false;
         error = '$cause';
+        if (status == 406) _reloadAgain = false;
+        if (denied || status == 406) unawaited(_stopReadStream());
         if (denied) {
           // Access or scope changed. Drop prior readings before any further
           // navigation, then obtain a fresh directory through the same API.
           final wasScoped = roomId.isNotEmpty;
-          unawaited(_stopReadStream());
           _readings.clear();
           final cache = _discussionCache;
           if (cache != null) {
@@ -812,7 +812,7 @@ class AgencyModel extends ChangeNotifier {
           snapshot = {};
           if (wasScoped) _reloadAgain = true;
         }
-        if (!_reloadAgain) _scheduleReconnect();
+        if (!_reloadAgain && status != 406) _scheduleReconnect();
       }
     } finally {
       refreshing = false;
@@ -838,7 +838,7 @@ class AgencyModel extends ChangeNotifier {
             });
           },
           onError: (Object cause) {
-            _streamLost(generation);
+            _streamLost(generation, cause);
           },
           onDone: () {
             _streamLost(generation);
@@ -847,14 +847,21 @@ class AgencyModel extends ChangeNotifier {
         );
   }
 
-  void _streamLost(int generation) {
+  void _streamLost(int generation, [Object? cause]) {
     if (_disposed || generation != _generation) return;
     _events = null;
     _invalidateRunReview();
     connected = false;
-    error = 'Live connection lost. Cached reading and drafts are retained.';
+    if (cause is AgencyException && cause.status == 406) {
+      error = cause.message;
+      _reloadAgain = false;
+      // Discard any snapshot request that began before the stream rejection.
+      unawaited(_stopReadStream());
+    } else {
+      error = 'Live connection lost. Cached reading and drafts are retained.';
+      _scheduleReconnect();
+    }
     _changed();
-    _scheduleReconnect();
   }
 
   void _scheduleReconnect() {

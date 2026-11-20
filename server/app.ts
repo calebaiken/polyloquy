@@ -5,6 +5,7 @@ import { existsSync,realpathSync,lstatSync } from 'node:fs';
 import { resolve,dirname,relative,isAbsolute,sep,join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z, ZodError } from 'zod';
+import { SYNC_PROTOCOL_VERSION } from '../shared/types.js';
 import type { Agent, Approval, Artifact, AuditEvent, Job, Message, ReplayPage, Room, Run, Thread, UsageRecord } from '../shared/types.js';
 import { DomainError, Store } from './storage.js';
 import { Registry } from './registry.js';
@@ -30,6 +31,15 @@ const approvalDecision = z.object({
   digest: z.string().length(64).regex(/^[0-9a-f]+$/),
 }).strict();
 const developmentApprovalDecision = approvalDecision.partial({ digest: true });
+const syncProtocolQuery = z.string().regex(/^[1-9][0-9]{0,8}$/).optional();
+const syncProtocolVersion = String(SYNC_PROTOCOL_VERSION);
+
+function requireSyncProtocol(requested: string | undefined): void {
+  if (requested !== undefined && requested !== syncProtocolVersion) {
+    throw new DomainError(406, 'Unsupported synchronization protocol version');
+  }
+}
+
 export async function createApp(options:AppOptions={}) {
   const store=new Store(options.dbPath??resolve('data/forum.sqlite'),options.exclusive??true);
   const streams=new Set<()=>void>();
@@ -185,11 +195,12 @@ export async function createApp(options:AppOptions={}) {
   });
   app.get('/api/health',async()=>({ok:true,storage:'sqlite-wal',scheduler:schedulerState==='running'}));
   app.get('/api/state',async req=>{
-    const q=z.object({roomId:z.string().optional(),threadId:z.string().optional()}).parse(req.query);
+    const q=z.object({roomId:z.string().optional(),threadId:z.string().optional(),protocolVersion:syncProtocolQuery}).parse(req.query);
     if(q.roomId)store.require<Room>('rooms',q.roomId);
     if(q.threadId){const thread=store.require<Thread>('threads',q.threadId);if(thread.roomId!==q.roomId)throw new DomainError(404,'Thread not in selected room');}
+    requireSyncProtocol(q.protocolVersion);
     const scope=q.roomId?{roomId:q.roomId}:undefined;
-    return {rooms:store.list<Room>('rooms'),models:models(),agents:scope?store.list<Agent>('agents',scope):[],threads:scope?store.list<Thread>('threads',scope):[],messages:scope&&q.threadId?store.list<Message>('messages',{...scope,threadId:q.threadId}):[],runs:scope?store.list<Run>('runs',scope):[],jobs:scope?store.list<Job>('jobs').filter(j=>store.require<Run>('runs',j.runId).roomId===q.roomId):[],usage:scope?store.list<UsageRecord>('usage',scope):[],approvals:scope?store.list<Approval>('approvals',scope):[],artifacts:scope?store.list<Artifact>('artifacts',scope):[],eventCursor:store.cursor()};
+    return {protocolVersion:SYNC_PROTOCOL_VERSION,rooms:store.list<Room>('rooms'),models:models(),agents:scope?store.list<Agent>('agents',scope):[],threads:scope?store.list<Thread>('threads',scope):[],messages:scope&&q.threadId?store.list<Message>('messages',{...scope,threadId:q.threadId}):[],runs:scope?store.list<Run>('runs',scope):[],jobs:scope?store.list<Job>('jobs').filter(j=>store.require<Run>('runs',j.runId).roomId===q.roomId):[],usage:scope?store.list<UsageRecord>('usage',scope):[],approvals:scope?store.list<Approval>('approvals',scope):[],artifacts:scope?store.list<Artifact>('artifacts',scope):[],eventCursor:store.cursor()};
   });
   app.post('/api/rooms',async(req,reply)=>{
     const input=z.object({name:z.string().trim().min(1).max(120),context:z.string().max(20000).default('')}).strict().parse(req.body);
@@ -242,25 +253,27 @@ export async function createApp(options:AppOptions={}) {
     return result;
   });
   app.get('/api/events/replay',async req=>{
-    const {roomId,after,limit}=z.object({roomId:z.string().min(1).max(100),after:z.coerce.number().int().min(0).default(0),limit:z.coerce.number().int().min(1).max(500).default(100)}).strict().parse(req.query);
+    const {roomId,after,limit,protocolVersion}=z.object({roomId:z.string().min(1).max(100),after:z.coerce.number().int().min(0).default(0),limit:z.coerce.number().int().min(1).max(500).default(100),protocolVersion:syncProtocolQuery}).strict().parse(req.query);
     store.require<Room>('rooms',roomId);
+    requireSyncProtocol(protocolVersion);
     const headCursor=store.cursor();
     if(after>headCursor)throw new DomainError(409,'Event cursor is ahead of this server. Refresh the authoritative snapshot.');
     const batch=store.replay(roomId,after,limit+1);
     const events=batch.slice(0,limit);
-    return {protocolVersion:1,roomId,events,nextCursor:events.at(-1)?.id??after,headCursor,hasMore:batch.length>limit} satisfies ReplayPage;
+    return {protocolVersion:SYNC_PROTOCOL_VERSION,roomId,events,nextCursor:events.at(-1)?.id??after,headCursor,hasMore:batch.length>limit} satisfies ReplayPage;
   });
   app.get('/api/events',async(req,reply)=>{
-    const {roomId,after}=z.object({roomId:z.string(),after:z.coerce.number().int().min(0).default(0)}).parse(req.query);store.require<Room>('rooms',roomId);
+    const {roomId,after,protocolVersion}=z.object({roomId:z.string(),after:z.coerce.number().int().min(0).default(0),protocolVersion:syncProtocolQuery}).parse(req.query);store.require<Room>('rooms',roomId);
     const header=z.coerce.number().int().min(0).safeParse(req.headers['last-event-id']??after);if(!header.success)throw new DomainError(400,'Invalid event cursor');
     const principal=principals.get(req);
     if(security&&(!principal||!security.canDeliver(principal)))throw new DomainError(401,'Session validation expired; reconnect');
+    requireSyncProtocol(protocolVersion);
     // Shipped native clients reserve stream 409 for agency binding changes.
     if(header.data>store.cursor())throw new DomainError(422,'Event cursor is ahead of this server. Refresh the authoritative snapshot.');
     if(security&&streams.size>=32)throw new DomainError(429,'Event stream capacity reached');
     if(security&&principal&&[...streamOwners.values()].filter(id=>id===principal.deviceId).length>=4)throw new DomainError(429,'Installation stream limit reached');
     let cursor=header.data;reply.hijack();
-    reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff'});
+    reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff','X-Polyloquy-Sync-Version':syncProtocolVersion});
     let closed=false;
     const authorized=()=>!security||!!principal&&security.canDeliver(principal);
     const send=(event:AuditEvent)=>{if(!closed&&event.roomId===roomId&&event.id>cursor){if(!authorized()){close(true);return;}const frame=`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;if(reply.raw.writableLength+(security?Buffer.byteLength(frame):0)>1024*1024){close(true);return;}cursor=event.id;reply.raw.write(frame);}};
