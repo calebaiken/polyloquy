@@ -20,6 +20,8 @@ Drafts reopen for editing after an authorized read of the same room and thread. 
 
 Strict Dart analysis and all 133 Flutter tests passed on Windows. Component verification uses disposable Credential Manager targets and covers sign-out, reopening, tamper rejection, scope changes and the read-only view. Production iOS Keychain behavior, a positive cold reopen from an installed Windows client after trusted private HTTPS sign-in, and physical iPhone acceptance remain open.
 
+The unsigned Windows 0.1.8 MSI passed independent cabinet inspection, fresh standard-user installation, upgrade from 0.1.7 and uninstall. The lifecycle trials checked all 18 files, the Start shortcut target and retention of an unrelated file while keeping the client closed. [Windows package procedure](../packaging/windows/README.md)
+
 ### Versioned Linux server package, November 19, 2026
 
 The [Linux package](../packaging/linux/README.md) contains the compiled server and web UI, the npm lockfile, the operator commands and a systemd unit for one loopback OIDC process. The runbook covers setup, backup, restore, upgrade and rollback with state outside the release directory.

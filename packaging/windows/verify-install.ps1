@@ -153,7 +153,7 @@ function Test-InstalledWindow([Diagnostics.Process]$App, [switch]$Inbox) {
 }
 
 function Test-EnrollmentWindow([Diagnostics.Process]$App, $Calibration, [string]$Version, [string]$EvidenceRoot) {
-    if ($Version -cin @('0.1.5','0.1.6','0.1.7')) {
+    if ($Version -cin @('0.1.5','0.1.6','0.1.7','0.1.8')) {
         $observed = [ordered]@{
             result = 'UNVERIFIED'; provider = 'Flutter MSAA and native Windows IUIAutomation/MSAA'
             scope = 'Owned ticket dialog and form using generated keyboard input; browser enrollment action never invoked'
@@ -225,7 +225,13 @@ $oldProduct = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'
 $olderProducts = @('{A3C624CD-69D6-4282-ADAF-21504910238D}', '{09242DDB-C75C-48B0-BC72-6678EA0869A6}', '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}')
 $ticketProduct = '{627FA0EB-2916-4961-BFBA-BA6A1C88FD88}'
 $ticketSha256 = 'ba2054d2b1f28f2e46d9c0690eb7e81c8391e8cb232773217237808557af2652'
-if ($productVersion -ceq '0.1.7') {
+if ($productVersion -ceq '0.1.8') {
+    $product = '{1B0B85A4-EAFB-4D4A-8BA9-9E9A9315A38B}'
+    $priorProduct = '{880A765C-A681-4DFA-8BCC-876169787E6E}'
+    $priorVersion = '0.1.7'
+    $priorSha256 = '330061fad4f5418eaddff31ee208b755fba109174ddde44256af3bb836c29a3e'
+    $olderProducts += @('{2568E466-116F-4937-8608-2E65A611D4A7}', $ticketProduct, $legacyProduct, $oldProduct)
+} elseif ($productVersion -ceq '0.1.7') {
     $product = '{880A765C-A681-4DFA-8BCC-876169787E6E}'
     $priorProduct = '{2568E466-116F-4937-8608-2E65A611D4A7}'
     $priorVersion = '0.1.6'
@@ -403,7 +409,7 @@ try {
         if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Installed window did not close normally.' }
         $report.windowExitCode = $process.ExitCode
         if ($process.ExitCode -ne 0) { throw "Unexpected app exit code $($process.ExitCode)" }
-        if ($productVersion -cin @('0.1.5','0.1.6','0.1.7') -and $report.enrollmentWindow.result -ne 'PASS') {
+        if ($productVersion -cin @('0.1.5','0.1.6','0.1.7','0.1.8') -and $report.enrollmentWindow.result -ne 'PASS') {
             throw 'The installed native ticket acceptance check failed. See enrollmentWindow.'
         }
         $report.result = 'PASS'
