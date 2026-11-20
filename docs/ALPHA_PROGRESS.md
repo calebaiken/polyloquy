@@ -12,6 +12,10 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows 0.1.13 task completion after app exit
+
+The installed client forwarded one exact saved response as a passive work request, with zero runs before activation. The tester explicitly activated the request and closed the first app process while the disposable agency held the invocation. After the app exited and the client connection count reached zero, the agency completed the task. A distinct installed app process reopened the source agent's inbox and displayed the exact saved result. Independent readback counted one invocation, one artifact and one result, verified version 1 synchronization on both launches, and matched all 27 running backend files to the checked Linux archive. The test copy uninstalled cleanly. [Windows package evidence](../packaging/windows/README.md#0113-windows-package-verification)
+
 ### Windows ticket reply after restoring Flutter focus
 
 The Windows ticket dialog queues acceptance and explicit Cancel after restoring focus to the Flutter view. It checks that the same owner and view still have focus before sending the reply. Deactivation, hide, minimize and window destruction discard the queued ticket. Dart continues to reject replies received while inactive and discard results from an older invitation.
