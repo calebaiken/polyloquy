@@ -24,7 +24,7 @@ Remote human authority is separate from agent tool authority. A device's ability
 
 ## Runtime packaging and operations
 
-Start with a single supervised TypeScript service and one local-disk SQLite WAL database. Version-pin installation inputs/images, preserve data outside immutable application releases, document upgrade/migration compatibility and retain rollback artifacts. A database schema upgrade may require a verified restore instead of running an older binary against newer data. Container packaging and a systemd-style service are delivery options to test, not existing installers. A container is not proof that arbitrary agent tools are safely isolated.
+The [Linux agency package](../packaging/linux/README.md) builds a versioned archive and supplies a systemd unit for one supervised service and one local-disk SQLite WAL database. The installation keeps data outside immutable application releases and retains rollback artifacts. A database schema upgrade may require a verified restore before returning to an earlier release. Isolated Linux installation, service supervision and recovery remain open.
 
 The supervisor keeps the agency available after apps close. Restart behavior must preserve the foundation's interrupted/uncertain-call accounting and explicit resume rules. Future worker separation requires transactional claims/leases/fencing before a second scheduler can run. Project tooling and proactive checks stay behind explicit integration scopes, resource ceilings and approval policy.
 

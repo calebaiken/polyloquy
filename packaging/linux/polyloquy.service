@@ -1,0 +1,28 @@
+[Unit]
+Description=Polyloquy agency runtime (loopback)
+After=network.target
+StartLimitIntervalSec=60s
+StartLimitBurst=4
+
+[Service]
+Type=exec
+User=polyloquy
+Group=polyloquy
+WorkingDirectory=/opt/polyloquy/current
+StateDirectory=polyloquy
+StateDirectoryMode=0700
+EnvironmentFile=/etc/polyloquy/runtime.env
+UnsetEnvironment=NODE_OPTIONS NODE_PATH NODE_TLS_REJECT_UNAUTHORIZED SSLKEYLOGFILE
+ExecStart=/usr/bin/env FORUM_AUTH_MODE=oidc FORUM_DATA_DIR=/var/lib/polyloquy FORUM_PORT=4317 /usr/bin/node /opt/polyloquy/current/dist/server/main.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
