@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { SignJWT, exportJWK, generateKeyPair, type JWTPayload } from 'jose';
+import type { Approval, Artifact, Room, Thread } from '../shared/types.js';
 import { createApp } from '../server/app.js';
 import { Store } from '../server/storage.js';
 import { AgencySecurity, agencyIdentity, bootstrapOwner, enrollOperatorDevice, resetSecurityEpoch, type OidcOptions } from '../server/security.js';
@@ -69,6 +70,92 @@ test('local revocation during awaited introspection prevents command admission a
     await f.api.app.close();await assert.rejects(()=>createApp({dbPath:f.dbPath}),/downgrade/);
     await f.reopen(); // close is idempotent; restore the fixture's owned app for cleanup.
   }finally{release();f.hold(undefined);await f.close();}
+});
+
+test('authenticated decisions require the reviewed digest and attribute one outcome to each active installation', async () => {
+  const f = await fixture();
+  try {
+    const ownerToken = await f.token();
+    const peerToken = await f.token({}, f.second.clientId);
+    const ownerHeaders = f.headers(ownerToken);
+    const roomResponse = await f.api.app.inject({
+      method: 'POST', url: '/api/rooms', headers: ownerHeaders, payload: { name: 'Approval review fixture' },
+    });
+    assert.equal(roomResponse.statusCode, 201);
+    const room = roomResponse.json<Room>();
+    const threadResponse = await f.api.app.inject({
+      method: 'POST', url: `/api/rooms/${room.id}/threads`, headers: ownerHeaders, payload: { title: 'Review' },
+    });
+    assert.equal(threadResponse.statusCode, 201);
+    const thread = threadResponse.json<Thread>();
+    const run = f.api.engine.create(thread.id, {
+      prompt: 'Review scoped artifact actions', mode: 'manual', requestKey: randomUUID(),
+      participants: [{ modelId: 'mock-alpha', label: 'Reviewer', role: 'worker' }],
+    }, false);
+    // Keep the fixture's run nonterminal without scheduling inference.
+    const paused = f.api.engine.control(run.id, 'pause');
+    const privateContent = 'Synthetic private action text';
+    const first = f.api.broker.request(paused, 'artifact.create', { name: 'Kept', content: privateContent });
+    const second = f.api.broker.request(paused, 'artifact.create', { name: 'Declined', content: privateContent });
+    const decide = (approval: Approval, token: string, payload: Record<string, unknown>) =>
+      f.api.app.inject({ method: 'POST', url: `/api/approvals/${approval.id}`, headers: f.headers(token), payload });
+    const state = (approval: Approval) => f.api.store.require<Approval>('approvals', approval.id).state;
+    const artifacts = () => f.api.store.list<Artifact>('artifacts', { runId: run.id });
+    const audit = () => f.api.store.db.prepare(
+      "SELECT id, room_id, run_id, data FROM events WHERE type='security.approval_decided' ORDER BY id",
+    ).all();
+
+    assert.equal((await decide(first, peerToken, { decision: 'approve' })).statusCode, 400);
+    assert.equal((await decide(first, peerToken, { decision: 'approve', digest: first.digest + '\n' })).statusCode, 400);
+    assert.equal((await decide(first, peerToken, { decision: 'approve', digest: second.digest })).statusCode, 409);
+    assert.equal((await decide(second, peerToken, { decision: 'deny', digest: first.digest })).statusCode, 409);
+    assert.equal((await decide(first, peerToken, {
+      decision: 'approve', digest: first.digest, deviceId: f.first.id,
+    })).statusCode, 400);
+    assert.equal(state(first), 'pending');
+    assert.equal(state(second), 'pending');
+    assert.equal(artifacts().length, 0);
+    assert.equal(audit().length, 0);
+
+    const approved = await decide(first, peerToken, { decision: 'approve', digest: first.digest });
+    assert.equal(approved.statusCode, 200);
+    assert.equal(approved.json<Approval>().state, 'executed');
+    assert.equal((await decide(first, ownerToken, { decision: 'approve', digest: first.digest })).statusCode, 409);
+    assert.deepEqual(artifacts().map(artifact => artifact.name), ['Kept']);
+    assert.equal(audit().length, 1);
+    const revoke = await f.api.app.inject({
+      method: 'POST', url: `/api/devices/${f.second.id}/revoke`, headers: ownerHeaders, payload: {},
+    });
+    assert.equal(revoke.statusCode, 200);
+    assert.equal((await decide(second, peerToken, { decision: 'deny', digest: second.digest })).statusCode, 401);
+    assert.equal(state(second), 'pending');
+    assert.equal(audit().length, 1);
+    assert.equal((await decide(second, ownerToken, { decision: 'deny', digest: second.digest })).statusCode, 200);
+    assert.equal(state(second), 'denied');
+    assert.deepEqual(artifacts().map(artifact => artifact.name), ['Kept']);
+
+    const rows = audit();
+    const expectedActor = {
+      agencyId: f.identity.id, accountId: f.identity.accountId, workspaceId: f.identity.workspaceId,
+      subject: f.identity.subject, roomId: room.id, runId: run.id,
+    };
+    assert.deepEqual(rows.map(({ data, room_id, run_id }) => [JSON.parse(String(data)), room_id, run_id]), [
+      [{ ...expectedActor, deviceId: f.second.id, approvalId: first.id, decision: 'approve', digest: first.digest }, null, null],
+      [{ ...expectedActor, deviceId: f.first.id, approvalId: second.id, decision: 'deny', digest: second.digest }, null, null],
+    ]);
+    assert(!JSON.stringify(rows).includes(privateContent));
+    assert(!JSON.stringify(rows).includes(peerToken));
+    const created = f.api.store.db.prepare("SELECT id FROM events WHERE type='artifact.created'").get();
+    assert(Number(rows[0]?.id) < Number(created?.id));
+    const replay = await f.api.app.inject({ url: `/api/events/replay?roomId=${room.id}`, headers: ownerHeaders });
+    assert.equal(replay.statusCode, 200);
+    assert(!replay.body.includes('security.approval_decided'));
+    await f.reopen();
+    assert.deepEqual(audit(), rows);
+    assert.deepEqual(artifacts().map(artifact => artifact.name), ['Kept']);
+  } finally {
+    await f.close();
+  }
 });
 
 test('MFA age gates device-policy changes, logout revokes its device, and epoch reset invalidates old bindings',async()=>{

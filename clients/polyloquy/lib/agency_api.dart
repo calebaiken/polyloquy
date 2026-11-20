@@ -2,10 +2,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'agency_pairing.dart' show isAgencyUuid;
 import 'native_enrollment.dart' show hasBindingJsonType;
 import 'session_authorization.dart';
 
 typedef Json = Map<String, dynamic>;
+
+final _approvalDigest = RegExp(r'^[0-9a-f]{64}$');
+
+bool isApprovalDigest(Object? value) =>
+    value is String && value.length == 64 && _approvalDigest.hasMatch(value);
 
 dynamic _decodeUniqueJson(String text) {
   // JSON decoding retains only the last duplicate member. Every unquoted
@@ -142,6 +148,45 @@ class AgencyApi {
     String method = 'GET',
     Json? body,
     int? strictJsonBytes,
+  }) => _request(
+    path,
+    method: method,
+    body: body,
+    strictJsonBytes: strictJsonBytes,
+  );
+
+  Future<Json> decideApproval(
+    String id,
+    String decision,
+    String digest, {
+    required void Function() assertReviewCurrent,
+  }) async {
+    if (!isAgencyUuid(id) ||
+        !const {'approve', 'deny'}.contains(decision) ||
+        !isApprovalDigest(digest)) {
+      throw const AgencyException('Invalid approval decision');
+    }
+    final response = await _request(
+      '/api/approvals/$id',
+      method: 'POST',
+      body: {'decision': decision, 'digest': digest},
+      strictJsonBytes: authenticated ? maxResponseBytes : null,
+      assertReviewCurrent: assertReviewCurrent,
+    );
+    if (response is! Json ||
+        response['id'] != id ||
+        response['digest'] != digest) {
+      throw const AgencyException('Invalid approval receipt');
+    }
+    return response;
+  }
+
+  Future<dynamic> _request(
+    String path, {
+    required String method,
+    Json? body,
+    int? strictJsonBytes,
+    void Function()? assertReviewCurrent,
   }) async {
     if (_closed) throw const AgencyException('Connection closed');
     if (strictJsonBytes != null &&
@@ -162,6 +207,7 @@ class AgencyApi {
       stamp = await _authorize();
       stamp?.assertCurrent();
       if (_closed) throw const AgencyException('Connection closed');
+      assertReviewCurrent?.call();
       pending = await _client
           .openUrl(method, origin.resolve(path))
           .timeout(const Duration(seconds: 10));
@@ -170,7 +216,13 @@ class AgencyApi {
         pending.abort();
         throw const AgencyException('Connection closed');
       }
-      stamp?.assertCurrent();
+      try {
+        stamp?.assertCurrent();
+        assertReviewCurrent?.call();
+      } catch (_) {
+        pending.abort();
+        rethrow;
+      }
       stamp?.headers.forEach(pending.headers.set);
       if (body != null) {
         pending.headers.contentType = ContentType.json;

@@ -13,6 +13,12 @@
 - Header-authenticated SSE checks active grants/expiry/freshness before each event and revalidates every second with a five-second maximum positive-result freshness window including network delay. Revocation, failed/expired validation and output overflow destroy the stream rather than flushing queued Node bytes. Already transmitted OS/network bytes cannot be recalled. Secure frames plus queued output are bounded to1MiB, with four streams per installation/32 per runtime.
 - Owner device management keeps active devices visible before the bounded100-record tombstone history and declares truncation. Enrollment is capped at16 active devices. Authentication admission is bounded to32 burst/eight requests per second per runtime; denial/throttle/command attempt/result/revocation events omit tokens, secrets and prompt bodies. Exact-action approvals, task limits, provider-key custody and interrupted-run accounting remain on the existing engine/broker.
 
+### Reviewed tool decisions
+
+In OIDC mode, `POST /api/approvals/:id` accepts a decision of `approve` or `deny` and the lowercase, 64-character SHA-256 `digest` from the live approval the owner reviewed. The broker compares the digest and confirms that the approval is pending before accepting either decision. A stale digest or already decided action returns HTTP 409. Existing loopback development callers can omit the digest.
+
+An accepted secure decision writes the agency, workspace, account, authenticated subject and installation identifiers to a local `security.approval_decided` event. The event and the accepted state are stored together before tool execution. The local audit excludes tool arguments and credentials. Room replay carries the resulting approval and artifacts through the existing projections.
+
 ## Operator and runtime contract
 
 Build the existing server first. Run operator commands only through trusted local/SSH administration while the service is stopped (the SQLite owner lock enforces this):

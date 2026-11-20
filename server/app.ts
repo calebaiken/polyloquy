@@ -25,6 +25,11 @@ export interface AppOptions {
  enrollmentFactory?:(security:AgencySecurity,context:EnrollmentFactoryContext)=>OwnedEnrollmentAdapters|Promise<OwnedEnrollmentAdapters>;
 }
 const idParams=z.object({id:z.string().min(1).max(100)});
+const approvalDecision = z.object({
+  decision: z.enum(['approve', 'deny']),
+  digest: z.string().length(64).regex(/^[0-9a-f]+$/),
+}).strict();
+const developmentApprovalDecision = approvalDecision.partial({ digest: true });
 export async function createApp(options:AppOptions={}) {
   const store=new Store(options.dbPath??resolve('data/forum.sqlite'),options.exclusive??true);
   const streams=new Set<()=>void>();
@@ -220,7 +225,22 @@ export async function createApp(options:AppOptions={}) {
   app.put('/api/routing',async req=>registry.setPolicy(req.body));
   app.post('/api/route',async req=>registry.route(req.body));
   app.post('/api/tools/request',async req=>{const {runId,tool,args}=z.object({runId:z.string(),tool:z.string().max(80),args:z.record(z.string(),z.unknown())}).strict().parse(req.body);const run=store.require<Run>('runs',runId);return broker.request(run,tool,args);});
-  app.post('/api/approvals/:id',async req=>{const {id}=idParams.parse(req.params);const {decision}=z.object({decision:z.enum(['approve','deny'])}).strict().parse(req.body);const result=broker.decide(id,decision);engine.tick();return result;});
+  app.post('/api/approvals/:id', async req => {
+    const { id } = idParams.parse(req.params);
+    const { decision, digest } = (security ? approvalDecision : developmentApprovalDecision).parse(req.body);
+    const principal = principals.get(req);
+    if (security && !principal) throw new DomainError(401, 'Authenticated principal required');
+    const actor = principal && {
+      agencyId: principal.identity.id,
+      accountId: principal.identity.accountId,
+      workspaceId: principal.identity.workspaceId,
+      subject: principal.identity.subject,
+      deviceId: principal.deviceId,
+    };
+    const result = broker.decide(id, decision, digest === undefined ? undefined : { digest, actor });
+    engine.tick();
+    return result;
+  });
   app.get('/api/events/replay',async req=>{
     const {roomId,after,limit}=z.object({roomId:z.string().min(1).max(100),after:z.coerce.number().int().min(0).default(0),limit:z.coerce.number().int().min(1).max(500).default(100)}).strict().parse(req.query);
     store.require<Room>('rooms',roomId);

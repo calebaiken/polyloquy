@@ -16,6 +16,11 @@ export const toolDefinitions:ToolDefinition[]=[
   {name:'workspace.write_file',description:'Request human approval to write a UTF-8 file within this room tool workspace.',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content'],additionalProperties:false}},
   {name:'artifact.create',description:'Request human approval to save an inspectable text task artifact.',parameters:{type:'object',properties:{name:{type:'string'},content:{type:'string'}},required:['name','content'],additionalProperties:false}}
 ];
+interface ApprovalReview {
+  digest: string;
+  actor?: { agencyId: string; accountId: string; workspaceId: string; subject: string; deviceId: string };
+}
+
 export class ToolBroker {
   constructor(readonly store:Store,readonly root:string) { mkdirSync(root,{recursive:true}); }
   private digest(tool:string,args:Record<string,unknown>) { return createHash('sha256').update(JSON.stringify({tool,args})).digest('hex'); }
@@ -47,33 +52,44 @@ export class ToolBroker {
     if (checked==='..'||checked.startsWith(`..${sep}`)||isAbsolute(checked)) throw new DomainError(403,'Path escapes room workspace');
     return target;
   }
-  decide(id:string,decision:'approve'|'deny'):Approval {
+  decide(id:string,decision:'approve'|'deny',review?:ApprovalReview):Approval {
     const approval=this.store.require<Approval>('approvals',id);
     const run=this.store.require<Run>('runs',approval.runId);
     if (approval.state!=='pending') throw new DomainError(409,'Approval was already decided');
     if (approval.digest!==this.digest(approval.tool,approval.args)) throw new DomainError(409,'Approval action changed');
+    if (review && review.digest !== approval.digest) throw new DomainError(409, 'Approval action changed. Refresh and review the current request.');
     if (['cancelled','failed','completed','blocked','interrupted'].includes(run.state)) throw new DomainError(409,'Run no longer accepts approvals');
-    if (decision==='deny') { approval.state='denied'; approval.result='Human denied this action. Do not repeat it.'; }
-    else {
-      // Mark approved before crossing a filesystem boundary. A crash cannot silently repeat the action.
-      approval.state='approved'; this.store.put('approvals',approval);
-      try {
-        if (approval.tool==='artifact.create') {
-          const args=schemas['artifact.create'].parse(approval.args);
-          const artifact:Artifact={id:randomUUID(),roomId:run.roomId,runId:run.id,...args,createdAt:new Date().toISOString()};
-          this.store.put('artifacts',artifact); this.store.event('artifact.created',artifact,{roomId:run.roomId,runId:run.id}); approval.result=`Saved artifact ${artifact.id}: ${artifact.name}`;
-        } else if (approval.tool==='workspace.read_file') {
-          const args=schemas['workspace.read_file'].parse(approval.args); const target=this.safePath(run.roomId,args.path,false);
-          if (lstatSync(target).size>100000) throw new DomainError(400,'File exceeds 100KB tool limit');
-          approval.result=readFileSync(target,'utf8');
-        } else {
-          const args=schemas['workspace.write_file'].parse(approval.args); const target=this.safePath(run.roomId,args.path,true);
-          writeFileSync(target,args.content,{encoding:'utf8',flag:'w'}); approval.result=`Wrote ${args.path}`;
-        }
-        approval.state='executed';
-      } catch (error) { approval.state='denied'; approval.result=error instanceof DomainError?error.message:'Tool failed safely; verify the file before requesting another action.'; }
-    }
-    this.store.put('approvals',approval); this.store.event('approval.updated',approval,{roomId:run.roomId,runId:run.id}); return approval;
+    const scope = { roomId: run.roomId, runId: run.id };
+    approval.state = decision === 'approve' ? 'approved' : 'denied';
+    if (decision === 'deny') approval.result = 'Human denied this action. Do not repeat it.';
+    // Commit the review and make it non-replayable before crossing a tool boundary.
+    this.store.tx(() => {
+      this.store.put('approvals', approval);
+      if (review?.actor) {
+        // Keep the owner subject out of room replay and live event delivery.
+        this.store.event('security.approval_decided', {
+          ...review.actor, ...scope, approvalId: approval.id, decision, digest: approval.digest,
+        });
+      }
+      if (decision === 'deny') this.store.event('approval.updated', approval, scope);
+    });
+    if (decision === 'deny') return approval;
+    try {
+      if (approval.tool==='artifact.create') {
+        const args=schemas['artifact.create'].parse(approval.args);
+        const artifact:Artifact={id:randomUUID(),roomId:run.roomId,runId:run.id,...args,createdAt:new Date().toISOString()};
+        this.store.put('artifacts',artifact); this.store.event('artifact.created',artifact,scope); approval.result=`Saved artifact ${artifact.id}: ${artifact.name}`;
+      } else if (approval.tool==='workspace.read_file') {
+        const args=schemas['workspace.read_file'].parse(approval.args); const target=this.safePath(run.roomId,args.path,false);
+        if (lstatSync(target).size>100000) throw new DomainError(400,'File exceeds 100KB tool limit');
+        approval.result=readFileSync(target,'utf8');
+      } else {
+        const args=schemas['workspace.write_file'].parse(approval.args); const target=this.safePath(run.roomId,args.path,true);
+        writeFileSync(target,args.content,{encoding:'utf8',flag:'w'}); approval.result=`Wrote ${args.path}`;
+      }
+      approval.state='executed';
+    } catch (error) { approval.state='denied'; approval.result=error instanceof DomainError?error.message:'Tool failed safely; verify the file before requesting another action.'; }
+    this.store.put('approvals',approval); this.store.event('approval.updated',approval,scope); return approval;
   }
   recover() {
     for (const a of this.store.list<Approval>('approvals')) if (a.state==='approved') {

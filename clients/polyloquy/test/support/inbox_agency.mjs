@@ -19,7 +19,10 @@ async function run() {
     process.stdout.write(JSON.stringify(value) + '\n');
   }
   try {
-    await expectCommand('prepare');
+    const start = await input.next();
+    if (start.done || !['prepare', 'prepare-approvals'].includes(start.value))
+      throw Error('Unexpected native agency test phase');
+    const approvals = start.value === 'prepare-approvals';
     fixture = await enrollmentHttpFixture();
     const {api} = fixture;
     let requests = 0;
@@ -41,13 +44,44 @@ async function run() {
     // Keep a real mock invocation in flight long enough to observe the disconnect boundary.
     const model = api.registry.get('mock-alpha');
     const {credentialConfigured, ...metadata} = model;
-    const update = await api.app.inject({
-      method: 'PUT', url: '/api/models/mock-alpha', headers: fixture.headers(invite.ownerToken),
-      payload: {...metadata, latencyMs: 3500},
-    });
-    assert.equal(update.statusCode, 200);
+    if (!approvals) {
+      const update = await api.app.inject({
+        method: 'PUT', url: '/api/models/mock-alpha', headers: fixture.headers(invite.ownerToken),
+        payload: {...metadata, latencyMs: 3500},
+      });
+      assert.equal(update.statusCode, 200);
+    }
     api.engine.start();
     emit({owner, peer});
+    if (approvals) {
+      await expectCommand('verify-approval');
+      const [run] = api.store.list('runs');
+      assert.ok(run);
+      const deadline = Date.now() + 10000;
+      while (api.store.get('runs', run.id)?.state !== 'completed' && Date.now() < deadline)
+        await delay(50);
+      const final = api.store.require('runs', run.id);
+      assert.equal(final.state, 'completed');
+      const actions = api.store.list('approvals', {runId: run.id});
+      assert.equal(actions.length, 1);
+      const [action] = actions;
+      const artifacts = api.store.list('artifacts', {runId: run.id});
+      assert.equal(action?.state, 'executed');
+      const toolResults = artifacts.filter(artifact =>
+        artifact.name === action.args.name && artifact.content === action.args.content);
+      assert.equal(toolResults.length, 1);
+      assert.equal(artifacts.length, 2); // One reviewed output and the ordinary job artifact.
+      const audit = api.store.db.prepare(
+        "SELECT data FROM events WHERE type = 'security.approval_decided'").all();
+      assert.equal(audit.length, 1);
+      const decision = JSON.parse(audit[0].data);
+      assert.equal(decision.approvalId, action.id);
+      assert.equal(decision.decision, 'approve');
+      assert.equal(decision.digest, action.digest);
+      assert.equal(decision.deviceId, fixture.owner.id);
+      emit({artifactId: toolResults[0].id, invocations: final.invocations});
+      return;
+    }
     await expectCommand('delivered');
     assert.equal(api.store.list('runs').length, 0);
     assert.equal(api.store.list('agent_tasks').length, 0);
@@ -85,4 +119,8 @@ async function run() {
   }
 }
 
-run().catch(() => { process.stderr.write('Native inbox test fixture failed.\n'); process.exitCode = 1; });
+run().catch(error => {
+  const line = error?.stack?.match(/inbox_agency\.mjs:(\d+):\d+/)?.[1];
+  process.stderr.write('Native agency test fixture failed at line ' + (line ?? 'unknown') + '.\n');
+  process.exitCode = 1;
+});

@@ -5,7 +5,7 @@ import { Icon, StatusBadge } from './Icons.js';
 interface Props {
   runs: Run[]; jobs: Job[]; usage: UsageRecord[]; approvals: Approval[]; artifacts: Artifact[]; busy: boolean;
   control: (id: string, action: 'pause' | 'resume' | 'cancel') => Promise<void>;
-  decide: (id: string, decision: 'approve' | 'deny') => Promise<void>;
+  decide: (id: string, decision: 'approve' | 'deny', digest: string) => Promise<void>;
 }
 export const usd = (amount: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 6 }).format(amount);
 const terminal = new Set(['completed', 'failed', 'cancelled', 'blocked']);
@@ -25,7 +25,7 @@ export function RunInspector({ runs, jobs, usage, approvals, artifacts, busy, co
     <h4><Icon name="shield" size={16} />{approval.tool}</h4><StatusBadge state={approval.state} /><p className="metadata">Run {approval.runId}{approval.jobId ? ` · Job ${approval.jobId}` : ''}</p>
     <pre>{JSON.stringify(approval.args, null, 2)}</pre>
     <details><summary>Exact-action digest</summary><code>{approval.digest}</code></details>
-    {approval.state === 'pending' && <><p className="approval-guidance">Review the exact arguments. Approval permits this action once.</p><div className="button-row"><button className="primary-button" disabled={busy} onClick={() => { void decide(approval.id, 'approve'); }}>Approve this action</button><button disabled={busy} onClick={() => { void decide(approval.id, 'deny'); }}>Deny this action</button></div></>}
+    {approval.state === 'pending' && <><p className="approval-guidance">Review the exact arguments. Approval permits this action once.</p><div className="button-row"><button className="primary-button" disabled={busy} onClick={() => { void decide(approval.id, 'approve', approval.digest); }}>Approve this action</button><button disabled={busy} onClick={() => { void decide(approval.id, 'deny', approval.digest); }}>Deny this action</button></div></>}
     {approval.result && <details open><summary>Tool result</summary><pre>{approval.result}</pre></details>}
   </article>;
   return <section className="panel execution-panel" aria-labelledby="execution-heading">

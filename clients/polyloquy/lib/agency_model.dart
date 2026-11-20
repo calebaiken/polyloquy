@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 
 import 'agency_api.dart';
@@ -62,6 +63,74 @@ class _PendingSubmission {
   }
 }
 
+class _ApprovalReviewChanged extends AgencyException {
+  const _ApprovalReviewChanged()
+    : super('This approval changed or is unavailable. Review it again.');
+}
+
+Json? _frozenApproval(Json row) {
+  final tool = row['tool'], args = row['args'], digest = row['digest'];
+  final expectedKeys = switch (tool) {
+    'workspace.read_file' => const ['path'],
+    'workspace.write_file' => const ['path', 'content'],
+    'artifact.create' => const ['name', 'content'],
+    _ => null,
+  };
+  if (expectedKeys == null ||
+      args is! Json ||
+      args.length != expectedKeys.length ||
+      !isApprovalDigest(digest) ||
+      !isAgencyUuid(row['id']) ||
+      !isAgencyUuid(row['roomId']) ||
+      !isAgencyUuid(row['runId']) ||
+      (row.containsKey('jobId') && !isAgencyUuid(row['jobId'])) ||
+      !_isTimestamp(row['createdAt'])) {
+    return null;
+  }
+  final exactArgs = <String, dynamic>{};
+  for (final key in expectedKeys) {
+    final value = args[key];
+    final limit = switch (key) {
+      'path' => 240,
+      'name' => 120,
+      _ => 100000,
+    };
+    if (value is! String ||
+        value.length > limit ||
+        key != 'content' && value.isEmpty) {
+      return null;
+    }
+    exactArgs[key] = value;
+  }
+  // The broker hashes JSON.stringify with its strict schema's argument order.
+  final encoded = jsonEncode({'tool': tool, 'args': exactArgs});
+  if (sha256.convert(utf8.encode(encoded)).toString() != digest) return null;
+  return Map.unmodifiable({
+    'id': row['id'],
+    'roomId': row['roomId'],
+    'runId': row['runId'],
+    if (row.containsKey('jobId')) 'jobId': row['jobId'],
+    'tool': tool,
+    'args': Map<String, dynamic>.unmodifiable(exactArgs),
+    'digest': digest,
+    'state': row['state'],
+    'createdAt': row['createdAt'],
+  });
+}
+
+bool _isTimestamp(Object? value) =>
+    value is String && DateTime.tryParse(value) != null;
+
+bool _sameApproval(Json first, Json second) => const [
+  'id',
+  'roomId',
+  'runId',
+  'jobId',
+  'tool',
+  'digest',
+  'createdAt',
+].every((key) => first[key] == second[key]);
+
 class AgencyModel extends ChangeNotifier {
   AgencyApi? _api;
   AgencyApi? get agencyApi => _api;
@@ -74,6 +143,16 @@ class AgencyModel extends ChangeNotifier {
   bool busy = false, connected = false, refreshing = false;
   int _generation = 0, _failures = 0;
   bool _disposed = false, _reloadAgain = false;
+  int _runReviewEpoch = 0;
+  Json? _runReviewSnapshot;
+  String _selectedRunId = '';
+  bool _runAcceptsApprovals = false, _runReviewSuspended = false;
+  List<Json> _pendingApprovals = const [], _runArtifacts = const [];
+  String get selectedRunId => _selectedRunId;
+  List<Json> get pendingApprovals => connected ? _pendingApprovals : const [];
+  List<Json> get runArtifacts => connected ? _runArtifacts : const [];
+  bool get canReviewApprovals =>
+      connected && !busy && !refreshing && _runAcceptsApprovals;
   StreamSubscription<int>? _events;
   Timer? _reconnect, _debounce;
   // These are display projections for the current API instance. A thread entry
@@ -134,11 +213,134 @@ class AgencyModel extends ChangeNotifier {
 
   Future<void> _stopReadStream() {
     _generation++;
+    _invalidateRunReview();
     final events = _events;
     _events = null;
     _cancelEventRefresh();
     _reconnect?.cancel();
     return events?.cancel() ?? Future<void>.value();
+  }
+
+  void _invalidateRunReview() {
+    _runReviewEpoch++;
+    _runReviewSnapshot = null;
+    _runAcceptsApprovals = false;
+    _pendingApprovals = const [];
+    _runArtifacts = const [];
+  }
+
+  Json? _findRun(Json data, String id) {
+    if (!isAgencyUuid(id) || !isAgencyUuid(roomId) || !isAgencyUuid(threadId)) {
+      return null;
+    }
+    final matches = rows(data, 'runs').where((run) => run['id'] == id);
+    final run = matches.firstOrNull;
+    if (run == null ||
+        matches.skip(1).isNotEmpty ||
+        run['roomId'] != roomId ||
+        run['threadId'] != threadId) {
+      return null;
+    }
+    return run;
+  }
+
+  Iterable<Json> _selectedRunRows(Json data, String collection) {
+    final records = rows(data, collection);
+    final counts = <Object?, int>{};
+    for (final record in records) {
+      final id = record['id'];
+      counts[id] = (counts[id] ?? 0) + 1;
+    }
+    return records.where(
+      (record) =>
+          counts[record['id']] == 1 &&
+          record['roomId'] == roomId &&
+          record['runId'] == _selectedRunId,
+    );
+  }
+
+  void _projectSelectedRun({bool keepReview = true}) {
+    final previous = keepReview ? _pendingApprovals : const <Json>[];
+    final previousArtifacts = keepReview ? _runArtifacts : const <Json>[];
+    _pendingApprovals = const [];
+    _runArtifacts = const [];
+    _runAcceptsApprovals = false;
+    final data = _runReviewSnapshot;
+    if (data == null || _selectedRunId.isEmpty) return;
+    final run = _findRun(data, _selectedRunId);
+    if (run == null) {
+      _selectedRunId = '';
+      return;
+    }
+    _runAcceptsApprovals = const {
+      'queued',
+      'running',
+      'paused',
+      'waiting_approval',
+    }.contains(run['state']);
+    if (_runAcceptsApprovals) {
+      final approvals = <Json>[];
+      final previousById = {for (final item in previous) item['id']: item};
+      for (final row in _selectedRunRows(data, 'approvals')) {
+        if (row['state'] != 'pending') continue;
+        final approval = _frozenApproval(row);
+        if (approval == null) continue;
+        final prior = previousById[approval['id']];
+        approvals.add(
+          prior != null && _sameApproval(prior, approval) ? prior : approval,
+        );
+      }
+      _pendingApprovals = List.unmodifiable(approvals);
+    }
+    final artifacts = <Json>[];
+    final previousById = {
+      for (final item in previousArtifacts) item['id']: item,
+    };
+    for (final row in _selectedRunRows(data, 'artifacts')) {
+      final name = row['name'], content = row['content'];
+      if (isAgencyUuid(row['id']) &&
+          name is String &&
+          name.isNotEmpty &&
+          // A completed job adds its phase and round to a participant label.
+          name.length <= 160 &&
+          content is String &&
+          // Permit the server's full 256,000-byte provider output. Tool
+          // artifacts have a separate, smaller character cap.
+          content.length <= 256000 &&
+          _isTimestamp(row['createdAt'])) {
+        final artifact = <String, dynamic>{
+          'id': row['id'],
+          'roomId': row['roomId'],
+          'runId': row['runId'],
+          'name': name,
+          'content': content,
+          'createdAt': row['createdAt'],
+        };
+        final prior = previousById[artifact['id']];
+        artifacts.add(
+          prior != null && mapEquals(prior, artifact)
+              ? prior
+              : Map.unmodifiable(artifact),
+        );
+      }
+    }
+    _runArtifacts = List.unmodifiable(artifacts);
+  }
+
+  void selectRun(String id) {
+    if (id == _selectedRunId ||
+        (id.isNotEmpty && _findRun(snapshot, id) == null)) {
+      return;
+    }
+    _selectedRunId = id;
+    _projectSelectedRun(keepReview: false);
+    _changed();
+  }
+
+  void suspendRunReview() {
+    _runReviewSuspended = true;
+    _invalidateRunReview();
+    _changed();
   }
 
   void _storeReading((String, String) scope, Json data) {
@@ -360,6 +562,7 @@ class AgencyModel extends ChangeNotifier {
   }
 
   Future<void> foreground() async {
+    _runReviewSuspended = false;
     final stopped = _stopReadStream();
     final generation = _generation;
     connected = false;
@@ -385,6 +588,7 @@ class AgencyModel extends ChangeNotifier {
     _failures = 0;
     roomId = '';
     threadId = '';
+    _selectedRunId = '';
     snapshot = {};
     error = '';
     notice = '';
@@ -399,6 +603,7 @@ class AgencyModel extends ChangeNotifier {
   /// They never send a cached approval, draft or authority change.
   void clearConnection({String message = ''}) {
     _generation++;
+    _invalidateRunReview();
     unawaited(_events?.cancel());
     _events = null;
     _reconnect?.cancel();
@@ -411,6 +616,7 @@ class AgencyModel extends ChangeNotifier {
     connected = false;
     roomId = '';
     threadId = '';
+    _selectedRunId = '';
     snapshot = {};
     _readings.clear();
     _verifiedSelection = false;
@@ -485,6 +691,7 @@ class AgencyModel extends ChangeNotifier {
     };
     roomId = room;
     threadId = thread;
+    _selectedRunId = '';
     connected = false;
     _verifiedSelection = false;
     error = '';
@@ -502,6 +709,7 @@ class AgencyModel extends ChangeNotifier {
       return;
     }
     final generation = _generation;
+    final reviewEpoch = _runReviewEpoch;
     refreshing = true;
     _changed();
     try {
@@ -552,7 +760,15 @@ class AgencyModel extends ChangeNotifier {
         }
         _rememberVerifiedDiscussion(next);
       }
-      snapshot = next;
+      snapshot = Map.of(next)
+        ..remove('approvals')
+        ..remove('artifacts');
+      if (!_runReviewSuspended &&
+          reviewEpoch == _runReviewEpoch &&
+          threadId.isNotEmpty) {
+        _runReviewSnapshot = next;
+        _projectSelectedRun();
+      }
       _verifiedSelection = true;
       _snapshotRevision++;
       connected = true;
@@ -574,6 +790,7 @@ class AgencyModel extends ChangeNotifier {
       if (!_disposed &&
           identical(api, _api) &&
           (generation == _generation || denied)) {
+        _invalidateRunReview();
         connected = false;
         error = '$cause';
         if (denied) {
@@ -591,6 +808,7 @@ class AgencyModel extends ChangeNotifier {
           _verifiedSelection = false;
           roomId = '';
           threadId = '';
+          _selectedRunId = '';
           snapshot = {};
           if (wasScoped) _reloadAgain = true;
         }
@@ -632,6 +850,7 @@ class AgencyModel extends ChangeNotifier {
   void _streamLost(int generation) {
     if (_disposed || generation != _generation) return;
     _events = null;
+    _invalidateRunReview();
     connected = false;
     error = 'Live connection lost. Cached reading and drafts are retained.';
     _changed();
@@ -714,6 +933,85 @@ class AgencyModel extends ChangeNotifier {
   Future<void> retryPending() async {
     if (!canRetryPending) return;
     await _sendPending(draftScope, _pending[draftScope]!);
+  }
+
+  Future<bool> decideApproval(Json reviewed, String decision) async {
+    final api = _api;
+    final generation = _generation;
+    final room = roomId, thread = threadId, run = _selectedRunId;
+    bool inScope() =>
+        !_disposed &&
+        identical(_api, api) &&
+        generation == _generation &&
+        roomId == room &&
+        threadId == thread;
+    bool inSelection() => inScope() && _selectedRunId == run;
+    bool currentReview() =>
+        inSelection() &&
+        connected &&
+        !refreshing &&
+        _runAcceptsApprovals &&
+        _pendingApprovals.any((row) => identical(reviewed, row));
+
+    if (api == null ||
+        busy ||
+        !const {'approve', 'deny'}.contains(decision) ||
+        !currentReview()) {
+      error = const _ApprovalReviewChanged().message;
+      _changed();
+      return false;
+    }
+    busy = true;
+    error = '';
+    notice = '';
+    _changed();
+    var accepted = false;
+    String? failure;
+    try {
+      final response = await api.decideApproval(
+        reviewed['id'] as String,
+        decision,
+        reviewed['digest'] as String,
+        assertReviewCurrent: () {
+          if (!currentReview()) throw const _ApprovalReviewChanged();
+        },
+      );
+      final receipt = _frozenApproval(response);
+      if (receipt == null || !_sameApproval(reviewed, receipt)) {
+        throw const AgencyException('Invalid approval receipt');
+      }
+      if (receipt['state'] == (decision == 'approve' ? 'executed' : 'denied')) {
+        accepted = true;
+      } else if (decision == 'approve' && receipt['state'] == 'denied') {
+        failure = 'The agency did not execute the approved action.';
+      } else {
+        throw const AgencyException('Invalid approval outcome');
+      }
+    } on _ApprovalReviewChanged catch (cause) {
+      failure = cause.message;
+    } on AgencyException catch (cause) {
+      failure = cause.status == 409
+          ? 'This approval changed or was already decided. Review the updated run.'
+          : 'The decision could not be confirmed. Review the updated run before making another decision.';
+    } finally {
+      if (inScope()) {
+        // A read started before this attempt may still include the old request.
+        // Only a later authoritative read can make a new review available.
+        _invalidateRunReview();
+        await refresh();
+        if (inSelection() && !_runReviewSuspended) {
+          error = failure ?? error;
+          if (accepted) {
+            notice = decision == 'approve'
+                ? 'Approved action executed.'
+                : 'Action denied.';
+          }
+        }
+      }
+      busy = false;
+      _changed();
+    }
+    return accepted && inSelection() && !_runReviewSuspended;
   }
 
   Future<void> _sendPending(String scope, _PendingSubmission command) async {
@@ -810,6 +1108,7 @@ class AgencyModel extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _generation++;
+    _invalidateRunReview();
     _events?.cancel();
     _reconnect?.cancel();
     _cancelEventRefresh();

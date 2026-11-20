@@ -2,6 +2,8 @@
 
 The shared Flutter client connects to authenticated agency snapshots, requests and event streams. It supports explicit browser sign-in, deliberate session restore, local sign-out, and encrypted saved discussion readings and conversation drafts. Installed Windows and iPhone authentication, complete owner capabilities and Linux deployment still require their acceptance runs. The approved design and operating requirements are in `ALPHA_SECURITY_DESIGN.md` and `E1_APPROVAL.md`.
 
+In **Activity**, open **Actions and artifacts** on a run in the selected discussion. Review the exact arguments before approving or denying a pending tool action. The review closes if the app goes inactive or the live action changes. If a response is uncertain, the client refreshes the run. A remaining action needs a new review and decision. Text artifacts open in the same live run view.
+
 ## Trusted initial setup
 
 Use this path for an installation that already has an active grant. An operator must first create the owner binding and the constrained per-installation Keycloak public client through the trusted administration path.

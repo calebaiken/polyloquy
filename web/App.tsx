@@ -134,7 +134,12 @@ export function App() {
         </div><aside className="activity-column" aria-label="Thread activity">
         <RunInspector runs={threadRuns} jobs={state.jobs} usage={state.usage} approvals={state.approvals.filter(item => runIds.has(item.runId))} artifacts={state.artifacts.filter(item => runIds.has(item.runId))} busy={busy}
           control={async (id, action) => { await attempt(async () => { await api(`/runs/${encodeURIComponent(id)}/control`, { action }); }, `Run ${action} requested.`); }}
-          decide={async (id, decision) => { await attempt(async () => { await api(`/approvals/${encodeURIComponent(id)}`, { decision }); }, decision === 'approve' ? 'Exact action approved.' : 'Action denied.'); }} />
+          decide={async (id, decision, digest) => {
+            const accepted = await attempt(async () => {
+              await api(`/approvals/${encodeURIComponent(id)}`, { decision, digest });
+            }, decision === 'approve' ? 'Exact action approved.' : 'Action denied.');
+            if (!accepted) await refresh();
+          }} />
         {room && <AgentsPanel key={`agents-${room.id}`} roomId={room.id} agents={roomAgents} models={state.models} busy={busy}
           save={async (agentId, input) => attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}/agents${agentId ? `/${encodeURIComponent(agentId)}` : ''}`, input, agentId ? 'PATCH' : 'POST'); }, agentId ? 'Agent profile updated. Future runs use these changes.' : 'Persistent agent created. Select it in the composer.')}
           loadHistory={(agentId, signal) => api<AgentHistory>(`/rooms/${encodeURIComponent(room.id)}/agents/${encodeURIComponent(agentId)}/history`, undefined, 'GET', signal)}

@@ -11,6 +11,7 @@ import 'agency_inbox.dart';
 import 'agency_model.dart';
 import 'agency_name_button.dart';
 import 'agency_pairing.dart';
+import 'agency_run_review.dart';
 import 'device_management.dart';
 import 'native_credential_store.dart';
 import 'native_enrollment.dart';
@@ -137,6 +138,7 @@ class _AgencyScreenState extends State<AgencyScreen>
     if (foreground != _foreground) {
       _foreground = foreground;
       if (!foreground) {
+        model.suspendRunReview();
         inbox.closeMailbox();
         _discardSavedDiscussions();
       }
@@ -817,8 +819,21 @@ class _AgencyScreenState extends State<AgencyScreen>
                               : null,
                           child: const Text('Cancel run'),
                         ),
+                      if (run['threadId'] == model.threadId && model.connected)
+                        OutlinedButton(
+                          onPressed: _foreground
+                              ? () => model.selectRun(run['id'] as String)
+                              : null,
+                          child: const Text('Actions and artifacts'),
+                        ),
                     ],
                   ),
+                  if (model.selectedRunId == run['id'] && model.connected)
+                    AgencyRunReview(
+                      key: ValueKey(run['id']),
+                      model: model,
+                      foreground: _foreground,
+                    ),
                 ],
               ),
             ),
