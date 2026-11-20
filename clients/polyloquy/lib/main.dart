@@ -1,10 +1,17 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 
+import 'agent_inbox_view.dart';
 import 'agency_api.dart';
+import 'agency_inbox.dart';
 import 'agency_model.dart';
+import 'agency_name_button.dart';
 import 'agency_pairing.dart';
+import 'device_management.dart';
 import 'native_credential_store.dart';
 import 'native_enrollment.dart';
 import 'native_session.dart';
@@ -68,13 +75,20 @@ class AgencyScreen extends StatefulWidget {
 class _AgencyScreenState extends State<AgencyScreen>
     with WidgetsBindingObserver {
   final model = AgencyModel();
+  final inbox = AgencyInbox();
+  int _inboxRevision = -1;
+  bool _foreground = true;
   final origin = TextEditingController(text: 'http://127.0.0.1:4317');
   final draft = TextEditingController();
   final setup = TextEditingController();
   final _enrollmentId = TextEditingController();
   final _ticket = TextEditingController();
   bool _enteringInvitation = false;
+  static const _secureInput = MethodChannel('app.polyloquy/secure_input');
+  bool _ticketPromptOpen = false;
+  int _invitationGeneration = 0;
   NativeSession? _native;
+  AgencyPairing? _mfaPairing;
   bool _signing = false;
   String _authError = '', _authNotice = '';
   String _authStatus = '';
@@ -91,6 +105,18 @@ class _AgencyScreenState extends State<AgencyScreen>
 
   void changed() {
     if (!mounted) return;
+    inbox.bind(
+      model.agencyApi,
+      roomId: model.roomId,
+      threadId: model.threadId,
+      agents: model.list('agents'),
+      models: model.list('models'),
+      connected: _foreground && model.connected,
+    );
+    if (_inboxRevision != model.snapshotRevision) {
+      _inboxRevision = model.snapshotRevision;
+      if (_foreground && tab == 3) inbox.invalidate();
+    }
     if (draft.text != model.draft) {
       draft.value = TextEditingValue(
         text: model.draft,
@@ -102,22 +128,68 @@ class _AgencyScreenState extends State<AgencyScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(model.foreground());
-    if (state != AppLifecycleState.resumed && _enteringInvitation) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (foreground != _foreground) {
+      _foreground = foreground;
+      if (!foreground) inbox.closeMailbox();
+      changed();
+    }
+    if (foreground) unawaited(model.foreground());
+    // Opening an app-owned Win32 dialog moves focus away from the Flutter
+    // view. The runner cancels the native Edit if the app loses activation.
+    final ownDialogFocus =
+        state == AppLifecycleState.inactive && _ticketPromptOpen;
+    if (!foreground && !ownDialogFocus && _enteringInvitation) {
       setState(_clearInvitation);
     }
   }
 
   void _clearInvitation() {
+    _invitationGeneration++;
+    _ticketPromptOpen = false;
     _enrollmentId.clear();
     _ticket.clear();
     _enteringInvitation = false;
+  }
+
+  Future<void> _enterWindowsTicket() async {
+    if (!_enteringInvitation || _ticketPromptOpen || !_foreground) return;
+    final generation = _invitationGeneration;
+    setState(() {
+      _ticket.clear();
+      _authError = '';
+      _ticketPromptOpen = true;
+    });
+    try {
+      final value = await _secureInput.invokeMethod<String>('enrollmentTicket');
+      if (!mounted || generation != _invitationGeneration) return;
+      setState(() {
+        _ticketPromptOpen = false;
+        if (!_foreground) {
+          _clearInvitation();
+        } else if (value != null) {
+          if (EnrollmentInvitation.validTicket(value)) {
+            _ticket.text = value;
+          } else {
+            _authError = 'Enter a valid single-use ticket.';
+          }
+        }
+      });
+    } catch (_) {
+      if (!mounted || generation != _invitationGeneration) return;
+      setState(() {
+        _ticketPromptOpen = false;
+        _authError = 'The Windows ticket field could not be opened. Try again.';
+        if (!_foreground) _clearInvitation();
+      });
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     model.removeListener(changed);
+    inbox.dispose();
     model.dispose();
     _authAction++;
     unawaited(_native?.dispose().catchError((Object _) {}));
@@ -182,7 +254,7 @@ class _AgencyScreenState extends State<AgencyScreen>
         onInvalidated: _sessionInvalidated,
       ));
   void _submitInvitation() {
-    if (!_enteringInvitation || _signing) return;
+    if (!_enteringInvitation || _signing || _ticketPromptOpen) return;
     try {
       final invitation = EnrollmentInvitation(_enrollmentId.text, _ticket.text);
       unawaited(_signIn(invitation: invitation));
@@ -198,15 +270,29 @@ class _AgencyScreenState extends State<AgencyScreen>
   Future<void> _signIn({
     bool resume = false,
     EnrollmentInvitation? invitation,
+    AgencyPairing? ownerMfaPairing,
   }) async {
     if (_signing || model.busy || _native?.busy == true) return;
+    if (ownerMfaPairing != null) {
+      final session = _native;
+      if (session == null ||
+          !identical(
+            ownerMfaPairing,
+            session.signedIn ? session.pairing : _mfaPairing,
+          )) {
+        return;
+      }
+    }
     final action = ++_authAction;
     setState(() {
       _clearInvitation();
+      _mfaPairing = ownerMfaPairing;
       _signing = true;
       _authError = '';
       _authNotice = '';
-      _authStatus = resume
+      _authStatus = ownerMfaPairing != null
+          ? 'Verify owner MFA for this installation in your browser. If you close the browser, the request will expire.'
+          : resume
           ? 'Restoring the protected agency session…'
           : invitation != null
           ? 'Enrolling this installation. Complete sign-in in your browser.'
@@ -214,7 +300,9 @@ class _AgencyScreenState extends State<AgencyScreen>
     });
     _showAuthFeedback(action);
     try {
-      final pairing = resume ? null : AgencyPairing.parse(setup.text.trim());
+      final pairing = resume
+          ? null
+          : ownerMfaPairing ?? AgencyPairing.parse(setup.text.trim());
       final session = _nativeSession();
       if (resume) {
         await session.restore();
@@ -235,6 +323,9 @@ class _AgencyScreenState extends State<AgencyScreen>
         if (!session.signedIn) {
           _authError =
               'Session ended while loading agency data. Sign in again.';
+        } else if (ownerMfaPairing != null) {
+          _mfaPairing = null;
+          _authNotice = 'Signed in again. Open Manage installations and select the installation again.';
         } else if (!model.connected) {
           _authNotice = 'Sign-in verified. Agency data is unavailable; use Refresh to retry loading it.';
         } else {
@@ -244,7 +335,9 @@ class _AgencyScreenState extends State<AgencyScreen>
     } catch (error) {
       if (mounted && action == _authAction) {
         setState(
-          () => _authError = invitation != null
+          () => _authError = ownerMfaPairing != null
+              ? 'Owner verification did not finish. Retry owner MFA to sign in to this installation.'
+              : invitation != null
               ? 'Enrollment could not be confirmed. Check your agency setup and use Sign in with browser to see whether this installation was enrolled.'
               : error is AuthFailure
               ? error.message
@@ -263,6 +356,7 @@ class _AgencyScreenState extends State<AgencyScreen>
     final action = ++_authAction;
     setState(() {
       _clearInvitation();
+      _mfaPairing = null;
       _signing = true;
       _authError = '';
       _authNotice = '';
@@ -291,44 +385,6 @@ class _AgencyScreenState extends State<AgencyScreen>
         _showAuthFeedback(action);
       }
     }
-  }
-
-  Future<void> nameDialog(
-    String title,
-    Future<void> Function(String) save,
-  ) async {
-    final controller = TextEditingController();
-    final value = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: 120,
-          decoration: const InputDecoration(labelText: 'Name'),
-          onSubmitted: (text) {
-            if (text.trim().isNotEmpty) Navigator.pop(context, text.trim());
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (controller.text.trim().isNotEmpty) {
-                Navigator.pop(context, controller.text.trim());
-              }
-            },
-            child: const Text('Create'),
-          ),
-        ],
-      ),
-    );
-    if (value != null && mounted) await save(value);
-    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
   }
 
   Widget card(Widget child) => Card(
@@ -369,12 +425,11 @@ class _AgencyScreenState extends State<AgencyScreen>
         unawaited(model.selectRoom(id));
       }, 'name'),
       const SizedBox(height: 12),
-      OutlinedButton.icon(
-        onPressed: model.connected && !model.busy
-            ? () => nameDialog('New workspace', model.createRoom)
-            : null,
-        icon: const Icon(Icons.add),
-        label: const Text('New workspace'),
+      AgencyNameButton(
+        model: model,
+        title: 'New workspace',
+        icon: Icons.add,
+        onCreate: model.createRoom,
       ),
       if (model.roomId.isNotEmpty) ...[
         const SizedBox(height: 16),
@@ -382,12 +437,12 @@ class _AgencyScreenState extends State<AgencyScreen>
           unawaited(model.selectThread(id));
         }, 'title'),
         const SizedBox(height: 12),
-        OutlinedButton.icon(
-          onPressed: model.connected && !model.busy
-              ? () => nameDialog('New discussion', model.createThread)
-              : null,
-          icon: const Icon(Icons.forum_outlined),
-          label: const Text('New discussion'),
+        AgencyNameButton(
+          model: model,
+          title: 'New discussion',
+          icon: Icons.forum_outlined,
+          roomId: model.roomId,
+          onCreate: model.createThread,
         ),
       ],
     ],
@@ -482,12 +537,12 @@ class _AgencyScreenState extends State<AgencyScreen>
           const Text('Select a workspace to inspect its persistent agents.'),
         ),
       if (model.roomId.isNotEmpty)
-        OutlinedButton.icon(
-          onPressed: model.connected && !model.busy
-              ? () => nameDialog('New persistent mock agent', model.createAgent)
-              : null,
-          icon: const Icon(Icons.person_add_alt),
-          label: const Text('New persistent mock agent'),
+        AgencyNameButton(
+          model: model,
+          title: 'New persistent mock agent',
+          icon: Icons.person_add_alt,
+          roomId: model.roomId,
+          onCreate: model.createAgent,
         ),
       const SizedBox(height: 16),
       ...model
@@ -626,7 +681,7 @@ class _AgencyScreenState extends State<AgencyScreen>
               ),
             ),
           ),
-        if (_native?.signedIn != true)
+        if (_native?.signedIn != true && _mfaPairing == null)
           TextField(
             controller: setup,
             minLines: 2,
@@ -648,15 +703,26 @@ class _AgencyScreenState extends State<AgencyScreen>
             decoration: const InputDecoration(labelText: 'Enrollment ID'),
           ),
           const SizedBox(height: 12),
-          TextField(
-            controller: _ticket,
-            obscureText: true,
-            autocorrect: false,
-            enableSuggestions: false,
-            enableIMEPersonalizedLearning: false,
-            autofillHints: null,
-            decoration: const InputDecoration(labelText: 'Single-use ticket'),
-          ),
+          if (defaultTargetPlatform == TargetPlatform.windows)
+            OutlinedButton.icon(
+              onPressed: _ticketPromptOpen ? null : _enterWindowsTicket,
+              icon: const Icon(Icons.lock_outline),
+              label: Text(
+                _ticket.text.isEmpty
+                    ? 'Enter single-use ticket'
+                    : 'Replace single-use ticket',
+              ),
+            )
+          else
+            TextField(
+              controller: _ticket,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              autofillHints: null,
+              decoration: const InputDecoration(labelText: 'Single-use ticket'),
+            ),
         ],
         const SizedBox(height: 12),
         Wrap(
@@ -665,7 +731,7 @@ class _AgencyScreenState extends State<AgencyScreen>
           children: [
             if (_enteringInvitation) ...[
               FilledButton(
-                onPressed: _submitInvitation,
+                onPressed: _ticketPromptOpen ? null : _submitInvitation,
                 child: const Text('Enroll with browser'),
               ),
               OutlinedButton(
@@ -673,21 +739,37 @@ class _AgencyScreenState extends State<AgencyScreen>
                 child: const Text('Cancel enrollment'),
               ),
             ],
-            if (_native?.signedIn != true && !_enteringInvitation)
+            if (_mfaPairing case final pairing?
+                when !_signing && _native?.signedIn != true) ...[
+              FilledButton(
+                onPressed: model.busy || _native?.busy == true
+                    ? null
+                    : () => _signIn(ownerMfaPairing: pairing),
+                child: const Text('Retry owner MFA'),
+              ),
+              TextButton(
+                onPressed: () => setState(() {
+                  _mfaPairing = null;
+                  _authError = '';
+                }),
+                child: const Text('Use other setup'),
+              ),
+            ],
+            if (_native?.signedIn != true &&
+                !_enteringInvitation &&
+                _mfaPairing == null) ...[
               FilledButton(
                 onPressed: _signing || model.busy || _native?.busy == true
                     ? null
                     : () => _signIn(),
                 child: const Text('Sign in with browser'),
               ),
-            if (_native?.signedIn != true && !_enteringInvitation)
               OutlinedButton(
                 onPressed: _signing || model.busy || _native?.busy == true
                     ? null
                     : () => _signIn(resume: true),
                 child: const Text('Resume saved agency'),
               ),
-            if (_native?.signedIn != true && !_enteringInvitation)
               OutlinedButton(
                 onPressed: _signing || model.busy || _native?.busy == true
                     ? null
@@ -698,7 +780,8 @@ class _AgencyScreenState extends State<AgencyScreen>
                       }),
                 child: const Text('Use enrollment invitation'),
               ),
-            if (_native != null)
+            ],
+            if (_native != null && !(_signing && _mfaPairing != null))
               OutlinedButton(
                 onPressed: () => _signOut(),
                 child: Text(
@@ -709,6 +792,16 @@ class _AgencyScreenState extends State<AgencyScreen>
               ),
           ],
         ),
+        if (!_signing && _native?.signedIn == true) ...[
+          const SizedBox(height: 12),
+          DeviceManagement(
+            key: ValueKey((_authAction, tab, _native!.authorizationContext)),
+            authorization: _native!,
+            onVerifyOwnerMfa: model.busy || _native!.busy
+                ? null
+                : () => _signIn(ownerMfaPairing: _native!.pairing),
+          ),
+        ],
         if (_native != null) ...[
           const SizedBox(height: 8),
           const Text(
@@ -751,7 +844,12 @@ class _AgencyScreenState extends State<AgencyScreen>
                       _native?.busy == true
                   ? null
                   : () async {
-                      if (_enteringInvitation) setState(_clearInvitation);
+                      if (_enteringInvitation || _mfaPairing != null) {
+                        setState(() {
+                          _clearInvitation();
+                          _mfaPairing = null;
+                        });
+                      }
                       try {
                         await model.connect(origin.text.trim());
                       } catch (error) {
@@ -815,7 +913,19 @@ class _AgencyScreenState extends State<AgencyScreen>
             switch (tab) {
               0 => conversation(),
               1 => agents(),
-              _ => activity(),
+              2 => activity(),
+              _ =>
+                _foreground
+                    ? AgentInboxView(
+                        key: ValueKey((
+                          model.agencyApi,
+                          model.roomId,
+                          model.threadId,
+                        )),
+                        inbox: inbox,
+                        onOpenDiscussion: _openInboxDiscussion,
+                      )
+                    : const SizedBox.shrink(),
             },
           ],
         );
@@ -849,6 +959,7 @@ class _AgencyScreenState extends State<AgencyScreen>
       selectedIndex: tab,
       onDestinationSelected: (value) => setState(() {
         if (tab != value && _enteringInvitation) _clearInvitation();
+        if (tab == 3 && value != tab) inbox.closeMailbox();
         tab = value;
       }),
       destinations: const [
@@ -861,7 +972,20 @@ class _AgencyScreenState extends State<AgencyScreen>
           label: 'Agents',
         ),
         NavigationDestination(icon: Icon(Icons.history), label: 'Activity'),
+        NavigationDestination(icon: Icon(Icons.inbox_outlined), label: 'Inbox'),
       ],
     ),
   );
+
+  void _openInboxDiscussion(String id) {
+    if (!_foreground ||
+        tab != 3 ||
+        !model.connected ||
+        !model.list('threads').any((thread) => thread['id'] == id)) {
+      return;
+    }
+    inbox.closeMailbox();
+    setState(() => tab = 0);
+    if (id != model.threadId) unawaited(model.selectThread(id));
+  }
 }

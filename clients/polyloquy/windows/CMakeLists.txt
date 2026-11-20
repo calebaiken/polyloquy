@@ -91,7 +91,8 @@ endif()
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"
    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-   COMPONENT Runtime)
+   COMPONENT Runtime
+   REGEX "/native_assets/windows/native_assets[.]json$" EXCLUDE)
 
 # Fully re-copy the assets directory on each build to avoid having stale files
 # from a previous install.
@@ -101,6 +102,12 @@ install(CODE "
   " COMPONENT Runtime)
 install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
+
+# The root index distributed by the MSI must describe this application build.
+# Flutter tests can leave a host-specific index in the native-assets directory.
+install(FILES "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}/NativeAssetsManifest.json"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" RENAME "native_assets.json"
+  COMPONENT Runtime)
 
 # Install the AOT library on non-Debug builds only.
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"

@@ -46,3 +46,11 @@ Earlier package/symlink, analysis/lint, OIDC preparation, JWK/Node fixture clean
 Raw local receipts and the full157-file hash map are retained under `docs/local`, principally `native-auth-independent-review.json`, `native-auth-independent-flutter-v6.log`, `native-auth-independent-windows.json`, `native-auth-independent-v6-correspondence-before.json` and `native-auth-independent-v6-correspondence-after.json`. These local artifacts are not shipped as application data.
 
 **Full alpha acceptance: false. Production acceptance: false.**
+
+## Session-bound creation dialogs on Windows
+
+The workspace, discussion and persistent mock-agent creation dialogs capture the agency session that opened them. A change of session closes the dialog and discards its name. Discussion and agent dialogs also close when the selected workspace changes. A transient disconnect preserves the draft in the same session and disables Create until the connection returns.
+
+Seven widget regressions passed on the Windows host. They cover all three dialogs across session replacement, both workspace-scoped dialogs across selection changes, explicit submission after reconnect, and an authority change immediately after a dialog returns. Strict Dart analysis reported zero issues. The complete serial Flutter suite passed 104 of 104 tests, including five interoperability tests using a compiled Node backend verified against 29 source inputs and 25 output hashes. The test job exited with zero processes remaining.
+
+The first full run passed 99 of 104 before the isolated checkout had its backend fixture. Both attempts and the focused test log are retained in `docs/local/session-dialog-validation`. These results cover the source change. The 0.1.5 installer predates it. Packaging and installed acceptance for a successor remain open.
