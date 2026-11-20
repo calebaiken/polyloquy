@@ -47,7 +47,11 @@ The release compiled from 287 pinned files at application revision `5a938df771c1
 
 Fresh installation, upgrade from 0.1.12, Start-menu launch, clean exit and uninstall passed. In a separate installed loopback test, all seven read requests advertised sync version 1. The app recovered from HTTP 422, displayed the refreshed reading and resumed at cursor 2. Independent readback confirmed zero writes, zero runs and clean uninstall.
 
-The native ticket component passed modeled focus and reply ordering checks. The installed foreground trial for 0.1.13 remains open.
+The native ticket component passed modeled focus and reply ordering checks. The installed 0.1.13 trial calibrated both Windows accessibility APIs, then reached its 120-second foreground timeout before opening the ticket form. The test copy uninstalled cleanly. Installed ticket entry remains open.
+
+An additional upgrade trial canceled through Windows Installer after the prior executable disappeared and the exact 0.1.13 executable appeared. Windows restored all 18 prior files and the original Start shortcut. It failed to restore the 0.1.12 installed registration after access-denied errors while writing rollback metadata. The product remained in the advertised state. Automatic rollback remains open.
+
+Separate recovery quarantined the exact test files, cleared the advertised state with the pinned 0.1.12 MSI, then reinstalled and uninstalled 0.1.12 to clear the remaining test key. Independent readback confirmed that both registrations and all live test paths were absent.
 
 ## 0.1.12 Windows package verification
 

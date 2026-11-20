@@ -20,6 +20,8 @@ Strict analysis and all 150 Flutter tests passed, including 10 focused ticket te
 
 The exact 0.1.13 MSI passed fresh installation, upgrade from 0.1.12, Start-menu launch and clean uninstall. The installed loopback client advertised sync version 1 on all seven read requests and recovered from HTTP 422 with zero writes or runs. The attended protected-ticket test still needs a foreground session. [Windows package and checksums](../packaging/windows/README.md#0113-windows-package-verification)
 
+The 0.1.13 foreground trial reached its 120-second timeout before opening the form and removed its test installation. A separate canceled upgrade restored all 18 previous files and the exact shortcut, but access-denied errors during Windows Installer rollback left 0.1.12 advertised. The test-only recovery cleared the remaining registration and paths through the supported predecessor installation and uninstall. Automatic rollback still needs verification in a disposable standard-user Windows session.
+
 ### Windows 0.1.12 package for sync version 1
 
 The exact 0.1.12 MSI passed fresh installation, upgrade from the pinned 0.1.11 MSI, Start-menu launch, clean exit and uninstall. Independent inspection verified all 18 files and the three signed Microsoft runtime DLLs. The source release differs from the tested sync implementation only in application version metadata and the acceptance ledger. [Windows package and checksums](../packaging/windows/README.md#0112-windows-package-verification)
