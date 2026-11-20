@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Versioned Linux server package, November 19, 2026
+
+The [Linux package](../packaging/linux/README.md) contains the compiled server and web UI, the npm lockfile, the operator commands and a systemd unit for one loopback OIDC process. The runbook covers setup, backup, restore, upgrade and rollback with state outside the release directory.
+
+Two Windows builds of `5b3de47` produced byte-identical archives. The verifier matched all 50 payload files and rejected a wrong checksum, an extra state file and a changed unit. An independent Windows exercise installed all 75 production dependencies from the lockfile in the extracted release. The packaged process served its web UI and preserved a room across restart. It refused an anonymous request in OIDC mode. The packaged backup command captured the running agency, and the restored copy retained the room, rotated the epoch and revoked the copied device grant. SQLite ownership was released after each shutdown.
+
+Systemd syntax verification, service supervision and signals, machine reboot, staged upgrade and rollback, and recovery on an isolated Linux host remain open. The Windows exercise used a private test bridge to invoke the shutdown handler and a synthetic issuer for the anonymous refusal.
+
 ### Production listener and runtime recovery, November 19, 2026
 
 The production entry point binds the loopback listener before reconciling task projections and starting the scheduler. A failed bind closes the application and releases the SQLite ownership lock. On Windows, a real occupied-port test preserved the existing listener, queued run, task projection, usage and events. A successful restart recovered the interrupted run. Retrying its request returned the same run without another inference.
@@ -44,7 +52,7 @@ Windows client 0.1.3 distinguishes identity-provider cleanup that needs an opera
 
 | User criterion | Current alpha status |
 |---|---|
-| A: reproducible isolated Linux server | Not yet verified; Docker absent and WSL reports not installed on this Windows host. |
+| A: reproducible isolated Linux server | The versioned archive reproduced byte-for-byte and passed a Windows production-dependency, startup and recovery exercise. Isolated Linux installation and lifecycle acceptance remain open. [Linux package and procedure](../packaging/linux/README.md) |
 | B: approved, implemented security | Owner-approved E1 enrollment has a reviewed client claim path. Windows-hosted Dart and Fastify/SQLite verified a single grant and protected session persistence using a disposable Windows Credential Manager item. Historical Keycloak/PostgreSQL retirement cases passed 16/16. Installed native login against the real provider, operational retirement, owner recovery and shared-session isolation remain open. [Enrollment review](NATIVE_ENROLLMENT_REVIEW.md) |
 | C: installed desktop and mobile | The unsigned Windows x64 0.1.7 MSI passed a fresh installation, a 0.1.6 upgrade and both uninstalls. Each installation matched all 18 packaged files. Interactive ticket entry, authenticated system-browser login and physical iPhone acceptance remain open. [Windows package and procedure](../packaging/windows/README.md) |
 | D: durable addressable async communication | The Windows native inbox test recorded one passive work request and zero runs before activation. After explicit activation, the agency finished one mock invocation while both clients were disconnected. Both recovered the same task and result on reconnect. The compiled browser inbox also has an [independent review](AGENT_COMMUNICATION_UI_REVIEW.md). Live-provider activation remains open. |
