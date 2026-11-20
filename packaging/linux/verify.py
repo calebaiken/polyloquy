@@ -45,6 +45,7 @@ SHA512_INTEGRITY = re.compile(r"sha512-[A-Za-z0-9+/]{86}==")
 COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 WEB_ASSET = re.compile(r"dist/web/assets/[A-Za-z0-9_-]+\.(?:js|css)")
 SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+ZLIB_VERSION = re.compile(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[.-][A-Za-z0-9-]+)*")
 MAX_RELEASE_BYTES = 64 * 1024 * 1024
 MAX_JSON_BYTES = 4 * 1024 * 1024
 MAX_MEMBERS = 1024
@@ -138,10 +139,12 @@ def verify_manifest(manifest, revision, actual):
         raise VerificationError("Unexpected release manifest schema")
     if type(manifest["schema"]) is not int or manifest["schema"] != 1 or manifest["revision"] != revision:
         raise VerificationError("Archive name and release revision disagree")
-    for field, prefix in (("node", "v"), ("npm", ""), ("python", ""), ("zlib", "")):
+    for field, prefix in (("node", "v"), ("npm", ""), ("python", "")):
         value = manifest[field]
         if not isinstance(value, str) or not value.startswith(prefix) or not SEMVER.fullmatch(value[len(prefix):]):
             raise VerificationError("A release tool version is missing or malformed")
+    if not isinstance(manifest["zlib"], str) or not ZLIB_VERSION.fullmatch(manifest["zlib"]):
+        raise VerificationError("The release compression library version is malformed")
     node_version = tuple(map(int, manifest["node"][1:].split(".")))
     if node_version[0] != 24 or node_version[1] < 13 or not manifest["npm"].startswith("11."):
         raise VerificationError("Release has unsupported Node or npm versions")
