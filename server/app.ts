@@ -16,7 +16,7 @@ import { AgencySecurity, agencyIdentity, type OidcOptions, type Principal } from
 import { DeviceCleanupWorker, type DeviceRetirementAdapter } from './device-cleanup.js';
 import {EnrollmentHttp,type EnrollmentAdapters} from './enrollment-http.js';
 
-export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean; exclusive?:boolean; port?:number; oidc?:OidcOptions; idpCleanup?:DeviceRetirementAdapter; /** Trusted server adapters only; no main/environment activation. */ enrollment?:EnrollmentAdapters }
+export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean|'after-listen'; exclusive?:boolean; port?:number; oidc?:OidcOptions; idpCleanup?:DeviceRetirementAdapter; /** Trusted server adapters only; no main/environment activation. */ enrollment?:EnrollmentAdapters }
 export interface OwnedEnrollmentAdapters extends EnrollmentAdapters {privateDirectories:readonly string[];close:()=>{pendingOperations:number}|Promise<{pendingOperations:number}>}
 export interface EnrollmentFactoryContext {privateDirectory:(path:string)=>string}
 export interface AppOptions {
@@ -78,8 +78,26 @@ export async function createApp(options:AppOptions={}) {
   const registry=new Registry(store);const broker=new ToolBroker(store,options.workspaceRoot??resolve('data/workspaces'));
   const engine=new Engine(store,registry,broker);
   stopEngine=()=>engine.stop();
-  const communications=new Communications(store,engine);
+  const deferRecovery=options.startScheduler==='after-listen';
+  const communications=new Communications(store,engine,{deferRecovery});
   closeCommunications=()=>communications.close();
+  let schedulerState: 'idle' | 'starting' | 'running' | 'failed' = 'idle';
+  const startRuntime = () => {
+    if (shutdown) throw new Error('Agency is shutting down');
+    if (schedulerState === 'running') return;
+    if (schedulerState !== 'idle') throw new Error('Runtime activation already attempted');
+    if (deferRecovery && !app.server.listening) throw new Error('Runtime activation requires the agency listener');
+    schedulerState = 'starting';
+    try {
+      if (deferRecovery) communications.recover();
+      engine.start();
+      cleanupWorker?.start();
+      schedulerState = 'running';
+    } catch (error) {
+      schedulerState = 'failed';
+      throw error;
+    }
+  };
   const app=Fastify({logger:false,bodyLimit:2000000,requestTimeout:15000,forceCloseConnections:true});
   partialApp=app;
   const streamOwners=new Map<()=>void,string>();
@@ -160,7 +178,7 @@ export async function createApp(options:AppOptions={}) {
     const {id}=z.object({id:z.string().uuid()}).parse(req.params);z.object({}).strict().parse(req.body);
     const principal=principals.get(req);if(!security||!principal)throw new DomainError(404,'Device security not configured');security.requireRecentMfa(principal);return security.revoke(id,principal);
   });
-  app.get('/api/health',async()=>({ok:true,storage:'sqlite-wal',scheduler:options.startScheduler!==false}));
+  app.get('/api/health',async()=>({ok:true,storage:'sqlite-wal',scheduler:schedulerState==='running'}));
   app.get('/api/state',async req=>{
     const q=z.object({roomId:z.string().optional(),threadId:z.string().optional()}).parse(req.query);
     if(q.roomId)store.require<Room>('rooms',q.roomId);
@@ -255,8 +273,8 @@ export async function createApp(options:AppOptions={}) {
     app.setNotFoundHandler((req,reply)=>req.url.startsWith('/api/')?reply.code(404).send({error:'API route not found'}):reply.sendFile('index.html'));
   }
   app.addHook('onClose',async()=>teardown());
-  if(options.startScheduler!==false){engine.start();cleanupWorker?.start();}
-  return {app,store,registry,engine,broker,agents:engine.agents,communications,security,cleanupWorker};
+  if(options.startScheduler!==false&&!deferRecovery)startRuntime();
+  return {app,store,registry,engine,broker,agents:engine.agents,communications,security,cleanupWorker,startRuntime};
   }catch(error){
     // Close any partially registered plugins too. Each teardown phase runs even
     // if another fails, and cleanup cannot replace the original startup error.

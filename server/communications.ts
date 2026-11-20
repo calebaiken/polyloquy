@@ -22,13 +22,16 @@ export class Communications {
     const row = this.store.db.prepare('SELECT data FROM agent_tasks WHERE run_id=?').get(event.runId);
     if (row) this.reconcile(JSON.parse(String(row.data)) as AgentTask);
   };
-  constructor(readonly store: Store, readonly engine: Engine) {
+  constructor(readonly store: Store, readonly engine: Engine, options: { deferRecovery?: boolean } = {}) {
     store.events.on('event', this.changed);
+    if (!options.deferRecovery) this.recover();
+  }
+  recover() {
     // Notifications are best effort. Repair projections from authoritative runs after a crash,
     // reading bounded batches so a missed callback cannot strand a completed task forever.
     let cursor = 0;
     for (;;) {
-      const rows = store.db.prepare('SELECT rowid AS cursor,data FROM agent_tasks WHERE rowid>? ORDER BY rowid LIMIT 100').all(cursor);
+      const rows = this.store.db.prepare('SELECT rowid AS cursor,data FROM agent_tasks WHERE rowid>? ORDER BY rowid LIMIT 100').all(cursor);
       for (const row of rows) { cursor = Number(row.cursor); this.reconcile(JSON.parse(String(row.data)) as AgentTask); }
       if (rows.length < 100) break;
     }
