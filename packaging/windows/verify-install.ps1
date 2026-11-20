@@ -157,7 +157,7 @@ function Test-InstalledWindow([Diagnostics.Process]$App, [switch]$Inbox) {
 }
 
 function Test-SecureTicketVersion([string]$Version) {
-    $Version -cin @('0.1.5','0.1.6','0.1.7','0.1.8','0.1.9','0.1.10','0.1.11','0.1.12','0.1.13')
+    $Version -cin @('0.1.5','0.1.6','0.1.7','0.1.8','0.1.9','0.1.10','0.1.11','0.1.12','0.1.13','0.1.14')
 }
 
 function Test-EnrollmentWindow([Diagnostics.Process]$App, $Calibration, [string]$Version, [string]$EvidenceRoot) {
@@ -233,7 +233,13 @@ $oldProduct = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'
 $olderProducts = @('{A3C624CD-69D6-4282-ADAF-21504910238D}', '{09242DDB-C75C-48B0-BC72-6678EA0869A6}', '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}')
 $ticketProduct = '{627FA0EB-2916-4961-BFBA-BA6A1C88FD88}'
 $ticketSha256 = 'ba2054d2b1f28f2e46d9c0690eb7e81c8391e8cb232773217237808557af2652'
-if ($productVersion -ceq '0.1.13') {
+if ($productVersion -ceq '0.1.14') {
+    $product = '{AD8856D5-53D9-45A2-ABDE-68DF06508DB7}'
+    $priorProduct = '{0EAAFE04-9BEB-40AB-B3AA-5C3A592ED68D}'
+    $priorVersion = '0.1.13'
+    $priorSha256 = '671d9e3bb412e5ef6b675f5d76b25d57ab8fd303ddd0fa1c2ce76efc0f48b5a6'
+    $olderProducts += @('{472B2A29-60DB-45C3-9F5F-39746F89EF82}', '{1A841DF2-66B1-4085-A838-227B869D8DFE}', '{B0A99E8F-7BFC-45C7-B821-17C27A4B50A2}', '{0F59D20B-F9C5-49A6-90BF-A7F6CFD7148A}', '{1B0B85A4-EAFB-4D4A-8BA9-9E9A9315A38B}', '{880A765C-A681-4DFA-8BCC-876169787E6E}', '{2568E466-116F-4937-8608-2E65A611D4A7}', $ticketProduct, $legacyProduct, $oldProduct)
+} elseif ($productVersion -ceq '0.1.13') {
     $product = '{0EAAFE04-9BEB-40AB-B3AA-5C3A592ED68D}'
     $priorProduct = '{472B2A29-60DB-45C3-9F5F-39746F89EF82}'
     $priorVersion = '0.1.12'
