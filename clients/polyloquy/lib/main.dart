@@ -454,6 +454,16 @@ class _AgencyScreenState extends State<AgencyScreen>
         card(
           const Text('Select or create a workspace and discussion to begin.'),
         ),
+      if (model.threadId.isNotEmpty &&
+          !model.connected &&
+          (model.hasDiscussionReading || !model.refreshing))
+        card(
+          Text(
+            model.hasDiscussionReading
+                ? 'Showing the last view received from the agency.'
+                : 'Reconnect to load this discussion.',
+          ),
+        ),
       ...model
           .list('messages')
           .map(

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:polyloquy/agency_api.dart';
 import 'package:polyloquy/agency_model.dart';
 
 void main() {
@@ -107,7 +108,7 @@ void main() {
       }
       request.response.headers.contentType = ContentType.json;
       if (request.method == 'POST') {
-        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Json;
         keys.add(body['requestKey'] as String);
         if (seen.add(body['requestKey'] as String)) invocations++;
         if (keys.length == 1) {
@@ -117,7 +118,7 @@ void main() {
           socket.destroy();
           return;
         }
-        request.response.write(jsonEncode({'id': 'one-admitted-run'}));
+        request.response.write(jsonEncode(_receipt(request.uri, body)));
       } else {
         final room = request.uri.queryParameters['roomId'];
         final thread = request.uri.queryParameters['threadId'];
@@ -186,6 +187,96 @@ void main() {
       model.dispose();
       await listener.cancel();
       await server.close(force: true);
+    }
+  });
+
+  test('only a matching run receipt resolves the original submission', () async {
+    final agency = await _RecordingAgency.start(loseResponses: 0);
+    final model = agency.model;
+    try {
+      await model.connect(agency.origin);
+      await model.selectRoom('room');
+      await model.selectThread('thread-0');
+      model.selectAgent('agent-a');
+      model.setDraft('Inspect the evidence');
+      final invalid = <dynamic Function(Json)>[
+        (_) => null,
+        (_) => <String, dynamic>{},
+        (r) => {...r, 'id': 'invalid'},
+        (r) => {...r, 'roomId': 'other'},
+        (r) => {...r, 'threadId': 'other'},
+        (r) => {...r, 'requestKey': 'other'},
+        (r) => {...r, 'mode': 'panel'},
+        (r) => {
+          ...r,
+          'participants': [{'agentId': 'agent-b'}],
+        },
+        (r) => {
+          ...r,
+          'participants': [{'agentId': 'agent-a'}, {'agentId': 'agent-b'}],
+        },
+        (r) => {...r, 'limits': {'maxInvocations': 2, 'maxRetries': 0}},
+        (r) => {...r, 'limits': {'maxInvocations': 1, 'maxRetries': 1}},
+      ];
+      for (final change in invalid) {
+        agency.changeReceipt = change;
+        if (agency.calls.isEmpty) {
+          await model.submit();
+        } else {
+          await model.retryPending();
+        }
+        expect(model.hasPendingSubmission, isTrue);
+        expect(model.canSubmit, isFalse);
+        expect(model.error, contains('Retry the original request'));
+        expect(model.notice, isEmpty);
+        expect(model.draft, 'Inspect the evidence');
+      }
+      await model.foreground();
+      expect(agency.calls.length, invalid.length);
+      agency.changeReceipt = null;
+      await model.retryPending();
+      expect(agency.calls.length, invalid.length + 1);
+      for (final call in agency.calls) {
+        expect(call.path, agency.calls.first.path);
+        expect(call.body, agency.calls.first.body);
+      }
+      expect(model.hasPendingSubmission, isFalse);
+      expect(model.draft, isEmpty);
+      expect(model.notice, startsWith('Run admitted.'));
+    } finally {
+      await agency.close();
+    }
+  });
+
+  test('an earlier session receipt preserves a new same-text draft', () async {
+    final agency = await _RecordingAgency.start(loseResponses: 0);
+    final delayed = _DelayedRunApi(agency.origin);
+    final model = _DelayedRunModel(delayed);
+    Future<void> writeDraft() async {
+      await model.connect(agency.origin);
+      await model.selectRoom('room');
+      await model.selectThread('thread-0');
+      model.selectAgent('agent-a');
+      model.setDraft('Inspect the evidence');
+    }
+    try {
+      await writeDraft();
+      final submitted = model.submit();
+      await delayed.received.future.timeout(const Duration(seconds: 8));
+      expect(model.hasPendingSubmission, isTrue);
+      model.clearConnection();
+      await writeDraft();
+      expect(model.hasPendingSubmission, isFalse);
+      delayed.release.complete();
+      await submitted;
+      expect(agency.calls, hasLength(1));
+      expect(model.draft, 'Inspect the evidence');
+      expect(model.notice, isEmpty);
+    } finally {
+      if (!delayed.release.isCompleted) delayed.release.complete();
+      model.dispose();
+      delayed.close();
+      await agency.close();
     }
   });
 
@@ -343,11 +434,57 @@ void main() {
   });
 }
 
+Json _receipt(Uri uri, Json body) => {
+  'id': '48df3cf8-bc85-4666-94a6-b3eb5d3518cd',
+  'roomId': 'room',
+  'threadId': uri.pathSegments[2],
+  'mode': 'manual',
+  'requestKey': body['requestKey'],
+  'participants': body['participants'],
+  'limits': body['limits'],
+};
+
+class _DelayedRunApi extends AgencyApi {
+  _DelayedRunApi(super.address);
+  final received = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<dynamic> request(
+    String path, {
+    String method = 'GET',
+    Json? body,
+    int? strictJsonBytes,
+  }) async {
+    final result = await super.request(
+      path,
+      method: method,
+      body: body,
+      strictJsonBytes: strictJsonBytes,
+    );
+    received.complete();
+    await release.future;
+    return result;
+  }
+}
+
+class _DelayedRunModel extends AgencyModel {
+  final AgencyApi delayed;
+  _DelayedRunModel(this.delayed);
+
+  @override
+  Future<void> action(
+    Future<void> Function(AgencyApi api) work,
+    String success,
+  ) => super.action((_) => work(delayed), success);
+}
+
 class _RecordingAgency {
   final HttpServer server;
   final int loseResponses, threadCount;
   final List<Map<String, dynamic>> runs;
   void Function(HttpResponse)? onEvents;
+  dynamic Function(Json)? changeReceipt;
   final model = AgencyModel();
   final calls = <({String path, Map<String, dynamic> body})>[];
   late final StreamSubscription<HttpRequest> listener;
@@ -398,7 +535,11 @@ class _RecordingAgency {
         (await request.response.detachSocket(writeHeaders: false)).destroy();
         return;
       }
-      request.response.write(jsonEncode({'id': 'admitted'}));
+      final receipt = _receipt(request.uri, body);
+      final change = changeReceipt;
+      request.response.write(
+        jsonEncode(change == null ? receipt : change(receipt)),
+      );
     } else {
       final room = request.uri.queryParameters['roomId'];
       request.response.write(

@@ -157,6 +157,7 @@ class AgencyApi {
     }
     HttpClientRequest? pending;
     AuthorizationStamp? stamp;
+    AgencyException? snapshotDenial;
     try {
       stamp = await _authorize();
       stamp?.assertCurrent();
@@ -180,6 +181,16 @@ class AgencyApi {
         const Duration(seconds: 15),
       );
       stamp?.assertCurrent();
+      if (method == 'GET' &&
+          Uri.parse(path).path == '/api/state' &&
+          const {403, 404, 409}.contains(response.statusCode)) {
+        // A proxy may return a non-JSON error page. Its denial still
+        // invalidates locally displayed readings for this scope.
+        snapshotDenial = AgencyException(
+          'The selected agency scope is unavailable.',
+          response.statusCode,
+        );
+      }
       if (response.statusCode == 401) {
         pending.abort();
         _authorization?.reject(401);
@@ -241,10 +252,12 @@ class AgencyApi {
       }
       stamp?.assertCurrent();
       return result;
-    } on AgencyException {
+    } on AgencyException catch (error) {
+      if (error.status == null && snapshotDenial != null) throw snapshotDenial;
       rethrow;
     } catch (_) {
       pending?.abort();
+      if (snapshotDenial != null) throw snapshotDenial;
       throw const AgencyException(
         'Server unavailable. Cached reading and unsent drafts remain local; writes are never retried automatically.',
       );

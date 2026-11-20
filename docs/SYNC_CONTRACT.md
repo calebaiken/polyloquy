@@ -16,6 +16,10 @@ Future persistent cache keys must include **agency ID + restore/reset epoch + ac
 4. Persist a cursor only after its corresponding state/cache update succeeds. Ignore already applied IDs, reject out-of-scope events and never advance from a malformed frame. Unknown future event types should trigger a scoped snapshot refresh rather than speculative state mutation.
 5. A snapshot reset replaces the projection, avoiding duplicate messages/tasks. A cursor ahead of the restored server returns409 on JSON catch-up and requires fresh snapshot/binding validation. A future epoch change must force this even when numeric cursor ranges overlap. Retention gaps must eventually return an explicit reset requirement; current events have no pruning policy.
 
+The server publishes each committed batch in cursor order. A task projection that commits a result during delivery queues its notifications behind the older events. Live frames carry the payload saved for their own cursor even when execution code updates the same object later in the transaction.
+
+The shared client keeps recently read discussions and room navigation in memory for the current connection. Readings are marked stale during a disconnect or a scope change until a fresh snapshot arrives. If the selected scope is unavailable, the client discards the cached reading and returns to the directory. Browsing an offline discussion never submits its draft.
+
 ### Implemented local JSON catch-up
 
 `GET /api/events/replay?roomId=...&after=0&limit=100`

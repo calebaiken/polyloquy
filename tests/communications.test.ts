@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
-import type { Agent, AgentCommunication, AgentDelivery, AgentTask, Message, Room, Run, Thread } from '../shared/types.js';
+import { EventSource } from 'eventsource';
+import type { Agent, AgentCommunication, AgentDelivery, AgentTask, AuditEvent, Message, ReplayPage, Room, Run, Thread } from '../shared/types.js';
 import { createApp } from '../server/app.js';
 
 type App = Awaited<ReturnType<typeof createApp>>;
@@ -88,6 +89,53 @@ test('durable typed delivery stays passive; explicit activation and uncertain-re
     assert.equal(h.api.store.require<Run>('runs', run.id).invocations, 1); assert.equal(h.api.store.list('runs').length, 1);
     const events = h.api.store.replay(room.id, 0); assert(events.some(e => e.type === 'communication.created')); assert(events.some(e => e.type === 'delivery.updated')); assert(events.some(e => e.type === 'task.updated'));
   } finally { await h.close(); }
+});
+
+test('two live clients receive the same inbox events as durable replay through task completion', async () => {
+  const h = await harness();
+  const streams: EventSource[] = [];
+  try {
+    const { room, thread, agents } = await setup(h.api);
+    const agent = agents[0]!;
+    const after = h.api.store.cursor();
+    const origin = await h.api.app.listen({ host: '127.0.0.1', port: 0 });
+    const streamUrl = new URL('/api/events', origin);
+    streamUrl.search = new URLSearchParams({ roomId: room.id, after: String(after) }).toString();
+    const clients = [0, 1].map(() => {
+      const stream = new EventSource(streamUrl);
+      streams.push(stream);
+      const frames: { id: string; event: AuditEvent }[] = [];
+      stream.onmessage = message => frames.push({ id: message.lastEventId, event: JSON.parse(message.data) as AuditEvent });
+      const failures: string[] = [];
+      stream.onerror = event => failures.push(event.message ?? 'Event stream disconnected');
+      return { stream, frames, failures };
+    });
+    await until(() => {
+      for (const client of clients) assert.deepEqual(client.failures, []);
+      return clients.every(({ stream }) => stream.readyState === EventSource.OPEN);
+    });
+    const communication = await send(h.api, room.id, envelope(thread, [agent]));
+    const delivery = (await page(h.api, room.id, agent.id)).items[0]!.deliveries[0]!;
+    assert.equal(delivery.communicationId, communication.id);
+    const task = await activate(h.api, room.id, delivery, agent);
+    await until(() => Boolean(h.api.store.require<AgentTask>('agent_tasks', task.id).responseCommunicationId));
+    const replay = await h.api.app.inject({ url: '/api/events/replay?' + streamUrl.searchParams.toString() + '&limit=500' });
+    assert.equal(replay.statusCode, 200);
+    const { events, nextCursor, hasMore } = replay.json<ReplayPage>();
+    assert.equal(hasMore, false);
+    assert.ok(events.some(event => event.type === 'run.updated' && (event.data as Run).state === 'completed'));
+    assert.ok(events.some(event => event.type === 'task.updated' && (event.data as AgentTask).responseCommunicationId));
+    await until(() => clients.every(({ frames }) => frames.some(frame => frame.event.id === nextCursor)));
+    for (const { frames } of clients) {
+      assert.deepEqual(frames.map(frame => frame.id), events.map(event => String(event.id)));
+      assert.deepEqual(frames.map(frame => frame.event), events);
+    }
+    for (const client of clients) assert.deepEqual(client.failures, []);
+    assert.equal(h.api.store.require<Run>('runs', task.runId).invocations, 1);
+  } finally {
+    for (const stream of streams) stream.close();
+    await h.close();
+  }
 });
 
 test('communication rejects forged authority, scope escapes, disabled activation, stale profiles and live models without partial writes', async () => {

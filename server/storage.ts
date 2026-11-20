@@ -22,6 +22,7 @@ export class Store {
   readonly events = new EventEmitter();
   private transactionDepth = 0;
   private pending: AuditEvent[] = [];
+  private delivering?: AuditEvent[][];
   private lockPath?: string;
   constructor(path: string, exclusive = true, inspectExisting?: (db: DatabaseSync) => void) {
     const staged = inspectExisting ? stagedDatabaseFile(path) : undefined;
@@ -106,7 +107,9 @@ export class Store {
     try { result = fn(); this.db.exec('COMMIT'); }
     catch (error) { this.db.exec('ROLLBACK'); this.pending = []; throw error; }
     finally { this.transactionDepth--; }
-    const pending = this.pending.splice(0); for (const event of pending) this.notify(event);
+    const committed = this.pending;
+    this.pending = [];
+    this.publishCommitted(committed);
     return result;
   }
   get<T>(table: Table, id: string): T | undefined {
@@ -130,10 +133,28 @@ export class Store {
   }
   event(type: string, data: unknown, scope: { roomId?: string; runId?: string } = {}): AuditEvent {
     const createdAt = new Date().toISOString();
-    const result = this.db.prepare('INSERT INTO events(room_id,run_id,type,data,created_at) VALUES(?,?,?,?,?)').run(scope.roomId ?? null,scope.runId ?? null,type,JSON.stringify(data),createdAt);
-    const event: AuditEvent = { id: Number(result.lastInsertRowid), roomId:scope.roomId, runId:scope.runId, type, data, createdAt };
-    if (this.transactionDepth) this.pending.push(event); else this.notify(event);
+    const payload = JSON.stringify(data);
+    const result = this.db.prepare('INSERT INTO events(room_id,run_id,type,data,created_at) VALUES(?,?,?,?,?)').run(scope.roomId ?? null,scope.runId ?? null,type,payload,createdAt);
+    const event: AuditEvent = { id: Number(result.lastInsertRowid), roomId:scope.roomId, runId:scope.runId, type, data: JSON.parse(payload), createdAt };
+    if (this.transactionDepth) this.pending.push(event); else this.publishCommitted([event]);
     return event;
+  }
+  private publishCommitted(events: AuditEvent[]) {
+    if (!events.length) return;
+    if (this.delivering) {
+      this.delivering.push(events);
+      return;
+    }
+    // A task projection can commit more events while a run update is being
+    // delivered. Publish those only after every subscriber saw the older batch.
+    this.delivering = [events];
+    try {
+      for (const batch of this.delivering) {
+        for (const event of batch) this.notify(event);
+      }
+    } finally {
+      this.delivering = undefined;
+    }
   }
   private notify(event:AuditEvent) {
     // Subscribers cannot roll back committed state or prevent other streams receiving an event.

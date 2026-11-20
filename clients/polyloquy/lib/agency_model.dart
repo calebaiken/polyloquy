@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import 'agency_api.dart';
+import 'agency_pairing.dart' show isAgencyUuid;
 import 'session_authorization.dart';
 
 String commandKey() => List.generate(
@@ -13,9 +14,10 @@ String commandKey() => List.generate(
 ).join();
 
 class _PendingSubmission {
-  final String origin, threadId, agentId, agentLabel, prompt, requestKey;
+  final String origin, roomId, threadId, agentId, agentLabel, prompt, requestKey;
   const _PendingSubmission({
     required this.origin,
+    required this.roomId,
     required this.threadId,
     required this.agentId,
     required this.agentLabel,
@@ -31,6 +33,26 @@ class _PendingSubmission {
     'limits': {'maxInvocations': 1, 'maxRetries': 0},
     'requestKey': requestKey,
   };
+
+  bool matchesReceipt(dynamic run) {
+    if (run is! Json ||
+        !isAgencyUuid(run['id']) ||
+        run['roomId'] != roomId ||
+        run['threadId'] != threadId ||
+        run['requestKey'] != requestKey ||
+        run['mode'] != 'manual') {
+      return false;
+    }
+    final participants = run['participants'];
+    final limits = run['limits'];
+    return participants is List &&
+        participants.length == 1 &&
+        participants.single is Json &&
+        participants.single['agentId'] == agentId &&
+        limits is Json &&
+        limits['maxInvocations'] == 1 &&
+        limits['maxRetries'] == 0;
+  }
 }
 
 class AgencyModel extends ChangeNotifier {
@@ -46,6 +68,15 @@ class AgencyModel extends ChangeNotifier {
   bool _disposed = false, _reloadAgain = false;
   StreamSubscription<int>? _events;
   Timer? _reconnect, _debounce;
+  // These are display projections for the current API instance. A thread entry
+  // contains only its messages. Room summaries and the global pickers stay
+  // separate so returning to a thread never restores an obsolete directory.
+  static const _readingCacheBytes = 4 * 1024 * 1024;
+  static const _readingCacheEntries = 24;
+  final _readings = <(String, String), List<int>>{};
+  bool _verifiedSelection = false;
+  bool get hasDiscussionReading =>
+      threadId.isNotEmpty && snapshot.containsKey('messages');
   final Map<String, String> _drafts = {};
   final Map<String, String> _selectedAgents = {};
   final Map<String, _PendingSubmission> _pending = {};
@@ -85,6 +116,46 @@ class AgencyModel extends ChangeNotifier {
     _debounce = null;
   }
 
+  Future<void> _stopReadStream() {
+    _generation++;
+    final events = _events;
+    _events = null;
+    _cancelEventRefresh();
+    _reconnect?.cancel();
+    return events?.cancel() ?? Future<void>.value();
+  }
+
+  void _storeReading((String, String) scope, Json data) {
+    _readings.remove(scope);
+    final bytes = utf8.encode(jsonEncode(data));
+    if (bytes.length > _readingCacheBytes) return;
+    _readings[scope] = bytes;
+    var total = _readings.values.fold<int>(0, (sum, bytes) => sum + bytes.length);
+    while (_readings.length > _readingCacheEntries ||
+        total > _readingCacheBytes) {
+      total -= _readings.remove(_readings.keys.first)!.length;
+    }
+  }
+
+  Json _readProjection((String, String) scope) {
+    final bytes = _readings.remove(scope);
+    if (bytes == null) return {};
+    _readings[scope] = bytes;
+    return jsonDecode(utf8.decode(bytes)) as Json;
+  }
+
+  Json _roomReading() => {
+    for (final key in ['threads', 'agents', 'runs']) key: snapshot[key],
+  };
+
+  void _rememberSelection() {
+    if (!_verifiedSelection || roomId.isEmpty) return;
+    _storeReading((roomId, ''), _roomReading());
+    if (threadId.isNotEmpty) {
+      _storeReading((roomId, threadId), {'messages': snapshot['messages']});
+    }
+  }
+
   void setDraft(String value) {
     final text = value.length > 24000 ? value.substring(0, 24000) : value;
     _drafts[draftScope] = text;
@@ -104,12 +175,12 @@ class AgencyModel extends ChangeNotifier {
   }
 
   Future<void> foreground() async {
-    await _events?.cancel();
-    _events = null;
-    _generation++;
-    _cancelEventRefresh();
-    _reconnect?.cancel();
-    await refresh();
+    final stopped = _stopReadStream();
+    final generation = _generation;
+    connected = false;
+    _changed();
+    await stopped;
+    if (generation == _generation) await refresh();
   }
 
   Future<void> connect(String origin) async {
@@ -119,13 +190,12 @@ class AgencyModel extends ChangeNotifier {
       await foreground();
       return;
     }
-    await _events?.cancel();
-    _events = null;
-    _reconnect?.cancel();
-    _cancelEventRefresh();
+    final stopped = _stopReadStream();
+    final generation = _generation;
     _api?.close();
     _api = next;
-    _generation++;
+    _readings.clear();
+    _verifiedSelection = false;
     _failures = 0;
     roomId = '';
     threadId = '';
@@ -133,8 +203,10 @@ class AgencyModel extends ChangeNotifier {
     error = '';
     notice = '';
     connected = false;
+    _changed();
     // Cached intents are bounded and origin-scoped; another connection cannot retry them.
-    await refresh();
+    await stopped;
+    if (generation == _generation) await refresh();
   }
 
   /// Security transitions clear every memory projection and uncertain intent.
@@ -153,6 +225,8 @@ class AgencyModel extends ChangeNotifier {
     roomId = '';
     threadId = '';
     snapshot = {};
+    _readings.clear();
+    _verifiedSelection = false;
     _drafts.clear();
     _pending.clear();
     _selectedAgents.clear();
@@ -169,28 +243,39 @@ class AgencyModel extends ChangeNotifier {
   }
 
   Future<void> selectRoom(String id) async {
-    await _events?.cancel();
-    _events = null;
-    _generation++;
-    _cancelEventRefresh();
-    _reconnect?.cancel();
-    roomId = id;
-    threadId = '';
-    snapshot = {'rooms': list('rooms'), 'models': list('models')};
-    _changed();
-    await refresh();
+    if (!list('rooms').any((room) => room['id'] == id)) return;
+    if (id == roomId) return refresh();
+    await _selectScope(id, '');
   }
 
   Future<void> selectThread(String id) async {
-    await _events?.cancel();
-    _events = null;
-    _generation++;
-    _cancelEventRefresh();
-    _reconnect?.cancel();
-    threadId = id;
-    snapshot = {...snapshot, 'messages': []};
+    if (!list('threads').any((thread) => thread['id'] == id)) return;
+    if (id == threadId) return refresh();
+    await _selectScope(roomId, id);
+  }
+
+  Future<void> _selectScope(String room, String thread) async {
+    final stopped = _stopReadStream();
+    final generation = _generation;
+    _rememberSelection();
+    final details = room == roomId
+        ? _roomReading()
+        : _readProjection((room, ''));
+    snapshot = {
+      'rooms': snapshot['rooms'],
+      'models': snapshot['models'],
+      ...details,
+      if (thread.isNotEmpty) ..._readProjection((room, thread)),
+    };
+    roomId = room;
+    threadId = thread;
+    connected = false;
+    _verifiedSelection = false;
+    error = '';
+    notice = '';
     _changed();
-    await refresh();
+    await stopped;
+    if (generation == _generation) await refresh();
   }
 
   Future<void> refresh() async {
@@ -206,7 +291,24 @@ class AgencyModel extends ChangeNotifier {
     try {
       final next = await api.snapshot(roomId: roomId, threadId: threadId);
       if (_disposed || generation != _generation) return;
+      final rooms = (next['rooms'] as List).map((room) => room['id']).toSet();
+      final threads = (next['threads'] as List)
+          .map((thread) => thread['id'])
+          .toSet();
+      if (roomId.isNotEmpty && !rooms.contains(roomId) ||
+          threadId.isNotEmpty && !threads.contains(threadId)) {
+        throw const AgencyException(
+          'The selected workspace or discussion is unavailable.',
+          404,
+        );
+      }
+      _readings.removeWhere((scope, _) {
+        final (room, thread) = scope;
+        return !rooms.contains(room) ||
+            room == roomId && thread.isNotEmpty && !threads.contains(thread);
+      });
       snapshot = next;
+      _verifiedSelection = true;
       _snapshotRevision++;
       connected = true;
       error = '';
@@ -219,10 +321,28 @@ class AgencyModel extends ChangeNotifier {
         _subscribe(api, generation, next['eventCursor'] as int);
       }
     } catch (cause) {
-      if (!_disposed && generation == _generation) {
+      final denied = cause is AgencyException &&
+          const {401, 403, 404, 409}.contains(cause.status);
+      // A late denial on this API can retire an earlier cached scope even
+      // after navigation. A reply from a retired API never touches its successor.
+      if (!_disposed &&
+          identical(api, _api) &&
+          (generation == _generation || denied)) {
         connected = false;
         error = '$cause';
-        _scheduleReconnect();
+        if (denied) {
+          // Access or scope changed. Drop prior readings before any further
+          // navigation, then obtain a fresh directory through the same API.
+          final wasScoped = roomId.isNotEmpty;
+          unawaited(_stopReadStream());
+          _readings.clear();
+          _verifiedSelection = false;
+          roomId = '';
+          threadId = '';
+          snapshot = {};
+          if (wasScoped) _reloadAgain = true;
+        }
+        if (!_reloadAgain) _scheduleReconnect();
       }
     } finally {
       refreshing = false;
@@ -328,6 +448,7 @@ class AgencyModel extends ChangeNotifier {
     final scope = draftScope;
     final command = _PendingSubmission(
       origin: _api!.namespace,
+      roomId: roomId,
       threadId: threadId,
       agentId: agentId,
       agentLabel: selectedAgent?['label'] as String? ?? agentId,
@@ -350,15 +471,21 @@ class AgencyModel extends ChangeNotifier {
           'Return to the original connection to retry this request.',
         );
       }
-      await api.request(
+      final receipt = await api.request(
         '/api/threads/${command.threadId}/runs',
         method: 'POST',
         body: command.body,
       );
+      if (!command.matchesReceipt(receipt)) {
+        throw const AgencyException(
+          'Could not confirm this run. Retry the original request to check its admission.',
+        );
+      }
+      if (!identical(_pending[scope], command)) return;
+      _pending.remove(scope);
       final sameDraft =
           _drafts[scope] == command.prompt &&
           (_selectedAgents[scope] ?? command.agentId) == command.agentId;
-      if (identical(_pending[scope], command)) _pending.remove(scope);
       if (sameDraft) _drafts[scope] = '';
     }, 'Run admitted. Work continues on the server when this app closes.');
   }

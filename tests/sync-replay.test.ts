@@ -5,7 +5,30 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { createApp } from '../server/app.js';
-import type { ReplayPage, Room } from '../shared/types.js';
+import { Store } from '../server/storage.js';
+import type { AuditEvent, ReplayPage, Room } from '../shared/types.js';
+
+test('live subscribers receive the committed versions when a transaction reuses a payload', () => {
+  const store = new Store(':memory:');
+  try {
+    const room: Room = { id: randomUUID(), name: 'Research', context: '', createdAt: new Date().toISOString() };
+    store.put('rooms', room);
+    const scope = { roomId: room.id };
+    const observed: unknown[] = [];
+    store.events.on('event', (event: AuditEvent) => observed.push(structuredClone(event.data)));
+    const payload = { state: 'queued' };
+    store.tx(() => {
+      store.event('project.updated', payload, scope);
+      payload.state = 'running';
+      store.event('project.updated', payload, scope);
+    });
+    const durable = store.replay(room.id, 0).map(event => event.data);
+    assert.deepEqual(durable, [{ state: 'queued' }, { state: 'running' }]);
+    assert.deepEqual(observed, durable);
+  } finally {
+    store.close();
+  }
+});
 
 test('JSON catch-up paginates more than 500 durable events with scoped, ordered, repeatable cursors',async()=>{
   const root=mkdtempSync(join(tmpdir(),'polyloquy-replay-'));

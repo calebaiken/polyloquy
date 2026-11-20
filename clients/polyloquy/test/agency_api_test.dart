@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyloquy/agency_api.dart';
+import 'package:polyloquy/agency_model.dart';
 
 void main() {
   test('development origin guard rejects remote, ambiguous and credential-bearing origins', () {
@@ -262,6 +263,7 @@ void main() {
     final errors = process.stderr.transform(utf8.decoder).listen((_) {});
     var desktop = AgencyApi('http://127.0.0.1:$port');
     var mobile = AgencyApi('http://127.0.0.1:$port');
+    AgencyModel? desktopModel;
     try {
       final deadline = DateTime.now().add(const Duration(seconds: 15));
       while (true) {
@@ -305,30 +307,50 @@ void main() {
         method: 'PUT',
         body: model,
       );
-      final before = await desktop.snapshot(roomId: roomId, threadId: threadId);
+      desktop.close();
+      final workspace = AgencyModel();
+      desktopModel = workspace;
+      await workspace.connect('http://127.0.0.1:$port');
+      desktop = workspace.agencyApi!;
+      await workspace.selectRoom(roomId);
+      await workspace.selectThread(threadId);
+      final before = workspace.snapshot;
       final streamEvent = mobile
           .events(roomId, before['eventCursor'] as int)
           .first;
+      const prompt = 'Verify shared native transport without live model billing';
+      workspace.selectAgent(agent['id'] as String);
+      workspace.setDraft(prompt);
+      expect(workspace.canSubmit, isTrue);
+      await workspace.submit();
+      expect(workspace.error, isEmpty);
+      expect(workspace.notice, startsWith('Run admitted.'));
+      expect(workspace.hasPendingSubmission, isFalse);
+      expect(workspace.draft, isEmpty);
+      final admitted = await desktop.snapshot(roomId: roomId, threadId: threadId);
+      final run = rows(admitted, 'runs').single;
+      expect(run['requestKey'], matches(RegExp(r'^[0-9a-f]{40}$')));
+      expect(run['state'], anyOf('queued', 'running'));
+      // Recover the command key from the independent server snapshot. The
+      // server fingerprints this entire command when checking a replay.
       final command = <String, dynamic>{
-        'requestKey': 'dart-interop-unique-command',
-        'prompt': 'Verify shared native transport without live model billing',
+        'requestKey': run['requestKey'],
+        'prompt': prompt,
         'mode': 'manual',
         'participants': [
           {'agentId': agent['id']},
         ],
         'limits': {'maxInvocations': 1, 'maxRetries': 0},
       };
-      final run = await desktop.request(
-        '/api/threads/$threadId/runs',
-        method: 'POST',
-        body: command,
-      ) as Json;
       expect(
         await streamEvent.timeout(const Duration(seconds: 5)),
         greaterThan(before['eventCursor'] as int),
       );
-      desktop.close();
+      workspace.dispose();
+      desktopModel = null;
       mobile.close();
+      await expectLater(desktop.snapshot(), throwsA(isA<AgencyException>()));
+      await expectLater(mobile.snapshot(), throwsA(isA<AgencyException>()));
       await Future<void>.delayed(const Duration(seconds: 3));
       desktop = AgencyApi('http://127.0.0.1:$port');
       mobile = AgencyApi('http://127.0.0.1:$port');
@@ -358,6 +380,7 @@ void main() {
         agent['id'],
       );
     } finally {
+      desktopModel?.dispose();
       desktop.close();
       mobile.close();
       process.kill();
