@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Encrypted offline discussions and unsent drafts, November 19, 2026
+
+The native client stores up to eight previously authorized discussion views in a 512 KiB encrypted payload. The local key is separate from the session credential and is held under the same installation lease. On the Connect screen, the viewer opens explicitly for a previously verified session, shows the age of the copy, and closes when the app becomes inactive. Views expire after seven days. Local sign-out, confirmed denial and a different agency pairing retire the cache.
+
+Drafts reopen for editing after an authorized read of the same room and thread. A send waits for durable removal of the submitted draft from the cache. Pending requests, Inbox drafts and provider authority stay outside the encrypted payload.
+
+Strict Dart analysis and all 133 Flutter tests passed on Windows. Component verification uses disposable Credential Manager targets and covers sign-out, reopening, tamper rejection, scope changes and the read-only view. Production iOS Keychain behavior, a positive cold reopen from an installed Windows client after trusted private HTTPS sign-in, and physical iPhone acceptance remain open.
+
 ### Versioned Linux server package, November 19, 2026
 
 The [Linux package](../packaging/linux/README.md) contains the compiled server and web UI, the npm lockfile, the operator commands and a systemd unit for one loopback OIDC process. The runbook covers setup, backup, restore, upgrade and rollback with state outside the release directory.

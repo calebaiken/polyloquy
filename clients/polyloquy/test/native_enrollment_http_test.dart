@@ -39,6 +39,7 @@ Future<void> verifyWindowsEnrollment() async {
       WindowsCredentialStore.forTest('Polyloquy.test.$suffix', lock.path);
   final original = vault();
   var targetWasAbsent = false;
+  Directory? cacheDirectory;
   try {
     final system32 = '${Platform.environment['SystemRoot']}/System32';
     final owner = await Process.run('$system32/whoami.exe', [
@@ -68,6 +69,7 @@ Future<void> verifyWindowsEnrollment() async {
       fail('Expected a fresh test target.');
     }
     targetWasAbsent = true;
+    cacheDirectory = await original.cacheDirectory();
     final enrolled = await exerciseEnrollment(original);
     final reopened = vault();
     final cold = NativeSession(reopened, testLoopback: true);
@@ -81,6 +83,8 @@ Future<void> verifyWindowsEnrollment() async {
     }
     await original.open();
     expect(await original.read() == null, isTrue);
+    expect(await original.readCacheKey(), isNull);
+    expect(await cacheDirectory.list().isEmpty, isTrue);
   } finally {
     try {
       if (targetWasAbsent) {
@@ -94,6 +98,7 @@ Future<void> verifyWindowsEnrollment() async {
       }
     } finally {
       await original.close();
+      await cacheDirectory?.delete();
       if (await lock.exists()) {
         await lock.delete();
       }

@@ -1,6 +1,6 @@
 # Native authentication component
 
-This is an E1 implementation increment for the shared Flutter source. It connects the client UI to authenticated agency snapshots, requests and event streams, with explicit browser sign-in, deliberate session restore and local sign-out. It does not accept the installed Windows/iPhone application, production authentication, complete owner capabilities, encrypted persistent offline cache or Linux deployment. The approved design and its separate operational gates remain in `ALPHA_SECURITY_DESIGN.md` and `E1_APPROVAL.md`.
+The shared Flutter client connects to authenticated agency snapshots, requests and event streams. It supports explicit browser sign-in, deliberate session restore, local sign-out, and encrypted saved discussion readings and conversation drafts. Installed Windows and iPhone authentication, complete owner capabilities and Linux deployment still require their acceptance runs. The approved design and operating requirements are in `ALPHA_SECURITY_DESIGN.md` and `E1_APPROVAL.md`.
 
 ## Trusted initial setup
 
@@ -77,6 +77,14 @@ Only the bounded public binding and opaque refresh token persist. Access and ID 
 Before a refresh, the client replaces the record with a token-free `rotating` marker and reads it back, then permits one token POST. A complete newly rotated response and fresh agency-binding check must succeed before the replacement record is written/read back and authority becomes visible. An interrupted operation, lost response, failed persistence, missing/reused refresh token or invalid identity requires interactive login. A stored pending marker is never retried. Library storage is empty memory; automatic expiry/refresh listeners, userinfo and token hints are disabled. Only the owning session operation may refresh.
 
 **Resume saved agency** is an explicit marked refresh, without a browser when valid. Startup does not read credentials automatically. Ordinary application closure preserves an active protected refresh record; local sign-out clears access authority, model data, drafts and pending intent, then attempts protected-record deletion and remote local-grant revocation. A failed deletion remains visible and attempts a token-free tombstone. Unconfirmed remote revocation is disclosed, requiring another owner device/operator. No offline authority change is queued.
+
+### Saved discussions
+
+In Connection settings, choose **Open saved discussions** before connecting. This opens a read-only copy dated by its last successful discussion read. An unlocked device and a previously verified active local pairing are required. The view closes when the app leaves the foreground. Use **Resume saved agency** separately to reconnect. A verified read of the same room and discussion restores any saved unsent conversation draft, ready for review.
+
+The cache holds up to eight recently verified discussions for up to seven days from their last verified reads. Each entry contains bounded message display data and the unsent conversation draft. The encrypted file holds at most 512 KiB of encoded content. It carries no request queue, tokens, event cursors or action permissions. It uses AES-256-GCM with a separate key in Windows Credential Manager or the iPhone Keychain for its full pairing. Inbox drafts remain in memory. [Pointy Castle AES-GCM API](https://pub.dev/documentation/pointycastle/latest/impl.block_cipher.modes.gcm/GCMBlockCipher-class.html)
+
+The client must confirm removal of the saved draft text before sending its request. If the response is uncertain, the running app keeps the original key for an explicit retry. Restarting the app does not restore that submitted draft or create a replacement request. Sign-out, a changed pairing and a verified withdrawal of access retire the affected saved data. Expiry limits what the app shows. Physical erasure and remote removal from an offline device are outside the cache guarantee.
 
 Successful `/api/session/logout` revokes this installation's local agency grant. The separately documented Keycloak retirement adapter remains disabled in production wiring, so this UI result does not prove IdP client/session cleanup. Re-enrollment needs a new registration; never reactivate the revoked one.
 

@@ -15,17 +15,29 @@ abstract interface class CredentialStore {
   Future<void> close();
 }
 
-/// A single generic per-user credential, without encrypted-file fallback.
+/// Cache key custody shares the existing protected storage lease.
+abstract interface class OfflineCacheKeyStore {
+  Future<String?> readCacheKey();
+  Future<void> replaceCacheKey(String value);
+  Future<void> removeCacheKey();
+  Future<Directory> cacheDirectory();
+}
+
+/// Separate generic per-user credentials for sessions and offline cache keys.
 /// The byte lock excludes other application instances across Windows sessions.
-class WindowsCredentialStore implements CredentialStore {
-  final String _target, _lockPath;
+class WindowsCredentialStore implements CredentialStore, OfflineCacheKeyStore {
+  final String _target, _cacheTarget, _lockPath, _cacheName;
   RandomAccessFile? _lease;
   static const maxBytes = 2560;
   WindowsCredentialStore()
     : _target = 'Polyloquy.owner-session.v1',
+      _cacheTarget = 'Polyloquy.offline-cache-key.v1',
+      _cacheName = 'offline-cache-v1',
       _lockPath = _defaultLock();
   WindowsCredentialStore.forTest(String target, String lockPath)
     : _target = target,
+      _cacheTarget = '$target.offline-cache-key.v1',
+      _cacheName = '$target.offline-cache-v1',
       _lockPath = lockPath {
     if (!RegExp(r'^Polyloquy\.test\.[a-zA-Z0-9_-]{16,80}$').hasMatch(target)) {
       throw const AuthFailure('Invalid isolated credential target');
@@ -78,30 +90,35 @@ class WindowsCredentialStore implements CredentialStore {
   }
 
   @override
-  Future<String?> read() async {
+  Future<String?> read() => _readProtected(_target, 'session');
+
+  @override
+  Future<String?> readCacheKey() => _readProtected(_cacheTarget, 'cache key');
+
+  Future<String?> _readProtected(String target, String kind) async {
     _check();
     return using((arena) {
       final result = arena<Pointer<CREDENTIAL>>();
       final read = CredRead(
-        PCWSTR(_target.toNativeUtf16(allocator: arena)),
+        PCWSTR(target.toNativeUtf16(allocator: arena)),
         CRED_TYPE_GENERIC,
         result,
       );
       if (!read.value) {
         if (read.error == ERROR_NOT_FOUND) return null;
-        throw const AuthFailure('Protected session could not be read');
+        throw AuthFailure('Protected $kind could not be read');
       }
       try {
         final record = result.value.ref, size = record.CredentialBlobSize;
         if (record.Type != CRED_TYPE_GENERIC || size < 1 || size > maxBytes) {
-          throw const AuthFailure('Invalid protected session');
+          throw const FormatException();
         }
         return utf8.decode(
           record.CredentialBlob.asTypedList(size),
           allowMalformed: false,
         );
       } catch (_) {
-        throw const AuthFailure('Invalid protected session; sign in again');
+        throw AuthFailure('Invalid protected $kind; sign in again');
       } finally {
         CredFree(result.value);
       }
@@ -109,12 +126,19 @@ class WindowsCredentialStore implements CredentialStore {
   }
 
   @override
-  Future<void> replace(String value) async {
+  Future<void> replace(String value) =>
+      _replaceProtected(_target, 'session', value);
+
+  @override
+  Future<void> replaceCacheKey(String value) =>
+      _replaceProtected(_cacheTarget, 'cache key', value);
+
+  Future<void> _replaceProtected(String target, String kind, String value) async {
     _check();
     final bytes = utf8.encode(value);
     if (bytes.isEmpty || bytes.length > maxBytes) {
-      throw const AuthFailure(
-        'Session exceeds protected storage capacity; sign in again',
+      throw AuthFailure(
+        '${kind == 'session' ? 'Session' : 'Offline cache key'} exceeds protected storage capacity; sign in again',
       );
     }
     using((arena) {
@@ -122,30 +146,67 @@ class WindowsCredentialStore implements CredentialStore {
       blob.asTypedList(bytes.length).setAll(0, bytes);
       record.ref
         ..Type = CRED_TYPE_GENERIC
-        ..TargetName = PWSTR(_target.toNativeUtf16(allocator: arena))
+        ..TargetName = PWSTR(target.toNativeUtf16(allocator: arena))
         ..Persist = CRED_PERSIST_LOCAL_MACHINE
         ..CredentialBlobSize = bytes.length
         ..CredentialBlob = blob
         ..UserName = PWSTR('Polyloquy'.toNativeUtf16(allocator: arena));
-      if (!CredWrite(record, 0).value) {
-        throw const AuthFailure('Protected session could not be saved');
+      try {
+        if (!CredWrite(record, 0).value) {
+          throw AuthFailure('Protected $kind could not be saved');
+        }
+      } finally {
+        blob.asTypedList(bytes.length).fillRange(0, bytes.length, 0);
       }
-      blob.asTypedList(bytes.length).fillRange(0, bytes.length, 0);
     });
   }
 
   @override
-  Future<void> remove() async {
+  Future<void> remove() => _removeProtected(_target, 'session');
+
+  @override
+  Future<void> removeCacheKey() => _removeProtected(_cacheTarget, 'cache key');
+
+  Future<void> _removeProtected(String target, String kind) async {
     _check();
     using((arena) {
       final removed = CredDelete(
-        PCWSTR(_target.toNativeUtf16(allocator: arena)),
+        PCWSTR(target.toNativeUtf16(allocator: arena)),
         CRED_TYPE_GENERIC,
       );
       if (!removed.value && removed.error != ERROR_NOT_FOUND) {
-        throw const AuthFailure('Protected session could not be cleared');
+        throw AuthFailure('Protected $kind could not be cleared');
       }
     });
+  }
+
+  static void _checkCacheDirectory(Directory directory) {
+    final path = directory.path.replaceAll('/', '\\');
+    final attributes = using(
+      (arena) => GetFileAttributes(
+        PCWSTR(path.toNativeUtf16(allocator: arena)),
+      ).value,
+    );
+    if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+      throw const AuthFailure('Offline cache directory unavailable');
+    }
+  }
+
+  @override
+  Future<Directory> cacheDirectory() async {
+    _check();
+    final lease = _lease;
+    final application = File(_lockPath).parent;
+    _checkCacheDirectory(application);
+    final directory = Directory('${application.path}/$_cacheName');
+    await directory.create();
+    _checkCacheDirectory(application);
+    _checkCacheDirectory(directory);
+    if (!identical(lease, _lease)) {
+      throw const AuthFailure('Protected storage unavailable');
+    }
+    return directory;
   }
 
   @override

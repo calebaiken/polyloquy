@@ -1,0 +1,272 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:polyloquy/agency_pairing.dart';
+import 'package:polyloquy/credential_store.dart';
+import 'package:polyloquy/offline_discussions.dart';
+
+import 'auth_support.dart';
+
+class _KeySlot implements OfflineCacheKeyStore {
+  final Directory directory;
+  String? value;
+  bool refuseRemoval = false;
+  _KeySlot(this.directory);
+
+  @override
+  Future<Directory> cacheDirectory() async => directory;
+
+  @override
+  Future<String?> readCacheKey() async => value;
+
+  @override
+  Future<void> replaceCacheKey(String value) async => this.value = value;
+
+  @override
+  Future<void> removeCacheKey() async {
+    if (refuseRemoval) throw StateError('Synthetic protected storage failure');
+    value = null;
+  }
+}
+
+String _thread(int id) =>
+    'bbbbbbbb-1111-4111-8111-${id.toString().padLeft(12, '0')}';
+
+void main() {
+  final now = DateTime.utc(2026, 11, 20, 2);
+  late _KeySlot storage;
+  late EncryptedDiscussionCache cache;
+
+  OfflineDiscussion discussion({
+    int number = 1,
+    List<OfflineMessage>? messages,
+    DateTime? at,
+  }) => OfflineDiscussion(
+    roomId: 'aaaaaaaa-1111-4111-8111-111111111111',
+    threadId: _thread(number),
+    roomName: 'Sensitive room name',
+    threadTitle: 'Sensitive thread title',
+    capturedAt: at ?? now,
+    messages:
+        messages ??
+        const [
+          OfflineMessage(
+            origin: 'human',
+            kind: 'message',
+            status: 'complete',
+            content: 'A private discussion body',
+          ),
+        ],
+    draft: 'A private unsent draft',
+  );
+
+  File sealed() => File('${storage.directory.path}/discussions.v1.gcm');
+
+  setUp(() async {
+    storage = _KeySlot(
+      await Directory.systemTemp.createTemp('polyloquy-cache-'),
+    );
+    cache = EncryptedDiscussionCache.forTest(
+      storage,
+      pairingFixture(),
+      () => now,
+    );
+  });
+
+  tearDown(() async {
+    await for (final entry in storage.directory.list(followLinks: false)) {
+      await entry.delete();
+    }
+    await storage.directory.delete();
+  });
+
+  test(
+    'persists display data and unsent drafts without plaintext projection',
+    () async {
+      expect(await cache.read(), isEmpty);
+      expect(storage.value, isNull);
+      await cache.write([discussion()]);
+      final first = await sealed().readAsBytes();
+      final opaque = utf8.decode(first, allowMalformed: true);
+      for (final text in [
+        'Sensitive room name',
+        'A private discussion body',
+        'A private unsent draft',
+        pairingFixture().ownerSubject,
+        storage.value!,
+      ]) {
+        expect(opaque, isNot(contains(text)));
+      }
+      final reopened = EncryptedDiscussionCache.forTest(
+        storage,
+        pairingFixture(),
+        () => now,
+      );
+      final saved = (await reopened.read()).single;
+      expect(saved.threadId, _thread(1));
+      expect(saved.messages.single.content, 'A private discussion body');
+      expect(saved.draft, 'A private unsent draft');
+
+      await reopened.write([discussion()]);
+      final second = await sealed().readAsBytes();
+      expect(second, isNot(orderedEquals(first)));
+      expect(second.take(12), isNot(orderedEquals(first.take(12))));
+      expect((await reopened.read()).single.draft, saved.draft);
+    },
+  );
+
+  test(
+    'rejects different pairing, a modified tag, short and oversized files',
+    () async {
+      await cache.write([discussion()]);
+      final original = await sealed().readAsBytes();
+      final fields = setupFields();
+      for (final change in <String, String>{
+        'origin': 'https://second.example',
+        'ownerSubject': 'another-owner',
+        'epoch': '77777777-7777-4777-8777-777777777777',
+        'workspaceId': '88888888-8888-4888-8888-888888888888',
+      }.entries) {
+        final wrong = AgencyPairing.parse(
+          jsonEncode({...fields, change.key: change.value}),
+        );
+        final other = EncryptedDiscussionCache.forTest(
+          storage,
+          wrong,
+          () => now,
+        );
+        await expectLater(other.read(), throwsA(isA<OfflineCacheFailure>()));
+      }
+      final tampered = original.toList();
+      tampered[tampered.length - 1] ^= 1;
+      await sealed().writeAsBytes(tampered);
+      await expectLater(cache.read(), throwsA(isA<OfflineCacheFailure>()));
+      await sealed().writeAsBytes([1, 2, 3]);
+      await expectLater(cache.read(), throwsA(isA<OfflineCacheFailure>()));
+      await sealed().writeAsBytes(
+        List.filled(EncryptedDiscussionCache.maxPlaintextBytes + 29, 0),
+      );
+      await expectLater(cache.read(), throwsA(isA<OfflineCacheFailure>()));
+    },
+  );
+
+  test(
+    'caps bytes and discussion count and retains the newest messages',
+    () async {
+      final messages = List.generate(
+        210,
+        (index) => OfflineMessage(
+          origin: 'agent',
+          kind: 'message',
+          status: 'complete',
+          content: '$index${'α' * 3950}',
+        ),
+      );
+      await cache.write([
+        discussion(messages: messages),
+        for (var n = 2; n <= 10; n++) discussion(number: n),
+      ]);
+      final view = await cache.read();
+      expect(view, hasLength(8));
+      expect(view.first.messages.length, lessThan(200));
+      expect(view.first.messages.last.content, startsWith('209'));
+      expect(
+        await sealed().length(),
+        lessThanOrEqualTo(EncryptedDiscussionCache.maxPlaintextBytes + 28),
+      );
+      expect(view.last.threadId, _thread(8));
+    },
+  );
+
+  test(
+    'rejects duplicate scope and expires without creating fresh authority',
+    () async {
+      await expectLater(
+        cache.write([discussion(), discussion()]),
+        throwsA(isA<OfflineCacheFailure>()),
+      );
+      expect(storage.value, isNull);
+      await cache.write([
+        discussion(),
+        discussion(number: 2, at: now.subtract(const Duration(days: 8))),
+      ]);
+      expect((await cache.read()).single.threadId, _thread(1));
+      final expired = EncryptedDiscussionCache.forTest(
+        storage,
+        pairingFixture(),
+        () => now.add(const Duration(days: 8)),
+      );
+      expect(await expired.read(), isEmpty);
+      await cache.clear();
+      expect(storage.value, isNull);
+      expect(await sealed().exists(), isFalse);
+    },
+  );
+
+  test(
+    'retirement reports refused removal and leaves prior ciphertext unreadable',
+    () async {
+      await cache.write([discussion()]);
+      final oldKey = storage.value;
+      final oldBytes = await sealed().readAsBytes();
+      storage.refuseRemoval = true;
+      await expectLater(cache.clear(), throwsA(isA<OfflineCacheFailure>()));
+      expect(storage.value, isNot(oldKey));
+      expect(await sealed().exists(), isFalse);
+      await sealed().writeAsBytes(oldBytes);
+      await expectLater(cache.read(), throwsA(isA<OfflineCacheFailure>()));
+    },
+  );
+
+  test(
+    'Windows Credential Manager retains a separate key through lease reopen',
+    () async {
+      final scratch = await Directory.systemTemp.createTemp('polyloquy-vault-');
+      final random = Random.secure();
+      final id = List.generate(
+        24,
+        (_) => random.nextInt(16).toRadixString(16),
+      ).join();
+      final vault = WindowsCredentialStore.forTest(
+        'Polyloquy.test.$id',
+        '${scratch.path}/session.lock',
+      );
+      final native = EncryptedDiscussionCache(vault, pairingFixture());
+      try {
+        await vault.open();
+        await vault.replace('synthetic protected session');
+        final entry = discussion(
+          at: DateTime.now().subtract(const Duration(seconds: 1)),
+        );
+        await native.write([entry]);
+        await vault.close();
+        await vault.open();
+        expect(await vault.read(), 'synthetic protected session');
+        expect((await native.read()).single.draft, entry.draft);
+        await native.clear();
+        expect(await vault.readCacheKey(), isNull);
+        expect(await vault.read(), 'synthetic protected session');
+        final cacheDir = await vault.cacheDirectory();
+        expect(await cacheDir.list().isEmpty, isTrue);
+      } finally {
+        await vault.open();
+        try {
+          await native.clear();
+        } finally {
+          try {
+            await vault.remove();
+          } finally {
+            await vault.close();
+          }
+        }
+        await for (final entry in scratch.list(followLinks: false)) {
+          await entry.delete();
+        }
+        await scratch.delete();
+      }
+    },
+    skip: !Platform.isWindows,
+  );
+}

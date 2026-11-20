@@ -14,7 +14,7 @@ CredentialStore nativeCredentialStore() {
   );
 }
 
-class KeychainCredentialStore implements CredentialStore {
+class KeychainCredentialStore implements CredentialStore, OfflineCacheKeyStore {
   final MethodChannel _channel;
   final bool _testPlatform;
   String? _lease;
@@ -67,6 +67,55 @@ class KeychainCredentialStore implements CredentialStore {
   Future<void> remove() async {
     _check();
     await _channel.invokeMethod<void>('remove', {'lease': _lease});
+  }
+
+  Future<T?> _cacheCall<T>(String method, {String? value}) async {
+    _check();
+    final lease = _lease;
+    final result = await _channel.invokeMethod<T>(method, {
+      'lease': lease,
+      'value': ?value,
+    });
+    if (_lease != lease || _closing != null) {
+      throw const AuthFailure('Protected storage unavailable');
+    }
+    return result;
+  }
+
+  @override
+  Future<String?> readCacheKey() async {
+    final value = await _cacheCall<String>('readCacheKey');
+    if (value != null &&
+        (value.isEmpty ||
+            utf8.encode(value).length > WindowsCredentialStore.maxBytes)) {
+      throw const AuthFailure('Invalid protected cache key');
+    }
+    return value;
+  }
+
+  @override
+  Future<void> replaceCacheKey(String value) async {
+    if (value.isEmpty ||
+        utf8.encode(value).length > WindowsCredentialStore.maxBytes) {
+      throw const AuthFailure(
+        'Offline cache key exceeds protected storage capacity',
+      );
+    }
+    await _cacheCall<void>('replaceCacheKey', value: value);
+  }
+
+  @override
+  Future<void> removeCacheKey() async {
+    await _cacheCall<void>('removeCacheKey');
+  }
+
+  @override
+  Future<Directory> cacheDirectory() async {
+    final path = await _cacheCall<String>('cacheDirectory');
+    if (path == null || path.isEmpty || !Directory(path).isAbsolute) {
+      throw const AuthFailure('Offline cache directory unavailable');
+    }
+    return Directory(path);
   }
 
   @override

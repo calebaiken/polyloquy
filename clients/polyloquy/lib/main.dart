@@ -15,6 +15,7 @@ import 'device_management.dart';
 import 'native_credential_store.dart';
 import 'native_enrollment.dart';
 import 'native_session.dart';
+import 'offline_discussions.dart';
 
 void main() => runApp(const PolyloquyApp());
 
@@ -95,6 +96,10 @@ class _AgencyScreenState extends State<AgencyScreen>
   final _authFeedbackKey = GlobalKey();
   int? _observingIdleAction;
   int _authAction = 0;
+  int _savedDiscussionsAction = 0;
+  bool _openingSavedDiscussions = false;
+  List<OfflineDiscussion>? _savedDiscussions;
+  OfflineDiscussion? _savedDiscussion;
   int tab = 0;
   @override
   void initState() {
@@ -131,7 +136,10 @@ class _AgencyScreenState extends State<AgencyScreen>
     final foreground = state == AppLifecycleState.resumed;
     if (foreground != _foreground) {
       _foreground = foreground;
-      if (!foreground) inbox.closeMailbox();
+      if (!foreground) {
+        inbox.closeMailbox();
+        _discardSavedDiscussions();
+      }
       changed();
     }
     if (foreground) unawaited(model.foreground());
@@ -190,9 +198,16 @@ class _AgencyScreenState extends State<AgencyScreen>
     WidgetsBinding.instance.removeObserver(this);
     model.removeListener(changed);
     inbox.dispose();
+    final pendingCache = model.waitForDiscussionCache();
     model.dispose();
     _authAction++;
-    unawaited(_native?.dispose().catchError((Object _) {}));
+    _discardSavedDiscussions();
+    final session = _native;
+    if (session != null) {
+      unawaited(
+        pendingCache.whenComplete(session.dispose).catchError((Object _) {}),
+      );
+    }
     _clearInvitation();
     _enrollmentId.dispose();
     _ticket.dispose();
@@ -203,6 +218,7 @@ class _AgencyScreenState extends State<AgencyScreen>
   }
 
   void _sessionInvalidated() {
+    _discardSavedDiscussions();
     _authNotice = '';
     _authError =
         _native?.cleanupWarning ??
@@ -253,6 +269,147 @@ class _AgencyScreenState extends State<AgencyScreen>
         nativeCredentialStore(),
         onInvalidated: _sessionInvalidated,
       ));
+
+  void _discardSavedDiscussions() {
+    _savedDiscussionsAction++;
+    _openingSavedDiscussions = false;
+    _savedDiscussions = null;
+    _savedDiscussion = null;
+  }
+
+  Future<void> _openSavedDiscussions() async {
+    if (!_foreground ||
+        _openingSavedDiscussions ||
+        _signing ||
+        model.busy ||
+        model.agencyApi != null ||
+        _native?.busy == true ||
+        _native?.signedIn == true) {
+      return;
+    }
+    final action = ++_savedDiscussionsAction;
+    bool current() =>
+        mounted && _foreground && action == _savedDiscussionsAction;
+    setState(() {
+      _openingSavedDiscussions = true;
+      _authError = '';
+      _authNotice = '';
+    });
+    try {
+      final entries = await _nativeSession().readSavedDiscussions();
+      if (!current() || model.agencyApi != null) return;
+      setState(() {
+        if (entries.isEmpty) {
+          _authNotice = 'No saved discussions are available on this device.';
+        } else {
+          _savedDiscussions = entries;
+        }
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(
+        () => _authError = 'Could not open saved discussions. Unlock this device and try again.',
+      );
+    } finally {
+      if (current()) {
+        setState(() => _openingSavedDiscussions = false);
+        if (_savedDiscussions == null) _showAuthFeedback(_authAction);
+      }
+    }
+  }
+
+  Widget _savedDiscussionsView(List<OfflineDiscussion> entries) {
+    final selected = _savedDiscussion;
+    final date = MaterialLocalizations.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Saved discussions'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          tooltip: selected == null
+              ? 'Close saved discussions'
+              : 'Back to discussions',
+          onPressed: () => setState(() {
+            if (selected == null) {
+              _discardSavedDiscussions();
+            } else {
+              _savedDiscussion = null;
+            }
+          }),
+        ),
+      ),
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('Offline copy. Read only. Content may be stale.'),
+            ),
+            if (selected == null)
+              Expanded(
+                child: ListView.builder(
+                  itemCount: entries.length,
+                  itemBuilder: (context, index) {
+                    final entry = entries[index];
+                    return ListTile(
+                      title: Text(entry.threadTitle),
+                      subtitle: Text(
+                        '${entry.roomName} · ${date.formatMediumDate(entry.capturedAt.toLocal())}',
+                      ),
+                      onTap: () => setState(() => _savedDiscussion = entry),
+                    );
+                  },
+                ),
+              )
+            else ...[
+              ListTile(
+                title: Text(selected.threadTitle),
+                subtitle: Text(
+                  '${selected.roomName} · ${date.formatMediumDate(selected.capturedAt.toLocal())}',
+                ),
+              ),
+              Expanded(
+                child: ListView.builder(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  itemCount:
+                      selected.messages.length +
+                      (selected.draft.isEmpty ? 0 : 1),
+                  itemBuilder: (context, index) {
+                    if (index == selected.messages.length) {
+                      return card(
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Saved draft'),
+                            SelectableText(selected.draft),
+                          ],
+                        ),
+                      );
+                    }
+                    final message = selected.messages[index];
+                    return card(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${message.origin} · ${message.kind} · ${message.status}',
+                            style: Theme.of(context).textTheme.labelMedium,
+                          ),
+                          SelectableText(message.content),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   void _submitInvitation() {
     if (!_enteringInvitation || _signing || _ticketPromptOpen) return;
     try {
@@ -285,6 +442,7 @@ class _AgencyScreenState extends State<AgencyScreen>
     }
     final action = ++_authAction;
     setState(() {
+      _discardSavedDiscussions();
       _clearInvitation();
       _mfaPairing = ownerMfaPairing;
       _signing = true;
@@ -317,7 +475,10 @@ class _AgencyScreenState extends State<AgencyScreen>
       }
       if (!mounted || action != _authAction) return;
       setState(() => _authStatus = 'Loading authoritative agency data…');
-      await model.connectSecure(session);
+      await model.connectSecure(
+        session,
+        cache: session.authenticatedDiscussionCache(),
+      );
       if (!mounted || action != _authAction) return;
       setState(() {
         if (!session.signedIn) {
@@ -335,7 +496,10 @@ class _AgencyScreenState extends State<AgencyScreen>
     } catch (error) {
       if (mounted && action == _authAction) {
         setState(
-          () => _authError = ownerMfaPairing != null
+          () => _authError =
+              error is AuthFailure && error.code == 'offline_cache_cleanup'
+              ? error.message
+              : ownerMfaPairing != null
               ? 'Owner verification did not finish. Retry owner MFA to sign in to this installation.'
               : invitation != null
               ? 'Enrollment could not be confirmed. Check your agency setup and use Sign in with browser to see whether this installation was enrolled.'
@@ -355,6 +519,7 @@ class _AgencyScreenState extends State<AgencyScreen>
   Future<void> _signOut() async {
     final action = ++_authAction;
     setState(() {
+      _discardSavedDiscussions();
       _clearInvitation();
       _mfaPairing = null;
       _signing = true;
@@ -501,9 +666,11 @@ class _AgencyScreenState extends State<AgencyScreen>
                 maxLines: 8,
                 maxLength: 24000,
                 enabled: !model.busy,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Message draft',
-                  helperText: 'Drafts stay in app memory until sent.',
+                  helperText: _native?.signedIn == true
+                      ? 'Verified discussions and unsent drafts can be saved on this device.'
+                      : 'Drafts stay in app memory until sent.',
                 ),
               ),
               const SizedBox(height: 12),
@@ -781,6 +948,21 @@ class _AgencyScreenState extends State<AgencyScreen>
                 child: const Text('Resume saved agency'),
               ),
               OutlinedButton(
+                onPressed:
+                    _openingSavedDiscussions ||
+                        _signing ||
+                        model.busy ||
+                        model.agencyApi != null ||
+                        _native?.busy == true
+                    ? null
+                    : _openSavedDiscussions,
+                child: Text(
+                  _openingSavedDiscussions
+                      ? 'Opening saved discussions…'
+                      : 'Open saved discussions',
+                ),
+              ),
+              OutlinedButton(
                 onPressed: _signing || model.busy || _native?.busy == true
                     ? null
                     : () => setState(() {
@@ -815,7 +997,7 @@ class _AgencyScreenState extends State<AgencyScreen>
         if (_native != null) ...[
           const SizedBox(height: 8),
           const Text(
-            'Sign-out immediately clears unsent drafts and pending request references on this app. Server work continues.',
+            'Sign-out clears saved discussions and unsent drafts on this app. Server work continues.',
           ),
         ],
         const SizedBox(height: 12),
@@ -832,7 +1014,7 @@ class _AgencyScreenState extends State<AgencyScreen>
         ),
         const SizedBox(height: 8),
         const Text(
-          'Use a loopback development server without signing in. Encrypted persistent cache and full mobile parity remain open gates.',
+          'Use a loopback development server without signing in. Development drafts stay in memory.',
         ),
         const SizedBox(height: 16),
         TextField(
@@ -850,6 +1032,7 @@ class _AgencyScreenState extends State<AgencyScreen>
               onPressed:
                   model.busy ||
                       _signing ||
+                      _openingSavedDiscussions ||
                       _native?.signedIn == true ||
                       _native?.busy == true
                   ? null
@@ -889,7 +1072,14 @@ class _AgencyScreenState extends State<AgencyScreen>
     ),
   );
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    if (_savedDiscussions case final entries?) {
+      return _savedDiscussionsView(entries);
+    }
+    return _agencyScaffold();
+  }
+
+  Widget _agencyScaffold() => Scaffold(
     appBar: AppBar(title: const Text('Polyloquy')),
     body: LayoutBuilder(
       builder: (context, constraints) {
@@ -920,6 +1110,8 @@ class _AgencyScreenState extends State<AgencyScreen>
               ),
             if (model.notice.isNotEmpty)
               card(Semantics(liveRegion: true, child: Text(model.notice))),
+            if (model.discussionCacheWarning case final warning?)
+              card(Semantics(liveRegion: true, child: Text(warning))),
             switch (tab) {
               0 => conversation(),
               1 => agents(),
