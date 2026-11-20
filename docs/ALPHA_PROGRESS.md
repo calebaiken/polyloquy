@@ -18,6 +18,10 @@ The MSI built from application revision `6851039` contains saved-response forwar
 
 In the installed app, the sender previewed the exact saved response and delivered it to the recipient's Inbox as one passive work request. Independent SQLite readback confirmed zero new runs and tasks before activation. Explicit recipient activation produced one mock invocation and one linked artifact, and the source agent's Inbox displayed the exact returned result. The test used a disposable loopback agency and ended with a clean exit and uninstall. Authenticated private HTTPS acceptance remains open.
 
+A separate installed 0.1.10 rehearsal closed the client while its activated mock task was running. The agency released the mock invocation after the process had exited cleanly and all client connections were gone. Independent SQLite readback confirmed one invocation, one linked artifact and the exact result delivered to the source agent's Inbox. The relaunch verifier stopped during process identification, before it inspected the reopened UI. The test installation was verified and removed afterward.
+
+The installed 0.1.10 ticket verifier calibrated its plain and protected reference fields through MSAA and UI Automation, then reached the Windows foreground timeout before opening the enrollment form. The test MSI uninstalled cleanly. Interactive ticket entry and authenticated browser sign-in remain open.
+
 ### Native forwarding of a saved response
 
 The native Inbox can forward a completed response within its discussion using the saved message's provenance. The composer shows the exact excerpt and verifies the current source and recipients before delivery. The existing passive-delivery and explicit-activation boundary applies. An uncertain delivery can be retried with its original key while the source and recipients remain eligible.
@@ -58,6 +62,8 @@ The [Linux package](../packaging/linux/README.md) contains the compiled server a
 
 Two Windows builds of `5b3de47` produced byte-identical archives. The verifier matched all 50 payload files and rejected a wrong checksum, an extra state file and a changed unit. An independent Windows exercise installed all 75 production dependencies from the lockfile in the extracted release. The packaged process served its web UI and preserved a room across restart. It refused an anonymous request in OIDC mode. The packaged backup command captured the running agency, and the restored copy retained the room, rotated the epoch and revoked the copied device grant. SQLite ownership was released after each shutdown.
 
+The refreshed archive built twice from `d4705a62accc58c2e1cd599ef99806328917a4aa` reproduced byte for byte at SHA-256 `c656e642cf045ed9cd2e260e359538d3b7a0e697d36ffec038a4264b7e40ebe1`. Independent readback matched all 50 payload files, including the current reviewed-action enforcement and web assets. On Windows, the extracted release installed all 75 locked production dependencies from a local npm cache, served the compiled web application, preserved its room across restart and refused an anonymous OIDC request. An encrypted backup and restore preserved the room and agency identity, rotated the restored epoch and revoked the copied grant while the source grant stayed active. All SQLite owner locks were released.
+
 Systemd syntax verification, service supervision and signals, machine reboot, staged upgrade and rollback, and recovery on an isolated Linux host remain open. The Windows exercise used a private test bridge to invoke the shutdown handler and a synthetic issuer for the anonymous refusal.
 
 ### Production listener and runtime recovery, November 19, 2026
@@ -92,7 +98,7 @@ Windows client 0.1.3 distinguishes identity-provider cleanup that needs an opera
 
 | User criterion | Current alpha status |
 |---|---|
-| A: reproducible isolated Linux server | The versioned archive reproduced byte-for-byte and passed a Windows production-dependency, startup and recovery exercise. Isolated Linux installation and lifecycle acceptance remain open. [Linux package and procedure](../packaging/linux/README.md) |
+| A: reproducible isolated Linux server | The `d4705a6` archive reproduced byte for byte and passed a Windows production-dependency, startup and recovery exercise. Isolated Linux installation and lifecycle acceptance remain open. [Linux package and procedure](../packaging/linux/README.md) |
 | B: approved, implemented security | Owner-approved E1 enrollment has a reviewed client claim path. Windows-hosted Dart and Fastify/SQLite verified a single grant and protected session persistence using a disposable Windows Credential Manager item. Historical Keycloak/PostgreSQL retirement cases passed 16/16. Installed native login against the real provider, operational retirement, owner recovery and shared-session isolation remain open. [Enrollment review](NATIVE_ENROLLMENT_REVIEW.md) |
 | C: installed desktop and mobile | The unsigned Windows x64 0.1.10 MSI passed fresh installation, upgrade from 0.1.9 and uninstall. A separate Start-menu trial verified the responsive app window, app-local runtime and clean exit. Interactive ticket entry, authenticated system-browser login and physical iPhone acceptance remain open. [Windows package and procedure](../packaging/windows/README.md) |
 | D: durable addressable async communication | The Windows native inbox test recorded one passive work request and zero runs before activation. After explicit activation, the agency finished one mock invocation while both clients were disconnected. Both recovered the same task and result on reconnect. The compiled browser inbox also has an [independent review](AGENT_COMMUNICATION_UI_REVIEW.md). Live-provider activation remains open. |
