@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ModelConfig, ObjectiveDetail, Room, SearchPage, Thread } from '../shared/types.js';
+import type { ModelConfig, ObjectiveDetail, ProjectFileInspection, ProjectSyncResult, Room, SearchPage, Thread } from '../shared/types.js';
 import { api } from './api.js';
 import { useForum } from './useForum.js';
 import { Sidebar } from './Sidebar.js';
@@ -16,6 +16,7 @@ import { AgentsPanel } from './AgentsPanel.js';
 import type { AgentHistory } from './AgentsPanel.js';
 import { InboxPanel } from './InboxPanel.js';
 import { ObjectivesPanel } from './ObjectivesPanel.js';
+import { ProjectsPanel } from './ProjectsPanel.js';
 import { SearchPanel } from './SearchPanel.js';
 
 export function App() {
@@ -153,10 +154,25 @@ export function App() {
           openObjective={objectiveId => { setFocusedObjectiveId(objectiveId); }} />}
         {room && <ObjectivesPanel key={`objectives-${room.id}`} roomId={room.id} threadId={threadId}
           objectives={state.objectives} agents={roomAgents} threads={state.threads} runs={state.runs}
-          artifacts={state.artifacts} messages={state.messages} busy={busy} focusedObjectiveId={focusedObjectiveId}
+          artifacts={state.artifacts} messages={state.messages} projectEvidence={state.projectEvidence}
+          busy={busy} focusedObjectiveId={focusedObjectiveId}
           save={async (objectiveId, input) => attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}/objectives${objectiveId ? `/${encodeURIComponent(objectiveId)}` : ''}`, input, objectiveId ? 'PATCH' : 'POST'); }, objectiveId ? 'Objective updated.' : 'Durable objective created.')}
           loadDetail={(objectiveId, signal) => api<ObjectiveDetail>(`/rooms/${encodeURIComponent(room.id)}/objectives/${encodeURIComponent(objectiveId)}`, undefined, 'GET', signal)}
           openThread={(id, messageId) => { selectThread(id); if (messageId) setMessageTarget(messageId); }} />}
+        {room && <ProjectsPanel key={`projects-${room.id}`} roomId={room.id}
+          bindings={state.projectBindings} evidence={state.projectEvidence} busy={busy}
+          createBinding={async input => attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}/projects`, input, 'POST'); }, 'Read-only project binding added.')}
+          updateBinding={async (bindingId, expectedVersion, patch) => attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}/projects/${encodeURIComponent(bindingId)}`, { expectedVersion, ...patch }, 'PATCH'); }, 'Project binding updated.')}
+          syncBinding={async (bindingId, input) => {
+            const result = await api<ProjectSyncResult>(`/rooms/${encodeURIComponent(room.id)}/projects/${encodeURIComponent(bindingId)}/sync`, input, 'POST');
+            await refresh();
+            return result;
+          }}
+          readFile={async (bindingId, input) => {
+            const result = await api<ProjectFileInspection>(`/rooms/${encodeURIComponent(room.id)}/projects/${encodeURIComponent(bindingId)}/file`, input, 'POST');
+            if (result.evidence) await refresh();
+            return result;
+          }} />}
         <details className="panel workspace-settings" id="workspace-settings"><summary>Workspace settings</summary><p className="muted">Context, tools and model configuration for this room.</p>
         {room && <RoomContext key={`context-${room.id}`} room={room} busy={busy} save={async context => { await attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}`, { context }, 'PATCH'); }, 'Project context saved.'); }} />}
         {room && <ToolsPanel key={`tools-${room.id}`} runs={state.runs} busy={busy} request={async (runId, tool, args) => attempt(async () => { await api('/tools/request', { runId, tool, args }); }, 'Approval request created. Review the exact action above.')} />}

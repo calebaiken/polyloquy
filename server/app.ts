@@ -15,11 +15,12 @@ import { getAdapter } from './providers/index.js';
 import { Communications } from './communications.js';
 import { ObjectiveDirectory } from './objectives.js';
 import { HistorySearch } from './search.js';
+import { ProjectDirectory, type ProjectDirectoryOptions } from './projects.js';
 import { AgencySecurity, agencyIdentity, type OidcOptions, type Principal } from './security.js';
 import { DeviceCleanupWorker, type DeviceRetirementAdapter } from './device-cleanup.js';
 import {EnrollmentHttp,type EnrollmentAdapters} from './enrollment-http.js';
 
-export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean|'after-listen'; exclusive?:boolean; port?:number; oidc?:OidcOptions; idpCleanup?:DeviceRetirementAdapter; /** Trusted server adapters only; no main/environment activation. */ enrollment?:EnrollmentAdapters }
+export interface AppOptions { dbPath?:string; workspaceRoot?:string; webRoot?:string; startScheduler?:boolean|'after-listen'; exclusive?:boolean; port?:number; oidc?:OidcOptions; idpCleanup?:DeviceRetirementAdapter; projects?:ProjectDirectoryOptions; /** Trusted server adapters only; no main/environment activation. */ enrollment?:EnrollmentAdapters }
 export interface OwnedEnrollmentAdapters extends EnrollmentAdapters {privateDirectories:readonly string[];close:()=>{pendingOperations:number}|Promise<{pendingOperations:number}>}
 export interface EnrollmentFactoryContext {privateDirectory:(path:string)=>string}
 export interface AppOptions {
@@ -99,6 +100,7 @@ export async function createApp(options:AppOptions={}) {
   const communications=new Communications(store,engine,{deferRecovery});
   const objectives=new ObjectiveDirectory(store);
   const search=new HistorySearch(store);
+  const projects=new ProjectDirectory(store,{approvedRoots:[resolve(options.workspaceRoot??resolve('data/workspaces'),'projects')],...options.projects});
   closeCommunications=()=>communications.close();
   let schedulerState: 'idle' | 'starting' | 'running' | 'failed' = 'idle';
   const startRuntime = () => {
@@ -204,7 +206,7 @@ export async function createApp(options:AppOptions={}) {
     if(q.threadId){const thread=store.require<Thread>('threads',q.threadId);if(thread.roomId!==q.roomId)throw new DomainError(404,'Thread not in selected room');}
     requireSyncProtocol(q.protocolVersion);
     const scope=q.roomId?{roomId:q.roomId}:undefined;
-    return {protocolVersion:SYNC_PROTOCOL_VERSION,rooms:store.list<Room>('rooms'),models:models(),agents:scope?store.list<Agent>('agents',scope):[],objectives:scope?store.list<Objective>('objectives',scope):[],threads:scope?store.list<Thread>('threads',scope):[],messages:scope&&q.threadId?store.list<Message>('messages',{...scope,threadId:q.threadId}):[],runs:scope?store.list<Run>('runs',scope):[],jobs:scope?store.list<Job>('jobs').filter(j=>store.require<Run>('runs',j.runId).roomId===q.roomId):[],usage:scope?store.list<UsageRecord>('usage',scope):[],approvals:scope?store.list<Approval>('approvals',scope):[],artifacts:scope?store.list<Artifact>('artifacts',scope):[],eventCursor:store.cursor()};
+    return {protocolVersion:SYNC_PROTOCOL_VERSION,rooms:store.list<Room>('rooms'),models:models(),agents:scope?store.list<Agent>('agents',scope):[],objectives:scope?store.list<Objective>('objectives',scope):[],projectBindings:scope?projects.list(q.roomId!):[],projectEvidence:scope?store.list('project_evidence',scope):[],threads:scope?store.list<Thread>('threads',scope):[],messages:scope&&q.threadId?store.list<Message>('messages',{...scope,threadId:q.threadId}):[],runs:scope?store.list<Run>('runs',scope):[],jobs:scope?store.list<Job>('jobs').filter(j=>store.require<Run>('runs',j.runId).roomId===q.roomId):[],usage:scope?store.list<UsageRecord>('usage',scope):[],approvals:scope?store.list<Approval>('approvals',scope):[],artifacts:scope?store.list<Artifact>('artifacts',scope):[],eventCursor:store.cursor()};
   });
   app.post('/api/rooms',async(req,reply)=>{
     const input=z.object({name:z.string().trim().min(1).max(120),context:z.string().max(20000).default('')}).strict().parse(req.body);
@@ -234,6 +236,12 @@ export async function createApp(options:AppOptions={}) {
   app.post('/api/rooms/:roomId/objectives',async(req,reply)=>{const {roomId}=roomParams.parse(req.params);return reply.code(201).send(objectives.create(roomId,req.body));});
   app.get('/api/rooms/:roomId/objectives/:id',async req=>{const {roomId,id}=itemParams.parse(req.params);return objectives.detail(roomId,id);});
   app.patch('/api/rooms/:roomId/objectives/:id',async req=>{const {roomId,id}=itemParams.parse(req.params);return objectives.update(roomId,id,req.body);});
+  app.get('/api/rooms/:roomId/projects',async req=>{const {roomId}=roomParams.parse(req.params);return projects.list(roomId);});
+  app.post('/api/rooms/:roomId/projects',async(req,reply)=>{const {roomId}=roomParams.parse(req.params);return reply.code(201).send(projects.create(roomId,req.body));});
+  app.patch('/api/rooms/:roomId/projects/:id',async req=>{const {roomId,id}=itemParams.parse(req.params);return projects.update(roomId,id,req.body);});
+  app.get('/api/rooms/:roomId/projects/:id/evidence',async req=>{const {roomId,id}=itemParams.parse(req.params);return projects.listEvidence(roomId,id,req.query);});
+  app.post('/api/rooms/:roomId/projects/:id/sync',async req=>{const {roomId,id}=itemParams.parse(req.params);return projects.sync(roomId,id,req.body);});
+  app.post('/api/rooms/:roomId/projects/:id/file',async req=>{const {roomId,id}=itemParams.parse(req.params);return projects.readFile(roomId,id,req.body);});
   app.get('/api/models',async()=>models());
   app.put('/api/models/:id',async req=>{const {id}=idParams.parse(req.params);if((req.body as {id?:string})?.id!==id)throw new DomainError(400,'Model id must match path');return registry.save(req.body);});
   app.get('/api/providers/:provider/discover',async req=>{
@@ -318,7 +326,7 @@ export async function createApp(options:AppOptions={}) {
   }
   app.addHook('onClose',async()=>teardown());
   if(options.startScheduler!==false&&!deferRecovery)startRuntime();
-  return {app,store,registry,engine,broker,agents:engine.agents,communications,objectives,search,security,cleanupWorker,startRuntime};
+  return {app,store,registry,engine,broker,agents:engine.agents,communications,objectives,search,projects,security,cleanupWorker,startRuntime};
   }catch(error){
     // Close any partially registered plugins too. Each teardown phase runs even
     // if another fails, and cleanup cannot replace the original startup error.

@@ -9,6 +9,7 @@ import type {
   ObjectiveDetail,
   ObjectiveEvidenceLink,
   ObjectiveStatus,
+  ProjectEvidence,
   Run,
   Thread,
 } from '../shared/types.js';
@@ -23,6 +24,7 @@ interface Props {
   runs: Run[];
   artifacts: Artifact[];
   messages: Message[];
+  projectEvidence?: ProjectEvidence[];
   busy: boolean;
   focusedObjectiveId?: string;
   save: (objectiveId: string | undefined, input: Record<string, unknown>) => Promise<boolean>;
@@ -51,6 +53,7 @@ export function ObjectivesPanel({
   runs,
   artifacts,
   messages,
+  projectEvidence = [],
   busy,
   focusedObjectiveId,
   save,
@@ -179,6 +182,12 @@ export function ObjectivesPanel({
         id: message.id,
         label: `Message · ${message.origin}: ${message.content.slice(0, 48)}`,
       })),
+    ...projectEvidence.map(ev => ({
+      key: `project_evidence:${ev.id}`,
+      kind: 'project_evidence' as const,
+      id: ev.id,
+      label: `Project ${ev.kind} · ${ev.title} [untrusted]`,
+    })),
   ].filter(option => !pendingLinks.some(link => linkKey(link) === option.key));
 
   const addSelectedEvidence = () => {

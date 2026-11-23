@@ -113,7 +113,7 @@ export interface ProviderAdapter {
 }
 
 export type ObjectiveStatus = 'open' | 'in_progress' | 'blocked' | 'completed' | 'cancelled';
-export type EvidenceLinkKind = 'message' | 'run' | 'artifact' | 'task' | 'communication';
+export type EvidenceLinkKind = 'message' | 'run' | 'artifact' | 'task' | 'communication' | 'project_evidence';
 export interface ObjectiveEvidenceLink {
   kind: EvidenceLinkKind;
   id: string;
@@ -157,8 +157,8 @@ export interface ObjectivePage {
   hasMore: boolean;
   limit: number;
 }
-export type SearchScope = 'all' | 'messages' | 'threads' | 'artifacts' | 'communications' | 'objectives';
-export type SearchHitKind = 'message' | 'thread' | 'artifact' | 'communication' | 'objective';
+export type SearchScope = 'all' | 'messages' | 'threads' | 'artifacts' | 'communications' | 'objectives' | 'project_evidence';
+export type SearchHitKind = 'message' | 'thread' | 'artifact' | 'communication' | 'objective' | 'project_evidence';
 export interface SearchHit {
   kind: SearchHitKind;
   id: string;
@@ -180,4 +180,67 @@ export interface SearchPage {
   nextCursor?: string;
   hasMore: boolean;
   limit: number;
+}
+
+export type ProjectBindingKind = 'local_git' | 'github';
+export type ProjectBindingState = 'active' | 'disabled';
+export interface ProjectBinding {
+  id: string;
+  roomId: string;
+  kind: ProjectBindingKind;
+  label: string;
+  canonicalTarget: string;
+  apiOrigin?: string;
+  credentialEnv?: string;
+  credentialConfigured?: boolean;
+  allowedRefs: string[];
+  state: ProjectBindingState;
+  version: number;
+  lastRevision?: string;
+  lastRef?: string;
+  lastSyncedAt?: string;
+  syncCursor?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+export type ProjectEvidenceKind = 'revision' | 'issue' | 'check_run' | 'file_excerpt';
+export interface ProjectEvidence {
+  id: string;
+  roomId: string;
+  bindingId: string;
+  kind: ProjectEvidenceKind;
+  externalKey: string;
+  title: string;
+  summary: string;
+  url?: string;
+  revision?: string;
+  ref?: string;
+  path?: string;
+  state?: string;
+  contentHash: string;
+  untrustedData: true;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface ProjectSyncResult {
+  binding: ProjectBinding;
+  revision: string;
+  ref: string;
+  created: number;
+  updated: number;
+  unchanged: number;
+  syncedAt: string;
+  items: ProjectEvidence[];
+}
+export interface ProjectFileInspection {
+  bindingId: string;
+  path: string;
+  revision: string;
+  ref: string;
+  content: string;
+  byteLength: number;
+  truncated: boolean;
+  untrustedData: true;
+  evidence?: ProjectEvidence;
 }
