@@ -21,8 +21,9 @@ Milestone A2 ([Issue #2](https://github.com/calebaiken/polyloquy/issues/2)) adds
 - **Evidence links:** Objectives can attach up to 50 deduplicated same-room evidence references across `message`, `run`, `artifact`, `task`, and `communication`. Foreign-room or missing links fail with HTTP `404`. `GET /api/rooms/:roomId/objectives/:id` resolves current titles, states, snippets, and discussion pointers for each link.
 - **Real-time updates:** `objective.created` and `objective.updated` audit events flow through `/api/events/replay` and `/api/events` SSE streams.
 
-## Web UI and acceptance boundaries
+## Web and native Flutter UI
 
 - `web/SearchPanel.tsx` and `web/ObjectivesPanel.tsx` add scoped search, keyset "Load more results" pagination, discussion/message/objective navigation, objective status filtering, evidence inspection, and stale-draft optimistic concurrency protection with explicit reload.
+- `clients/polyloquy/lib/agency_search.dart`, `clients/polyloquy/lib/agency_objectives.dart`, `clients/polyloquy/lib/agency_api.dart`, and `clients/polyloquy/lib/agency_model.dart` add native Flutter scoped history search and durable evidence-linked objectives, wired into the `Activity` tab in `clients/polyloquy/lib/main.dart` while preserving the existing 4-tab `NavigationBar`, and verified by `clients/polyloquy/test/objectives_search_widget_test.dart` and `clients/polyloquy/test/objectives_search_interop_test.dart`.
 - All five routes run behind the existing E1 OIDC `onRequest`/`preHandler`/`onSend`/`onResponse` authentication, binding, and redacted audit boundary when OIDC is enabled.
-- **Open scope:** Native Flutter UI panels for room search and durable objectives remain separate follow-up work under E2.
+- **Open acceptance gates:** Windows MSI packaging of A2 and physical iPhone acceptance remain open.

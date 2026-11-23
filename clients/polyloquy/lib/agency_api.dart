@@ -183,6 +183,137 @@ class AgencyApi {
     );
   }
 
+  Future<Json> searchRoomHistory(
+    String room, {
+    required String query,
+    String scope = 'all',
+    String? threadId,
+    String? agentId,
+    String? cursor,
+    int limit = 20,
+    required void Function() assertRequestCurrent,
+  }) async {
+    final trimmed = query.trim();
+    if (!isAgencyUuid(room) ||
+        trimmed.isEmpty ||
+        trimmed.length > 200 ||
+        !const {
+          'all',
+          'messages',
+          'threads',
+          'artifacts',
+          'communications',
+          'objectives',
+        }.contains(scope) ||
+        (threadId != null && !isAgencyUuid(threadId)) ||
+        (agentId != null && !isAgencyUuid(agentId)) ||
+        (cursor != null && (cursor.isEmpty || cursor.length > 256)) ||
+        limit < 1 ||
+        limit > 50) {
+      throw const AgencyException('Invalid search query');
+    }
+    final path = Uri(
+      path: '/api/rooms/$room/search',
+      queryParameters: {
+        'q': trimmed,
+        'scope': scope,
+        'limit': '$limit',
+        'threadId': ?threadId,
+        'agentId': ?agentId,
+        'cursor': ?cursor,
+      },
+    ).toString();
+    final response = await _request(
+      path,
+      method: 'GET',
+      strictJsonBytes: authenticated ? 512 * 1024 : null,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        response['roomId'] != room ||
+        response['hits'] is! List ||
+        response['hasMore'] is! bool) {
+      throw const AgencyException('Invalid search response');
+    }
+    return response;
+  }
+
+  Future<Json> createObjective(
+    String room,
+    Json payload, {
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room)) {
+      throw const AgencyException('Invalid objective scope');
+    }
+    final response = await _request(
+      '/api/rooms/$room/objectives',
+      method: 'POST',
+      body: payload,
+      strictJsonBytes: authenticated ? 128 * 1024 : null,
+      expectedSuccess: 201,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        !isAgencyUuid(response['id']) ||
+        response['roomId'] != room ||
+        response['version'] is! int ||
+        (response['version'] as int) < 1) {
+      throw const AgencyException('Invalid objective receipt');
+    }
+    return response;
+  }
+
+  Future<Json> updateObjective(
+    String room,
+    String objectiveId,
+    Json changes, {
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room) || !isAgencyUuid(objectiveId)) {
+      throw const AgencyException('Invalid objective scope');
+    }
+    final response = await _request(
+      '/api/rooms/$room/objectives/$objectiveId',
+      method: 'PATCH',
+      body: changes,
+      strictJsonBytes: authenticated ? 128 * 1024 : null,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        response['id'] != objectiveId ||
+        response['roomId'] != room ||
+        response['version'] is! int ||
+        (response['version'] as int) < 1) {
+      throw const AgencyException('Invalid objective receipt');
+    }
+    return response;
+  }
+
+  Future<Json> objectiveDetail(
+    String room,
+    String objectiveId, {
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room) || !isAgencyUuid(objectiveId)) {
+      throw const AgencyException('Invalid objective scope');
+    }
+    final response = await _request(
+      '/api/rooms/$room/objectives/$objectiveId',
+      method: 'GET',
+      strictJsonBytes: authenticated ? 256 * 1024 : null,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        response['objective'] is! Json ||
+        response['objective']['id'] != objectiveId ||
+        response['objective']['roomId'] != room ||
+        response['evidence'] is! List) {
+      throw const AgencyException('Invalid objective detail response');
+    }
+    return response;
+  }
+
   Future<Json> decideApproval(
     String id,
     String decision,
@@ -416,6 +547,15 @@ class AgencyApi {
         if ((result[key] as List).any((item) => item['roomId'] != roomId)) {
           throw const AgencyException('Out-of-scope snapshot rejected');
         }
+      }
+      if (result['objectives'] is List &&
+          (result['objectives'] as List).any(
+            (item) =>
+                item is! Map ||
+                item['id'] is! String ||
+                item['roomId'] != roomId,
+          )) {
+        throw const AgencyException('Out-of-scope snapshot rejected');
       }
     }
     if (threadId.isNotEmpty &&

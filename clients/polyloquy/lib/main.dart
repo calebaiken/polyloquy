@@ -11,8 +11,10 @@ import 'agency_api.dart';
 import 'agency_inbox.dart';
 import 'agency_model.dart';
 import 'agency_name_button.dart';
+import 'agency_objectives.dart';
 import 'agency_pairing.dart';
 import 'agency_run_review.dart';
+import 'agency_search.dart';
 import 'device_management.dart';
 import 'native_credential_store.dart';
 import 'native_enrollment.dart';
@@ -80,6 +82,9 @@ class _AgencyScreenState extends State<AgencyScreen>
   final model = AgencyModel();
   final inbox = AgencyInbox();
   int _inboxRevision = -1;
+  String _lastRoomId = '';
+  String? _inspectedObjectiveId;
+  int _objectiveFocusRequest = 0;
   bool _foreground = true;
   final origin = TextEditingController(text: 'http://127.0.0.1:4317');
   final draft = TextEditingController();
@@ -112,6 +117,10 @@ class _AgencyScreenState extends State<AgencyScreen>
 
   void changed() {
     if (!mounted) return;
+    if (_lastRoomId != model.roomId) {
+      _lastRoomId = model.roomId;
+      _inspectedObjectiveId = null;
+    }
     inbox.bind(
       model.agencyApi,
       roomId: model.roomId,
@@ -224,6 +233,7 @@ class _AgencyScreenState extends State<AgencyScreen>
 
   void _sessionInvalidated() {
     _discardSavedDiscussions();
+    _inspectedObjectiveId = null;
     _authNotice = '';
     _authError =
         _native?.cleanupWarning ??
@@ -526,6 +536,7 @@ class _AgencyScreenState extends State<AgencyScreen>
     setState(() {
       _discardSavedDiscussions();
       _clearInvitation();
+      _inspectedObjectiveId = null;
       _mfaPairing = null;
       _signing = true;
       _authError = '';
@@ -833,16 +844,34 @@ class _AgencyScreenState extends State<AgencyScreen>
                         ),
                     ],
                   ),
-                  if (model.selectedRunId == run['id'] && model.connected)
-                    AgencyRunReview(
-                      key: ValueKey(run['id']),
-                      model: model,
-                      foreground: _foreground,
-                    ),
-                ],
+                    if (model.selectedRunId == run['id'] && model.connected)
+                      AgencyRunReview(
+                        key: ValueKey(run['id']),
+                        model: model,
+                        foreground: _foreground,
+                      ),
+                  ],
+                ),
               ),
             ),
-          ),
+      if (model.roomId.isNotEmpty) ...[
+        AgencySearchSection(
+          key: ValueKey(('search', model.agencyApi, model.roomId)),
+          model: model,
+          onOpenDiscussion: _openActivityDiscussion,
+          onInspectObjective: (id) => setState(() {
+            _inspectedObjectiveId = id;
+            _objectiveFocusRequest++;
+          }),
+        ),
+        AgencyObjectivesSection(
+          key: ValueKey(('objectives', model.agencyApi, model.roomId)),
+          model: model,
+          focusedObjectiveId: _inspectedObjectiveId,
+          focusRequest: _objectiveFocusRequest,
+          onOpenDiscussion: _openActivityDiscussion,
+        ),
+      ],
     ],
   );
   Widget connection() => card(
@@ -1217,6 +1246,17 @@ class _AgencyScreenState extends State<AgencyScreen>
       return;
     }
     inbox.closeMailbox();
+    setState(() => tab = 0);
+    if (id != model.threadId) unawaited(model.selectThread(id));
+  }
+
+  void _openActivityDiscussion(String id) {
+    if (!_foreground ||
+        tab != 2 ||
+        !model.connected ||
+        !model.list('threads').any((thread) => thread['id'] == id)) {
+      return;
+    }
     setState(() => tab = 0);
     if (id != model.threadId) unawaited(model.selectThread(id));
   }

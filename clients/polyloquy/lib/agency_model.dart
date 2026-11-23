@@ -133,6 +133,16 @@ bool _sameApproval(Json first, Json second) => const [
 
 enum AgentProfileSave { saved, stale, unavailable, failed }
 
+enum ObjectiveSave { saved, stale, unavailable, failed }
+
+const objectiveStatuses = <String>[
+  'open',
+  'in_progress',
+  'blocked',
+  'completed',
+  'cancelled',
+];
+
 class AgencyModel extends ChangeNotifier {
   AgencyApi? _api;
   AgencyApi? get agencyApi => _api;
@@ -369,6 +379,7 @@ class AgencyModel extends ChangeNotifier {
 
   Json _roomReading() => {
     for (final key in ['threads', 'agents', 'runs']) key: snapshot[key],
+    if (snapshot.containsKey('objectives')) 'objectives': snapshot['objectives'],
   };
 
   void _rememberSelection() {
@@ -1057,6 +1068,294 @@ class AgencyModel extends ChangeNotifier {
       busy = false;
       _changed();
     }
+  }
+
+  Json? _editableObjective(String room, String objectiveId) {
+    if (!isAgencyUuid(room) || !isAgencyUuid(objectiveId)) return null;
+    final objective = list('objectives')
+        .where((item) => item['id'] == objectiveId)
+        .singleOrNull;
+    final version = objective?['version'];
+    if (objective == null ||
+        objective['roomId'] != room ||
+        version is! int ||
+        version < 1 ||
+        objective['title'] is! String ||
+        objective['description'] is! String ||
+        objective['status'] is! String ||
+        !objectiveStatuses.contains(objective['status']) ||
+        objective['links'] is! List) {
+      return null;
+    }
+    return objective;
+  }
+
+  bool canManageObjectives(AgencyApi binding, String room) =>
+      _agentProfileScope(binding, room) &&
+      connected &&
+      !busy &&
+      isAgencyUuid(room);
+
+  bool canEditObjective(AgencyApi binding, String room, String objectiveId) =>
+      canManageObjectives(binding, room) &&
+      _editableObjective(room, objectiveId) != null;
+
+  bool _validObjectiveLinks(List<Json> links) => links.every(
+    (link) =>
+        const {
+          'message',
+          'run',
+          'artifact',
+          'task',
+          'communication',
+        }.contains(link['kind']) &&
+        link['id'] is String &&
+        (link['id'] as String).isNotEmpty &&
+        (link['id'] as String).length <= 100 &&
+        (!link.containsKey('label') ||
+            (link['label'] is String &&
+                (link['label'] as String).trim().isNotEmpty &&
+                (link['label'] as String).trim().length <= 120)),
+  );
+
+  Future<ObjectiveSave> createObjective({
+    required AgencyApi binding,
+    required String room,
+    required String requestKey,
+    required String title,
+    required String description,
+    required String status,
+    String? blocker,
+    String? threadId,
+    String? ownerAgentId,
+    List<Json> links = const [],
+  }) async {
+    if (!canManageObjectives(binding, room)) {
+      return ObjectiveSave.unavailable;
+    }
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) && generation == _generation;
+
+    final trimmedTitle = title.trim();
+    final trimmedBlocker = blocker?.trim() ?? '';
+    if (requestKey.length < 8 ||
+        requestKey.length > 100 ||
+        trimmedTitle.isEmpty ||
+        trimmedTitle.length > 160 ||
+        description.length > 8000 ||
+        !objectiveStatuses.contains(status) ||
+        trimmedBlocker.length > 500 ||
+        (threadId != null && !isAgencyUuid(threadId)) ||
+        (ownerAgentId != null && !isAgencyUuid(ownerAgentId)) ||
+        links.length > 50 ||
+        !_validObjectiveLinks(links)) {
+      return ObjectiveSave.failed;
+    }
+
+    final payload = <String, dynamic>{
+      'requestKey': requestKey,
+      'title': trimmedTitle,
+      'description': description,
+      'status': status,
+      if (trimmedBlocker.isNotEmpty) 'blocker': trimmedBlocker,
+      'threadId': ?threadId,
+      'ownerAgentId': ?ownerAgentId,
+      'links': links,
+    };
+    busy = true;
+    _changed();
+    try {
+      var outcome = ObjectiveSave.failed;
+      try {
+        final receipt = await binding.createObjective(
+          room,
+          payload,
+          assertRequestCurrent: () {
+            if (!inScope() || !connected) {
+              throw const AgencyException('Objectives are unavailable.');
+            }
+          },
+        );
+        if (isAgencyUuid(receipt['id']) &&
+            receipt['roomId'] == room &&
+            receipt['title'] == trimmedTitle) {
+          outcome = ObjectiveSave.saved;
+        }
+      } on AgencyException catch (cause) {
+        if (cause.status == 401 || cause.status == 403) {
+          return ObjectiveSave.unavailable;
+        }
+        if (cause.status == 409) {
+          outcome = ObjectiveSave.stale;
+        }
+      }
+      if (!inScope()) return ObjectiveSave.unavailable;
+      await refresh();
+      return inScope() ? outcome : ObjectiveSave.unavailable;
+    } finally {
+      busy = false;
+      _changed();
+    }
+  }
+
+  Future<ObjectiveSave> saveObjective({
+    required AgencyApi binding,
+    required String room,
+    required String objectiveId,
+    required int expectedVersion,
+    required String title,
+    required String description,
+    required String status,
+    String? blocker,
+    String? threadId,
+    String? ownerAgentId,
+    List<Json> addLinks = const [],
+    List<Json> removeLinks = const [],
+  }) async {
+    if (!canEditObjective(binding, room, objectiveId)) {
+      return ObjectiveSave.unavailable;
+    }
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) && generation == _generation;
+
+    final current = _editableObjective(room, objectiveId)!;
+    if (current['version'] != expectedVersion) {
+      await refresh();
+      return inScope() ? ObjectiveSave.stale : ObjectiveSave.unavailable;
+    }
+
+    final trimmedTitle = title.trim();
+    final trimmedBlocker = blocker?.trim() ?? '';
+    if (trimmedTitle.isEmpty ||
+        trimmedTitle.length > 160 ||
+        description.length > 8000 ||
+        !objectiveStatuses.contains(status) ||
+        trimmedBlocker.length > 500 ||
+        (threadId != null && !isAgencyUuid(threadId)) ||
+        (ownerAgentId != null && !isAgencyUuid(ownerAgentId)) ||
+        addLinks.length > 20 ||
+        removeLinks.length > 20 ||
+        !_validObjectiveLinks(addLinks) ||
+        !_validObjectiveLinks(removeLinks)) {
+      return ObjectiveSave.failed;
+    }
+
+    final changes = <String, dynamic>{
+      'expectedVersion': expectedVersion,
+      'title': trimmedTitle,
+      'description': description,
+      'status': status,
+      'blocker': trimmedBlocker.isEmpty ? null : trimmedBlocker,
+      'threadId': threadId,
+      'ownerAgentId': ownerAgentId,
+      if (addLinks.isNotEmpty) 'addLinks': addLinks,
+      if (removeLinks.isNotEmpty) 'removeLinks': removeLinks,
+    };
+    const conflictMessage = 'Objective changed. Refresh before saving again.';
+    busy = true;
+    _changed();
+    try {
+      var outcome = ObjectiveSave.failed;
+      try {
+        final receipt = await binding.updateObjective(
+          room,
+          objectiveId,
+          changes,
+          assertRequestCurrent: () {
+            if (!inScope() || !connected) {
+              throw const AgencyException('Objectives are unavailable.');
+            }
+            if (_editableObjective(room, objectiveId)?['version'] !=
+                expectedVersion) {
+              throw const AgencyException(conflictMessage, 409);
+            }
+          },
+        );
+        if (receipt['id'] == objectiveId &&
+            receipt['roomId'] == room &&
+            receipt['version'] is int &&
+            receipt['version'] == expectedVersion + 1 &&
+            receipt['title'] == trimmedTitle &&
+            receipt['status'] == status) {
+          outcome = ObjectiveSave.saved;
+        }
+      } on AgencyException catch (cause) {
+        if (cause.status == 401 || cause.status == 403) {
+          return ObjectiveSave.unavailable;
+        }
+        if (cause.status == 409) {
+          outcome = ObjectiveSave.stale;
+        }
+      }
+      if (!inScope()) return ObjectiveSave.unavailable;
+      await refresh();
+      return inScope() ? outcome : ObjectiveSave.unavailable;
+    } finally {
+      busy = false;
+      _changed();
+    }
+  }
+
+  Future<Json?> searchRoomHistory({
+    required AgencyApi binding,
+    required String room,
+    required String query,
+    String scope = 'all',
+    String? threadId,
+    String? agentId,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    if (!_agentProfileScope(binding, room) || !connected) return null;
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) &&
+        generation == _generation &&
+        connected;
+    final result = await binding.searchRoomHistory(
+      room,
+      query: query,
+      scope: scope,
+      threadId: threadId,
+      agentId: agentId,
+      cursor: cursor,
+      limit: limit,
+      assertRequestCurrent: () {
+        if (!inScope()) {
+          throw const AgencyException('Search scope changed.');
+        }
+      },
+    );
+    return inScope() ? result : null;
+  }
+
+  Future<Json?> loadObjectiveDetail({
+    required AgencyApi binding,
+    required String room,
+    required String objectiveId,
+  }) async {
+    if (!_agentProfileScope(binding, room) ||
+        !connected ||
+        !isAgencyUuid(objectiveId)) {
+      return null;
+    }
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) &&
+        generation == _generation &&
+        connected;
+    final result = await binding.objectiveDetail(
+      room,
+      objectiveId,
+      assertRequestCurrent: () {
+        if (!inScope()) {
+          throw const AgencyException('Objective scope changed.');
+        }
+      },
+    );
+    return inScope() ? result : null;
   }
 
   Future<void> submit() async {
