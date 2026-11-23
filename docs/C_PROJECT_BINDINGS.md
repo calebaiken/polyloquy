@@ -26,7 +26,8 @@ Milestone C ([Issue #4](https://github.com/calebaiken/polyloquy/issues/4)) adds 
 - `GET /api/state` includes room-scoped `projectBindings` and `projectEvidence`.
 - Milestone A2 objectives (`server/objectives.ts`) accept `project_evidence` links, and Milestone A2 history search (`server/search.ts`) indexes `project_evidence` with `[untrusted]` markers under room isolation.
 
-## React UI & remaining open gates
+## Web and native Flutter UI
 
 - `web/ProjectsPanel.tsx`, `web/App.tsx`, `web/ObjectivesPanel.tsx`, `web/SearchPanel.tsx`, `web/useForum.ts`, `web/api.ts`, and `web/design.css` expose read-only binding management, manual sync, bounded file inspection with explicit **Untrusted repository data — read-only** warnings, `project_evidence` objective linking, and search scoping.
-- **Open scope:** Native Flutter client UI for Milestone C project bindings, live external `api.github.com` acceptance against real repository tokens, and downstream Milestone D scheduled monitoring remain separate follow-up work.
+- `clients/polyloquy/lib/agency_projects.dart`, `clients/polyloquy/lib/agency_api.dart`, `clients/polyloquy/lib/agency_model.dart`, `clients/polyloquy/lib/agency_search.dart`, and `clients/polyloquy/lib/agency_objectives.dart` add native Flutter read-only project bindings, manual sync, bounded file inspection with untrusted-data banners, automatic dialog retirement on scope change/disconnect, and `project_evidence` search/objective linking in the `Activity` tab (`clients/polyloquy/lib/main.dart`, preserving the 4-tab `NavigationBar`), verified by `clients/polyloquy/test/projects_widget_test.dart` and `clients/polyloquy/test/projects_interop_test.dart`.
+- **Open acceptance gates:** Windows MSI packaging of Milestones A2 and C, physical iPhone acceptance, live external `api.github.com` acceptance with real tokens, and downstream Milestone D scheduled monitoring remain open gates.
