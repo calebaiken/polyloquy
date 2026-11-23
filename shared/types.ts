@@ -244,3 +244,62 @@ export interface ProjectFileInspection {
   untrustedData: true;
   evidence?: ProjectEvidence;
 }
+
+export type MonitorState = 'active' | 'paused' | 'disabled';
+export type MonitorProposalState = 'proposed' | 'dismissed' | 'delivered';
+export type MonitorOutcome = 'quiet' | 'proposed' | 'cooldown' | 'rate_limited' | 'budget_limited' | 'error';
+export interface ProjectMonitor {
+  id: string;
+  roomId: string;
+  bindingId: string;
+  threadId: string;
+  targetAgentId: string;
+  label: string;
+  ref?: string;
+  intervalSeconds: number;
+  cooldownSeconds: number;
+  timezone: string;
+  maxProposalsPerDay: number;
+  maxBudgetUsdPerDay: number;
+  approvalPolicy: 'human_approval';
+  state: MonitorState;
+  version: number;
+  lastCheckedAt?: string;
+  nextCheckAt?: string;
+  lastProposalAt?: string;
+  lastRevision?: string;
+  lastCursor?: string;
+  lastDigest?: string;
+  lastOutcome?: MonitorOutcome;
+  lastError?: string;
+  consecutiveQuietChecks: number;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface MonitorProposal {
+  id: string;
+  roomId: string;
+  monitorId: string;
+  bindingId: string;
+  threadId: string;
+  targetAgentId: string;
+  dedupeKey: string;
+  reason: 'initial_snapshot' | 'revision_changed' | 'evidence_updated';
+  title: string;
+  summary: string;
+  revision: string;
+  ref: string;
+  evidenceIds: string[];
+  state: MonitorProposalState;
+  communicationId?: string;
+  version: number;
+  untrustedData: true;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface MonitorCheckResult {
+  monitor: ProjectMonitor;
+  outcome: MonitorOutcome;
+  catchUpBounded: boolean;
+  proposal?: MonitorProposal;
+}

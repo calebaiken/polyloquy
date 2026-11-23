@@ -16,6 +16,7 @@ import { Communications } from './communications.js';
 import { ObjectiveDirectory } from './objectives.js';
 import { HistorySearch } from './search.js';
 import { ProjectDirectory, type ProjectDirectoryOptions } from './projects.js';
+import { MonitorDirectory } from './monitors.js';
 import { AgencySecurity, agencyIdentity, type OidcOptions, type Principal } from './security.js';
 import { DeviceCleanupWorker, type DeviceRetirementAdapter } from './device-cleanup.js';
 import {EnrollmentHttp,type EnrollmentAdapters} from './enrollment-http.js';
@@ -50,7 +51,7 @@ export async function createApp(options:AppOptions={}) {
   let enrollment:EnrollmentHttp|undefined;
   let closeEnrollmentAdapters:OwnedEnrollmentAdapters['close']|undefined;
   let cleanupWorker:DeviceCleanupWorker|undefined;
-  let stopEngine:(()=>Promise<void>)|undefined,closeCommunications:(()=>void)|undefined,partialApp:ReturnType<typeof Fastify>|undefined;
+  let stopEngine:(()=>Promise<void>)|undefined,closeCommunications:(()=>void)|undefined,stopMonitors:(()=>Promise<void>)|undefined,partialApp:ReturnType<typeof Fastify>|undefined;
   let shutdown:Promise<void>|undefined;
   const teardown=()=>shutdown??=Promise.resolve().then(async()=>{
     const failures:string[]=[];
@@ -66,6 +67,7 @@ export async function createApp(options:AppOptions={}) {
     });
     for(const close of [...streams])await attempt('stream',close);
     await attempt('identity_cleanup',async()=>{const stopped=await cleanupWorker?.stop();if(stopped?.pendingOperations)store.event('security.idp_cleanup_shutdown_uncertain',{pendingOperations:stopped.pendingOperations});});
+    await attempt('monitors',()=>stopMonitors?.());
     await attempt('engine',()=>stopEngine?.());
     await attempt('communications',()=>closeCommunications?.());
     await attempt('store',()=>store.close());
@@ -101,6 +103,8 @@ export async function createApp(options:AppOptions={}) {
   const objectives=new ObjectiveDirectory(store);
   const search=new HistorySearch(store);
   const projects=new ProjectDirectory(store,{approvedRoots:[resolve(options.workspaceRoot??resolve('data/workspaces'),'projects')],...options.projects});
+  const monitors=new MonitorDirectory(store,projects,communications);
+  stopMonitors=()=>monitors.stop();
   closeCommunications=()=>communications.close();
   let schedulerState: 'idle' | 'starting' | 'running' | 'failed' = 'idle';
   const startRuntime = () => {
@@ -112,6 +116,7 @@ export async function createApp(options:AppOptions={}) {
     try {
       if (deferRecovery) communications.recover();
       engine.start();
+      monitors.start();
       cleanupWorker?.start();
       schedulerState = 'running';
     } catch (error) {
@@ -206,7 +211,7 @@ export async function createApp(options:AppOptions={}) {
     if(q.threadId){const thread=store.require<Thread>('threads',q.threadId);if(thread.roomId!==q.roomId)throw new DomainError(404,'Thread not in selected room');}
     requireSyncProtocol(q.protocolVersion);
     const scope=q.roomId?{roomId:q.roomId}:undefined;
-    return {protocolVersion:SYNC_PROTOCOL_VERSION,rooms:store.list<Room>('rooms'),models:models(),agents:scope?store.list<Agent>('agents',scope):[],objectives:scope?store.list<Objective>('objectives',scope):[],projectBindings:scope?projects.list(q.roomId!):[],projectEvidence:scope?store.list('project_evidence',scope):[],threads:scope?store.list<Thread>('threads',scope):[],messages:scope&&q.threadId?store.list<Message>('messages',{...scope,threadId:q.threadId}):[],runs:scope?store.list<Run>('runs',scope):[],jobs:scope?store.list<Job>('jobs').filter(j=>store.require<Run>('runs',j.runId).roomId===q.roomId):[],usage:scope?store.list<UsageRecord>('usage',scope):[],approvals:scope?store.list<Approval>('approvals',scope):[],artifacts:scope?store.list<Artifact>('artifacts',scope):[],eventCursor:store.cursor()};
+    return {protocolVersion:SYNC_PROTOCOL_VERSION,rooms:store.list<Room>('rooms'),models:models(),agents:scope?store.list<Agent>('agents',scope):[],objectives:scope?store.list<Objective>('objectives',scope):[],projectBindings:scope?projects.list(q.roomId!):[],projectEvidence:scope?store.list('project_evidence',scope):[],projectMonitors:scope?monitors.list(q.roomId!):[],monitorProposals:scope?monitors.listProposals(q.roomId!,{limit:50}):[],threads:scope?store.list<Thread>('threads',scope):[],messages:scope&&q.threadId?store.list<Message>('messages',{...scope,threadId:q.threadId}):[],runs:scope?store.list<Run>('runs',scope):[],jobs:scope?store.list<Job>('jobs').filter(j=>store.require<Run>('runs',j.runId).roomId===q.roomId):[],usage:scope?store.list<UsageRecord>('usage',scope):[],approvals:scope?store.list<Approval>('approvals',scope):[],artifacts:scope?store.list<Artifact>('artifacts',scope):[],eventCursor:store.cursor()};
   });
   app.post('/api/rooms',async(req,reply)=>{
     const input=z.object({name:z.string().trim().min(1).max(120),context:z.string().max(20000).default('')}).strict().parse(req.body);
@@ -242,6 +247,12 @@ export async function createApp(options:AppOptions={}) {
   app.get('/api/rooms/:roomId/projects/:id/evidence',async req=>{const {roomId,id}=itemParams.parse(req.params);return projects.listEvidence(roomId,id,req.query);});
   app.post('/api/rooms/:roomId/projects/:id/sync',async req=>{const {roomId,id}=itemParams.parse(req.params);return projects.sync(roomId,id,req.body);});
   app.post('/api/rooms/:roomId/projects/:id/file',async req=>{const {roomId,id}=itemParams.parse(req.params);return projects.readFile(roomId,id,req.body);});
+  app.get('/api/rooms/:roomId/monitors',async req=>{const {roomId}=roomParams.parse(req.params);return monitors.list(roomId);});
+  app.post('/api/rooms/:roomId/monitors',async(req,reply)=>{const {roomId}=roomParams.parse(req.params);return reply.code(201).send(monitors.create(roomId,req.body));});
+  app.patch('/api/rooms/:roomId/monitors/:id',async req=>{const {roomId,id}=itemParams.parse(req.params);return monitors.update(roomId,id,req.body);});
+  app.post('/api/rooms/:roomId/monitors/:id/check',async req=>{const {roomId,id}=itemParams.parse(req.params);return monitors.checkNow(roomId,id);});
+  app.get('/api/rooms/:roomId/monitor-proposals',async req=>{const {roomId}=roomParams.parse(req.params);return monitors.listProposals(roomId,req.query);});
+  app.post('/api/rooms/:roomId/monitor-proposals/:id/decide',async req=>{const {roomId,id}=itemParams.parse(req.params);return monitors.decideProposal(roomId,id,req.body);});
   app.get('/api/models',async()=>models());
   app.put('/api/models/:id',async req=>{const {id}=idParams.parse(req.params);if((req.body as {id?:string})?.id!==id)throw new DomainError(400,'Model id must match path');return registry.save(req.body);});
   app.get('/api/providers/:provider/discover',async req=>{
@@ -326,7 +337,7 @@ export async function createApp(options:AppOptions={}) {
   }
   app.addHook('onClose',async()=>teardown());
   if(options.startScheduler!==false&&!deferRecovery)startRuntime();
-  return {app,store,registry,engine,broker,agents:engine.agents,communications,objectives,search,projects,security,cleanupWorker,startRuntime};
+  return {app,store,registry,engine,broker,agents:engine.agents,communications,objectives,search,projects,monitors,security,cleanupWorker,startRuntime};
   }catch(error){
     // Close any partially registered plugins too. Each teardown phase runs even
     // if another fails, and cleanup cannot replace the original startup error.
