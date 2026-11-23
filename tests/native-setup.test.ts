@@ -37,7 +37,7 @@ test('setup CLI refuses malformed origins callbacks unknown fields and older sch
  for(const patch of [{origin:'http://agency.example'},{origin:'https://user:canary@agency.example'},{redirectUri:'http://127.0.0.1:18282/callback?'},{redirectUri:'http://localhost:18282/callback'},{clientSecret:'PRIVATE_INPUT_CANARY'}]){
   const result=f.run({...f.input,...patch});assert.equal(result.status,1);assert.equal(result.stdout,'');assert(!result.stderr.includes('PRIVATE_INPUT_CANARY'));assert(!result.stderr.includes('canary'));assert.equal(f.digest(),before);
  }
- const legacy=new Store(f.dbPath);legacy.db.prepare('DELETE FROM migrations WHERE version=7').run();legacy.close();const legacyBefore=f.digest(),result=f.run();assert.equal(result.status,1);assert.equal(f.digest(),legacyBefore);
+ const legacy=new Store(f.dbPath);legacy.db.prepare('DELETE FROM migrations WHERE version=8').run();legacy.close();const legacyBefore=f.digest(),result=f.run();assert.equal(result.status,1);assert.equal(f.digest(),legacyBefore);
 });
 
 function readyFixture(platform:'windows'|'ios'='windows'){

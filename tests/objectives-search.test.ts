@@ -516,16 +516,16 @@ test('durable objectives link all evidence kinds, enforce idempotency/versioning
     assert.equal(afterReopen.statusCode, 200);
     assert.equal(afterReopen.json<ObjectiveDetail>().objective.version, 3);
 
-    // Verify v6 -> v7 migration upgrades cleanly without disturbing existing data.
+    // Verify v6 -> current migration upgrades cleanly without disturbing existing data.
     await app.app.close();
     app = undefined;
     const rawDb = new DatabaseSync(dbPath);
-    rawDb.exec('DROP TABLE objectives; DELETE FROM migrations WHERE version=7;');
+    rawDb.exec('DROP TABLE project_evidence; DROP TABLE project_bindings; DROP TABLE objectives; DELETE FROM migrations WHERE version>=7;');
     assert.equal(rawDb.prepare('SELECT MAX(version) AS v FROM migrations').get()?.v, 6);
     rawDb.close();
 
     app = await createApp(options);
-    assert.equal(app.store.db.prepare('SELECT MAX(version) AS v FROM migrations').get()?.v, 7);
+    assert.equal(app.store.db.prepare('SELECT MAX(version) AS v FROM migrations').get()?.v, 8);
     assert.equal(app.store.list<Room>('rooms').length, 2);
     const postMigrateCreate = await app.app.inject({
       method: 'POST',

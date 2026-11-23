@@ -12,6 +12,7 @@ import type {
   ObjectiveEvidenceLink,
   ObjectiveEvidenceSummary,
   ObjectivePage,
+  ProjectEvidence,
   Room,
   Run,
   Thread,
@@ -19,7 +20,7 @@ import type {
 import { DomainError, Store, type Table } from './storage.js';
 
 const objectiveStatusSchema = z.enum(['open', 'in_progress', 'blocked', 'completed', 'cancelled']);
-const evidenceKindSchema = z.enum(['message', 'run', 'artifact', 'task', 'communication']);
+const evidenceKindSchema = z.enum(['message', 'run', 'artifact', 'task', 'communication', 'project_evidence']);
 
 const linkInputSchema = z.object({
   kind: evidenceKindSchema,
@@ -69,6 +70,7 @@ const LINK_TABLES: Record<EvidenceLinkKind, Table> = {
   artifact: 'artifacts',
   task: 'agent_tasks',
   communication: 'communications',
+  project_evidence: 'project_evidence',
 };
 
 const MAX_OBJECTIVE_LINKS = 50;
@@ -357,6 +359,18 @@ export class ObjectiveDirectory {
           threadId: communication.threadId,
           title: communication.kind.replace('_', ' '),
           snippet: communication.body.replace(/\s+/g, ' ').trim().slice(0, 180),
+          missing: false,
+        };
+      }
+      case 'project_evidence': {
+        const ev = this.store.get<ProjectEvidence>('project_evidence', link.id);
+        if (!ev || ev.roomId !== roomId) return { ...base, missing: true };
+        const rev = ev.revision ? ev.revision.slice(0, 8) : undefined;
+        return {
+          ...base,
+          state: ev.state ?? ev.kind,
+          title: `${ev.kind}${rev ? ` @ ${rev}` : ''} · ${ev.title} [untrusted]`,
+          snippet: ev.summary.replace(/\s+/g, ' ').trim().slice(0, 180),
           missing: false,
         };
       }

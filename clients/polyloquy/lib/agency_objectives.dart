@@ -519,6 +519,20 @@ class _ObjectiveDialogState extends State<_ObjectiveDialog> {
         }
       }
     }
+    for (final ev in _model.list('projectEvidence')) {
+      final id = ev['id'];
+      if (id is String) {
+        final key = 'project_evidence:$id';
+        if (!linked.contains(key)) {
+          options.add((
+            key,
+            'project_evidence',
+            id,
+            'Project ${ev['kind']} · ${ev['title']} [untrusted]',
+          ));
+        }
+      }
+    }
     return options;
   }
 

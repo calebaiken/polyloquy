@@ -135,6 +135,10 @@ enum AgentProfileSave { saved, stale, unavailable, failed }
 
 enum ObjectiveSave { saved, stale, unavailable, failed }
 
+enum ProjectSave { saved, stale, unavailable, failed }
+
+const projectBindingKinds = <String>['local_git', 'github'];
+
 const objectiveStatuses = <String>[
   'open',
   'in_progress',
@@ -379,7 +383,8 @@ class AgencyModel extends ChangeNotifier {
 
   Json _roomReading() => {
     for (final key in ['threads', 'agents', 'runs']) key: snapshot[key],
-    if (snapshot.containsKey('objectives')) 'objectives': snapshot['objectives'],
+    for (final key in ['objectives', 'projectBindings', 'projectEvidence'])
+      if (snapshot.containsKey(key)) key: snapshot[key],
   };
 
   void _rememberSelection() {
@@ -1108,6 +1113,7 @@ class AgencyModel extends ChangeNotifier {
           'artifact',
           'task',
           'communication',
+          'project_evidence',
         }.contains(link['kind']) &&
         link['id'] is String &&
         (link['id'] as String).isNotEmpty &&
@@ -1355,6 +1361,277 @@ class AgencyModel extends ChangeNotifier {
         }
       },
     );
+    return inScope() ? result : null;
+  }
+
+  Json? _editableProject(String room, String bindingId) {
+    if (!isAgencyUuid(room) || !isAgencyUuid(bindingId)) return null;
+    final binding = list('projectBindings')
+        .where((item) => item['id'] == bindingId)
+        .firstOrNull;
+    if (binding == null ||
+        binding['roomId'] != room ||
+        binding['version'] is! int ||
+        (binding['version'] as int) < 1) {
+      return null;
+    }
+    return binding;
+  }
+
+  bool canManageProjects(AgencyApi binding, String room) =>
+      _agentProfileScope(binding, room) &&
+      connected &&
+      !busy &&
+      isAgencyUuid(room);
+
+  bool canEditProject(AgencyApi binding, String room, String bindingId) =>
+      canManageProjects(binding, room) &&
+      _editableProject(room, bindingId) != null;
+
+  static bool _validCredentialEnv(String raw) {
+    final name = raw.trim();
+    if (RegExp(r'^(GHP_|GITHUB_PAT_|GHU_|GHS_|GHO_|SK_)').hasMatch(name)) {
+      return false;
+    }
+    return RegExp(r'^[A-Z][A-Z0-9_]{1,63}$').hasMatch(name);
+  }
+
+  Future<ProjectSave> createProjectBinding({
+    required AgencyApi binding,
+    required String room,
+    required String requestKey,
+    required String kind,
+    required String target,
+    String? label,
+    List<String> allowedRefs = const [],
+    String? apiOrigin,
+    String? credentialEnv,
+  }) async {
+    if (!canManageProjects(binding, room)) {
+      return ProjectSave.unavailable;
+    }
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) && generation == _generation;
+
+    final trimmedTarget = target.trim();
+    final trimmedLabel = label?.trim() ?? '';
+    final trimmedOrigin = apiOrigin?.trim() ?? '';
+    final trimmedEnv = credentialEnv?.trim() ?? '';
+    if (requestKey.length < 8 ||
+        requestKey.length > 100 ||
+        !projectBindingKinds.contains(kind) ||
+        trimmedTarget.isEmpty ||
+        trimmedTarget.length > 500 ||
+        trimmedLabel.length > 120 ||
+        allowedRefs.length > 20 ||
+        (kind == 'local_git' &&
+            (trimmedOrigin.isNotEmpty || trimmedEnv.isNotEmpty)) ||
+        (trimmedEnv.isNotEmpty && !_validCredentialEnv(trimmedEnv))) {
+      return ProjectSave.failed;
+    }
+
+    final payload = <String, dynamic>{
+      'requestKey': requestKey,
+      'kind': kind,
+      'target': trimmedTarget,
+      if (trimmedLabel.isNotEmpty) 'label': trimmedLabel,
+      if (allowedRefs.isNotEmpty) 'allowedRefs': allowedRefs,
+      if (trimmedOrigin.isNotEmpty) 'apiOrigin': trimmedOrigin,
+      if (trimmedEnv.isNotEmpty) 'credentialEnv': trimmedEnv,
+    };
+    busy = true;
+    _changed();
+    try {
+      var outcome = ProjectSave.failed;
+      try {
+        final receipt = await binding.createProjectBinding(
+          room,
+          payload,
+          assertRequestCurrent: () {
+            if (!inScope() || !connected) {
+              throw const AgencyException('Project bindings are unavailable.');
+            }
+          },
+        );
+        if (isAgencyUuid(receipt['id']) &&
+            receipt['roomId'] == room &&
+            receipt['kind'] == kind) {
+          outcome = ProjectSave.saved;
+        }
+      } on AgencyException catch (cause) {
+        if (cause.status == 401 || cause.status == 403) {
+          return ProjectSave.unavailable;
+        }
+        if (cause.status == 409) {
+          outcome = ProjectSave.stale;
+        }
+      }
+      if (!inScope()) return ProjectSave.unavailable;
+      await refresh();
+      return inScope() ? outcome : ProjectSave.unavailable;
+    } finally {
+      busy = false;
+      _changed();
+    }
+  }
+
+  Future<ProjectSave> saveProjectBinding({
+    required AgencyApi binding,
+    required String room,
+    required String bindingId,
+    required int expectedVersion,
+    String? label,
+    List<String>? allowedRefs,
+    String? state,
+  }) async {
+    if (!canEditProject(binding, room, bindingId)) {
+      return ProjectSave.unavailable;
+    }
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) && generation == _generation;
+
+    final current = _editableProject(room, bindingId)!;
+    if (current['version'] != expectedVersion) {
+      await refresh();
+      return inScope() ? ProjectSave.stale : ProjectSave.unavailable;
+    }
+
+    final trimmedLabel = label?.trim();
+    if ((trimmedLabel == null && allowedRefs == null && state == null) ||
+        (trimmedLabel != null &&
+            (trimmedLabel.isEmpty || trimmedLabel.length > 120)) ||
+        (allowedRefs != null && allowedRefs.length > 20) ||
+        (state != null && !const {'active', 'disabled'}.contains(state))) {
+      return ProjectSave.failed;
+    }
+
+    final changes = <String, dynamic>{
+      'expectedVersion': expectedVersion,
+      'label': ?trimmedLabel,
+      'allowedRefs': ?allowedRefs,
+      'state': ?state,
+    };
+    busy = true;
+    _changed();
+    try {
+      var outcome = ProjectSave.failed;
+      try {
+        final receipt = await binding.updateProjectBinding(
+          room,
+          bindingId,
+          changes,
+          assertRequestCurrent: () {
+            if (!inScope() || !connected) {
+              throw const AgencyException('Project bindings are unavailable.');
+            }
+            if (_editableProject(room, bindingId)?['version'] !=
+                expectedVersion) {
+              throw const AgencyException(
+                'Project binding changed elsewhere. Refresh and retry.',
+                409,
+              );
+            }
+          },
+        );
+        if (receipt['id'] == bindingId &&
+            receipt['roomId'] == room &&
+            receipt['version'] is int &&
+            receipt['version'] == expectedVersion + 1) {
+          outcome = ProjectSave.saved;
+        }
+      } on AgencyException catch (cause) {
+        if (cause.status == 401 || cause.status == 403) {
+          return ProjectSave.unavailable;
+        }
+        if (cause.status == 409) {
+          outcome = ProjectSave.stale;
+        }
+      }
+      if (!inScope()) return ProjectSave.unavailable;
+      await refresh();
+      return inScope() ? outcome : ProjectSave.unavailable;
+    } finally {
+      busy = false;
+      _changed();
+    }
+  }
+
+  Future<Json?> syncProjectBinding({
+    required AgencyApi binding,
+    required String room,
+    required String bindingId,
+    String? ref,
+    List<String> paths = const [],
+  }) async {
+    if (!canEditProject(binding, room, bindingId)) return null;
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) && generation == _generation;
+    final current = _editableProject(room, bindingId);
+    if (current == null || current['state'] != 'active') return null;
+
+    final payload = <String, dynamic>{
+      if (ref != null && ref.trim().isNotEmpty) 'ref': ref.trim(),
+      if (paths.isNotEmpty) 'paths': paths,
+    };
+    final result = await binding.syncProjectBinding(
+      room,
+      bindingId,
+      payload,
+      assertRequestCurrent: () {
+        if (!inScope() || !connected) {
+          throw const AgencyException('Project scope changed.');
+        }
+      },
+    );
+    if (!inScope()) return null;
+    await refresh();
+    return inScope() ? result : null;
+  }
+
+  Future<Json?> readProjectFile({
+    required AgencyApi binding,
+    required String room,
+    required String bindingId,
+    required String path,
+    String? ref,
+    bool saveEvidence = false,
+  }) async {
+    if (!_agentProfileScope(binding, room) ||
+        !connected ||
+        !isAgencyUuid(bindingId)) {
+      return null;
+    }
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) &&
+        generation == _generation &&
+        connected;
+    final trimmedPath = path.trim();
+    if (trimmedPath.isEmpty || trimmedPath.length > 240) {
+      throw const AgencyException('Relative file path is required.');
+    }
+    final payload = <String, dynamic>{
+      'path': trimmedPath,
+      if (ref != null && ref.trim().isNotEmpty) 'ref': ref.trim(),
+      'saveEvidence': saveEvidence,
+    };
+    final result = await binding.readProjectFile(
+      room,
+      bindingId,
+      payload,
+      assertRequestCurrent: () {
+        if (!inScope()) {
+          throw const AgencyException('Project scope changed.');
+        }
+      },
+    );
+    if (!inScope()) return null;
+    if (saveEvidence && result['evidence'] is Json) {
+      await refresh();
+    }
     return inScope() ? result : null;
   }
 

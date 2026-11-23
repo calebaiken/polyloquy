@@ -204,6 +204,7 @@ class AgencyApi {
           'artifacts',
           'communications',
           'objectives',
+          'project_evidence',
         }.contains(scope) ||
         (threadId != null && !isAgencyUuid(threadId)) ||
         (agentId != null && !isAgencyUuid(agentId)) ||
@@ -312,6 +313,158 @@ class AgencyApi {
       throw const AgencyException('Invalid objective detail response');
     }
     return response;
+  }
+
+  Future<Json> createProjectBinding(
+    String room,
+    Json payload, {
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room)) {
+      throw const AgencyException('Invalid project scope');
+    }
+    final response = await _request(
+      '/api/rooms/$room/projects',
+      method: 'POST',
+      body: payload,
+      strictJsonBytes: authenticated ? 128 * 1024 : null,
+      expectedSuccess: 201,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        !isAgencyUuid(response['id']) ||
+        response['roomId'] != room ||
+        response['version'] is! int ||
+        (response['version'] as int) < 1) {
+      throw const AgencyException('Invalid project binding receipt');
+    }
+    return response;
+  }
+
+  Future<Json> updateProjectBinding(
+    String room,
+    String bindingId,
+    Json changes, {
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room) || !isAgencyUuid(bindingId)) {
+      throw const AgencyException('Invalid project scope');
+    }
+    final response = await _request(
+      '/api/rooms/$room/projects/$bindingId',
+      method: 'PATCH',
+      body: changes,
+      strictJsonBytes: authenticated ? 128 * 1024 : null,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        response['id'] != bindingId ||
+        response['roomId'] != room ||
+        response['version'] is! int ||
+        (response['version'] as int) < 1) {
+      throw const AgencyException('Invalid project binding receipt');
+    }
+    return response;
+  }
+
+  Future<Json> syncProjectBinding(
+    String room,
+    String bindingId,
+    Json payload, {
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room) || !isAgencyUuid(bindingId)) {
+      throw const AgencyException('Invalid project scope');
+    }
+    final response = await _request(
+      '/api/rooms/$room/projects/$bindingId/sync',
+      method: 'POST',
+      body: payload,
+      strictJsonBytes: authenticated ? 512 * 1024 : null,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        response['binding'] is! Json ||
+        response['revision'] is! String ||
+        response['items'] is! List) {
+      throw const AgencyException('Invalid project sync response');
+    }
+    return response;
+  }
+
+  Future<Json> readProjectFile(
+    String room,
+    String bindingId,
+    Json payload, {
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room) || !isAgencyUuid(bindingId)) {
+      throw const AgencyException('Invalid project scope');
+    }
+    final response = await _request(
+      '/api/rooms/$room/projects/$bindingId/file',
+      method: 'POST',
+      body: payload,
+      strictJsonBytes: authenticated ? 256 * 1024 : null,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        response['bindingId'] != bindingId ||
+        response['content'] is! String ||
+        response['untrustedData'] != true) {
+      throw const AgencyException('Invalid project file response');
+    }
+    return response;
+  }
+
+  Future<List<Json>> projectEvidence(
+    String room,
+    String bindingId, {
+    String? kind,
+    String? revision,
+    int limit = 50,
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room) ||
+        !isAgencyUuid(bindingId) ||
+        (kind != null &&
+            !const {
+              'revision',
+              'issue',
+              'check_run',
+              'file_excerpt',
+            }.contains(kind)) ||
+        limit < 1 ||
+        limit > 100) {
+      throw const AgencyException('Invalid project evidence query');
+    }
+    final path = Uri(
+      path: '/api/rooms/$room/projects/$bindingId/evidence',
+      queryParameters: {
+        'kind': ?kind,
+        'revision': ?revision,
+        'limit': '$limit',
+      },
+    ).toString();
+    final response = await _request(
+      path,
+      method: 'GET',
+      strictJsonBytes: authenticated ? 512 * 1024 : null,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! List ||
+        response.any(
+          (item) =>
+              item is! Map ||
+              item['id'] is! String ||
+              item['roomId'] != room ||
+              item['bindingId'] != bindingId,
+        )) {
+      throw const AgencyException('Invalid project evidence response');
+    }
+    return response
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList(growable: false);
   }
 
   Future<Json> decideApproval(
@@ -548,14 +701,20 @@ class AgencyApi {
           throw const AgencyException('Out-of-scope snapshot rejected');
         }
       }
-      if (result['objectives'] is List &&
-          (result['objectives'] as List).any(
-            (item) =>
-                item is! Map ||
-                item['id'] is! String ||
-                item['roomId'] != roomId,
-          )) {
-        throw const AgencyException('Out-of-scope snapshot rejected');
+      for (final key in [
+        'objectives',
+        'projectBindings',
+        'projectEvidence',
+      ]) {
+        if (result[key] is List &&
+            (result[key] as List).any(
+              (item) =>
+                  item is! Map ||
+                  item['id'] is! String ||
+                  item['roomId'] != roomId,
+            )) {
+          throw const AgencyException('Out-of-scope snapshot rejected');
+        }
       }
     }
     if (threadId.isNotEmpty &&

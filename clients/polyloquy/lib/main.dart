@@ -13,6 +13,7 @@ import 'agency_model.dart';
 import 'agency_name_button.dart';
 import 'agency_objectives.dart';
 import 'agency_pairing.dart';
+import 'agency_projects.dart';
 import 'agency_run_review.dart';
 import 'agency_search.dart';
 import 'device_management.dart';
@@ -870,6 +871,10 @@ class _AgencyScreenState extends State<AgencyScreen>
           focusedObjectiveId: _inspectedObjectiveId,
           focusRequest: _objectiveFocusRequest,
           onOpenDiscussion: _openActivityDiscussion,
+        ),
+        AgencyProjectsSection(
+          key: ValueKey(('projects', model.agencyApi, model.roomId)),
+          model: model,
         ),
       ],
     ],

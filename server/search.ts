@@ -5,6 +5,7 @@ import type {
   Artifact,
   Message,
   Objective,
+  ProjectEvidence,
   Room,
   SearchHit,
   SearchHitKind,
@@ -13,8 +14,8 @@ import type {
 } from '../shared/types.js';
 import { DomainError, Store } from './storage.js';
 
-const searchScopeSchema = z.enum(['all', 'messages', 'threads', 'artifacts', 'communications', 'objectives']);
-const hitKindSchema = z.enum(['message', 'thread', 'artifact', 'communication', 'objective']);
+const searchScopeSchema = z.enum(['all', 'messages', 'threads', 'artifacts', 'communications', 'objectives', 'project_evidence']);
+const hitKindSchema = z.enum(['message', 'thread', 'artifact', 'communication', 'objective', 'project_evidence']);
 
 const searchQuerySchema = z.object({
   q: z.string().trim().min(1).max(200),
@@ -140,7 +141,7 @@ export class HistorySearch {
     const perTableLimit = input.limit + 1;
 
     const candidates: SearchHit[] = [];
-    const want = (k: SearchHitKind) => input.scope === 'all' || input.scope === `${k}s`;
+    const want = (k: SearchHitKind) => input.scope === 'all' || input.scope === k || input.scope === `${k}s`;
 
     if (want('message')) {
       candidates.push(...this.searchMessages(roomId, patterns, terms, input.threadId, input.agentId, cursor, perTableLimit));
@@ -156,6 +157,9 @@ export class HistorySearch {
     }
     if (want('objective')) {
       candidates.push(...this.searchObjectives(roomId, patterns, terms, input.threadId, input.agentId, cursor, perTableLimit));
+    }
+    if (want('project_evidence') && !input.threadId && !input.agentId) {
+      candidates.push(...this.searchProjectEvidence(roomId, patterns, terms, cursor, perTableLimit));
     }
 
     candidates.sort(compareHits);
@@ -409,6 +413,43 @@ export class HistorySearch {
         status: o.status,
         createdAt: o.createdAt,
         cursor: encodeCursor({ t: o.createdAt, k: 'objective', i: o.id }),
+      };
+    });
+  }
+
+  private searchProjectEvidence(
+    roomId: string,
+    patterns: readonly string[],
+    terms: readonly string[],
+    cursor: CursorPayload | undefined,
+    limit: number,
+  ): SearchHit[] {
+    const clauses = ['room_id = ?'];
+    const params: Array<string | number> = [roomId];
+    for (const pattern of patterns) {
+      clauses.push("(LOWER(COALESCE(json_extract(data,'$.title'),'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(json_extract(data,'$.summary'),'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(json_extract(data,'$.path'),'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(json_extract(data,'$.revision'),'')) LIKE ? ESCAPE '\\')");
+      params.push(pattern, pattern, pattern, pattern);
+    }
+    const keyset = keysetClause('project_evidence', cursor, "json_extract(data,'$.createdAt')", 'id');
+    if (keyset.sql) {
+      clauses.push(keyset.sql);
+      params.push(...keyset.params);
+    }
+    params.push(limit);
+    const rows = this.store.db
+      .prepare(`SELECT data FROM project_evidence WHERE ${clauses.join(' AND ')} ORDER BY json_extract(data,'$.createdAt') DESC, id DESC LIMIT ?`)
+      .all(...params);
+    return rows.map(row => {
+      const e = JSON.parse(String(row.data)) as ProjectEvidence;
+      return {
+        kind: 'project_evidence',
+        id: e.id,
+        roomId: e.roomId,
+        title: `[untrusted] ${e.title}`,
+        snippet: buildSnippet(e.summary || e.path || e.title, terms),
+        status: e.state ?? e.kind,
+        createdAt: e.createdAt,
+        cursor: encodeCursor({ t: e.createdAt, k: 'project_evidence', i: e.id }),
       };
     });
   }
