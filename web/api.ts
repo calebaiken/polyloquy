@@ -1,15 +1,15 @@
 import { SYNC_PROTOCOL_VERSION } from '../shared/types.js';
-import type { Agent, Approval, Artifact, AuditEvent, Job, Message, ModelConfig, Room, Run, Thread, UsageRecord } from '../shared/types.js';
+import type { Agent, Approval, Artifact, AuditEvent, Job, Message, ModelConfig, Objective, Room, Run, Thread, UsageRecord } from '../shared/types.js';
 
 export type BrowserModel = ModelConfig & { credentialConfigured?: boolean };
 export interface ForumState {
   protocolVersion?: typeof SYNC_PROTOCOL_VERSION;
   rooms: Room[]; threads: Thread[]; messages: Message[]; runs: Run[]; jobs: Job[];
   usage: UsageRecord[]; approvals: Approval[]; artifacts: Artifact[];
-  models: BrowserModel[]; agents: Agent[]; eventCursor: number;
+  models: BrowserModel[]; agents: Agent[]; objectives: Objective[]; eventCursor: number;
 }
 export const emptyState: ForumState = {
-  rooms: [], threads: [], messages: [], runs: [], jobs: [], usage: [], approvals: [], artifacts: [], models: [], agents: [], eventCursor: 0,
+  rooms: [], threads: [], messages: [], runs: [], jobs: [], usage: [], approvals: [], artifacts: [], models: [], agents: [], objectives: [], eventCursor: 0,
 };
 
 export class ApiError extends Error {

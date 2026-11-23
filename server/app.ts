@@ -6,13 +6,15 @@ import { resolve,dirname,relative,isAbsolute,sep,join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z, ZodError } from 'zod';
 import { SYNC_PROTOCOL_VERSION } from '../shared/types.js';
-import type { Agent, Approval, Artifact, AuditEvent, Job, Message, ReplayPage, Room, Run, Thread, UsageRecord } from '../shared/types.js';
+import type { Agent, Approval, Artifact, AuditEvent, Job, Message, Objective, ReplayPage, Room, Run, Thread, UsageRecord } from '../shared/types.js';
 import { DomainError, Store } from './storage.js';
 import { Registry } from './registry.js';
 import { Engine } from './orchestration.js';
 import { ToolBroker } from './tools.js';
 import { getAdapter } from './providers/index.js';
 import { Communications } from './communications.js';
+import { ObjectiveDirectory } from './objectives.js';
+import { HistorySearch } from './search.js';
 import { AgencySecurity, agencyIdentity, type OidcOptions, type Principal } from './security.js';
 import { DeviceCleanupWorker, type DeviceRetirementAdapter } from './device-cleanup.js';
 import {EnrollmentHttp,type EnrollmentAdapters} from './enrollment-http.js';
@@ -95,6 +97,8 @@ export async function createApp(options:AppOptions={}) {
   stopEngine=()=>engine.stop();
   const deferRecovery=options.startScheduler==='after-listen';
   const communications=new Communications(store,engine,{deferRecovery});
+  const objectives=new ObjectiveDirectory(store);
+  const search=new HistorySearch(store);
   closeCommunications=()=>communications.close();
   let schedulerState: 'idle' | 'starting' | 'running' | 'failed' = 'idle';
   const startRuntime = () => {
@@ -200,7 +204,7 @@ export async function createApp(options:AppOptions={}) {
     if(q.threadId){const thread=store.require<Thread>('threads',q.threadId);if(thread.roomId!==q.roomId)throw new DomainError(404,'Thread not in selected room');}
     requireSyncProtocol(q.protocolVersion);
     const scope=q.roomId?{roomId:q.roomId}:undefined;
-    return {protocolVersion:SYNC_PROTOCOL_VERSION,rooms:store.list<Room>('rooms'),models:models(),agents:scope?store.list<Agent>('agents',scope):[],threads:scope?store.list<Thread>('threads',scope):[],messages:scope&&q.threadId?store.list<Message>('messages',{...scope,threadId:q.threadId}):[],runs:scope?store.list<Run>('runs',scope):[],jobs:scope?store.list<Job>('jobs').filter(j=>store.require<Run>('runs',j.runId).roomId===q.roomId):[],usage:scope?store.list<UsageRecord>('usage',scope):[],approvals:scope?store.list<Approval>('approvals',scope):[],artifacts:scope?store.list<Artifact>('artifacts',scope):[],eventCursor:store.cursor()};
+    return {protocolVersion:SYNC_PROTOCOL_VERSION,rooms:store.list<Room>('rooms'),models:models(),agents:scope?store.list<Agent>('agents',scope):[],objectives:scope?store.list<Objective>('objectives',scope):[],threads:scope?store.list<Thread>('threads',scope):[],messages:scope&&q.threadId?store.list<Message>('messages',{...scope,threadId:q.threadId}):[],runs:scope?store.list<Run>('runs',scope):[],jobs:scope?store.list<Job>('jobs').filter(j=>store.require<Run>('runs',j.runId).roomId===q.roomId):[],usage:scope?store.list<UsageRecord>('usage',scope):[],approvals:scope?store.list<Approval>('approvals',scope):[],artifacts:scope?store.list<Artifact>('artifacts',scope):[],eventCursor:store.cursor()};
   });
   app.post('/api/rooms',async(req,reply)=>{
     const input=z.object({name:z.string().trim().min(1).max(120),context:z.string().max(20000).default('')}).strict().parse(req.body);
@@ -225,6 +229,11 @@ export async function createApp(options:AppOptions={}) {
   app.post('/api/rooms/:roomId/deliveries/:id/activate',async req=>{const {roomId,id}=itemParams.parse(req.params);return communications.activate(roomId,id,req.body);});
   app.get('/api/rooms/:roomId/tasks/:id',async req=>{const {roomId,id}=itemParams.parse(req.params);return communications.task(roomId,id);});
   app.post('/api/rooms/:roomId/tasks/:id/control',async req=>{const {roomId,id}=itemParams.parse(req.params);const {action}=z.object({action:z.enum(['pause','resume','cancel'])}).strict().parse(req.body);return communications.control(roomId,id,action);});
+  app.get('/api/rooms/:roomId/search',async req=>{const {roomId}=roomParams.parse(req.params);return search.query(roomId,req.query);});
+  app.get('/api/rooms/:roomId/objectives',async req=>{const {roomId}=roomParams.parse(req.params);return objectives.list(roomId,req.query);});
+  app.post('/api/rooms/:roomId/objectives',async(req,reply)=>{const {roomId}=roomParams.parse(req.params);return reply.code(201).send(objectives.create(roomId,req.body));});
+  app.get('/api/rooms/:roomId/objectives/:id',async req=>{const {roomId,id}=itemParams.parse(req.params);return objectives.detail(roomId,id);});
+  app.patch('/api/rooms/:roomId/objectives/:id',async req=>{const {roomId,id}=itemParams.parse(req.params);return objectives.update(roomId,id,req.body);});
   app.get('/api/models',async()=>models());
   app.put('/api/models/:id',async req=>{const {id}=idParams.parse(req.params);if((req.body as {id?:string})?.id!==id)throw new DomainError(400,'Model id must match path');return registry.save(req.body);});
   app.get('/api/providers/:provider/discover',async req=>{
@@ -309,7 +318,7 @@ export async function createApp(options:AppOptions={}) {
   }
   app.addHook('onClose',async()=>teardown());
   if(options.startScheduler!==false&&!deferRecovery)startRuntime();
-  return {app,store,registry,engine,broker,agents:engine.agents,communications,security,cleanupWorker,startRuntime};
+  return {app,store,registry,engine,broker,agents:engine.agents,communications,objectives,search,security,cleanupWorker,startRuntime};
   }catch(error){
     // Close any partially registered plugins too. Each teardown phase runs even
     // if another fails, and cleanup cannot replace the original startup error.

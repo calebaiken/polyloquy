@@ -3,7 +3,7 @@ import { SYNC_PROTOCOL_VERSION } from '../shared/types.js';
 import { api, ApiError, emptyState, parseEvent, statePath } from './api.js';
 import type { ForumState } from './api.js';
 
-const eventTypes = ['run.updated', 'job.updated', 'message.updated', 'approval.updated', 'artifact.created', 'usage.recorded', 'room.created', 'thread.created', 'agent.created', 'agent.updated'];
+const eventTypes = ['run.updated', 'job.updated', 'message.updated', 'approval.updated', 'artifact.created', 'usage.recorded', 'room.created', 'thread.created', 'agent.created', 'agent.updated', 'objective.created', 'objective.updated'];
 const firstRecoveryDelayMs = 100;
 const maxRecoveryDelayMs = 5_000;
 

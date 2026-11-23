@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { performance } from 'node:perf_hooks';
 import { createRemoteJWKSet, customFetch, jwtVerify, type JWTPayload } from 'jose';
 import { z } from 'zod';
-import { DomainError, Store } from './storage.js';
+import { CURRENT_SCHEMA_VERSION, DomainError, Store } from './storage.js';
 import { cleanupJob, enqueueDeviceCleanup } from './device-cleanup.js';
 import {assertEnrollmentIdentityUnused,installationSlots,retireUnconsumedEnrollments} from './enrollment-state.js';
 
@@ -84,8 +84,8 @@ type EpochResetGuard = z.infer<typeof epochResetGuardSchema>;
 
 // The guarded operator works only on a current, already-bound staged database.
 export function inspectBoundSnapshot(db: DatabaseSync): AgencyIdentity {
-  const migrations = db.prepare('SELECT version FROM migrations ORDER BY version LIMIT 7').all();
-  if (migrations.length !== 6 || !migrations.every((row, index) => row.version === index + 1)) {
+  const migrations = db.prepare(`SELECT version FROM migrations ORDER BY version LIMIT ${CURRENT_SCHEMA_VERSION + 1}`).all();
+  if (migrations.length !== CURRENT_SCHEMA_VERSION || !migrations.every((row, index) => row.version === index + 1)) {
     throw new DomainError(409, 'Recovery requires the current database schema');
   }
   const row = db.prepare('SELECT data FROM settings WHERE id=?').get(identityKey);

@@ -111,3 +111,73 @@ export interface ProviderAdapter {
   invoke(request: ProviderRequest): Promise<ProviderResult>;
   discover?(signal: AbortSignal, credentialEnv?: string): Promise<Array<{ id: string; label: string }>>;
 }
+
+export type ObjectiveStatus = 'open' | 'in_progress' | 'blocked' | 'completed' | 'cancelled';
+export type EvidenceLinkKind = 'message' | 'run' | 'artifact' | 'task' | 'communication';
+export interface ObjectiveEvidenceLink {
+  kind: EvidenceLinkKind;
+  id: string;
+  label?: string;
+  addedAt: string;
+}
+export interface Objective {
+  id: string;
+  roomId: string;
+  threadId?: string;
+  title: string;
+  description: string;
+  status: ObjectiveStatus;
+  blocker?: string;
+  ownerAgentId?: string;
+  version: number;
+  links: ObjectiveEvidenceLink[];
+  createdAt: string;
+  updatedAt: string;
+}
+export interface ObjectiveEvidenceSummary {
+  kind: EvidenceLinkKind;
+  id: string;
+  label?: string;
+  addedAt: string;
+  threadId?: string;
+  runId?: string;
+  state?: string;
+  title?: string;
+  snippet?: string;
+  missing: boolean;
+}
+export interface ObjectiveDetail {
+  objective: Objective;
+  evidence: ObjectiveEvidenceSummary[];
+}
+export interface ObjectivePage {
+  roomId: string;
+  items: Objective[];
+  nextCursor: number;
+  hasMore: boolean;
+  limit: number;
+}
+export type SearchScope = 'all' | 'messages' | 'threads' | 'artifacts' | 'communications' | 'objectives';
+export type SearchHitKind = 'message' | 'thread' | 'artifact' | 'communication' | 'objective';
+export interface SearchHit {
+  kind: SearchHitKind;
+  id: string;
+  roomId: string;
+  threadId?: string;
+  runId?: string;
+  agentId?: string;
+  title: string;
+  snippet: string;
+  status?: string;
+  createdAt: string;
+  cursor: string;
+}
+export interface SearchPage {
+  roomId: string;
+  query: string;
+  scope: SearchScope;
+  hits: SearchHit[];
+  nextCursor?: string;
+  hasMore: boolean;
+  limit: number;
+}

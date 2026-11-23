@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { installationSlots } from './enrollment-state.js';
 import { agencyIdentitySchema, resetSecurityEpoch } from './security.js';
-import { DomainError, Store } from './storage.js';
+import { CURRENT_SCHEMA_VERSION, DomainError, Store } from './storage.js';
 
 const eventType = 'security.owner_mfa_recovery';
 const intentSchema = z.strictObject({
@@ -44,8 +44,8 @@ function refused(): never { throw new DomainError(409, 'The recovery intent does
 
 export function inspectOwnerRecovery(db: DatabaseSync, raw: RecoveryIntent) {
   const intent = intentSchema.parse(raw);
-  const migrations = db.prepare('SELECT version FROM migrations ORDER BY version LIMIT 7').all();
-  if (migrations.length !== 6 || migrations.some((r, i) => r.version !== i + 1)) refused();
+  const migrations = db.prepare(`SELECT version FROM migrations ORDER BY version LIMIT ${CURRENT_SCHEMA_VERSION + 1}`).all();
+  if (migrations.length !== CURRENT_SCHEMA_VERSION || migrations.some((r, i) => r.version !== i + 1)) refused();
   const key = 'agency-security-v1';
   const row = db.prepare('SELECT data FROM settings WHERE id=?').get(key);
   if (typeof row?.data !== 'string') refused();
