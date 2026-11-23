@@ -76,7 +76,7 @@ export function exportNativeSetup(databasePath,raw,{testLoopback=false}={}){
  const db=new DatabaseSync(databasePath,{readOnly:true});
  try{
   db.exec('PRAGMA query_only=ON; BEGIN;');
-  if(Number(db.prepare('SELECT MAX(version) AS version FROM migrations').get()?.version)!==6)throw Error('Migrate through the normal operator path first');
+  if(Number(db.prepare('SELECT MAX(version) AS version FROM migrations').get()?.version)!==7)throw Error('Migrate through the normal operator path first');
   const row=db.prepare("SELECT data FROM settings WHERE id='agency-security-v1'").get();
   const identity=identitySchema.parse(row?JSON.parse(String(row.data)).identity:undefined);
   trustedUrl(identity.issuer,true,testLoopback);

@@ -5,7 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
 import type { AuditEvent } from '../shared/types.js';
 
-export type Table = 'rooms' | 'threads' | 'messages' | 'runs' | 'jobs' | 'snapshots' | 'usage' | 'artifacts' | 'approvals' | 'models' | 'requests' | 'settings' | 'agents' | 'communications' | 'deliveries' | 'agent_tasks';
+export const CURRENT_SCHEMA_VERSION = 7 as const;
+export type Table = 'rooms' | 'threads' | 'messages' | 'runs' | 'jobs' | 'snapshots' | 'usage' | 'artifacts' | 'approvals' | 'models' | 'requests' | 'settings' | 'agents' | 'communications' | 'deliveries' | 'agent_tasks' | 'objectives';
 const tables: Table[] = ['rooms','threads','runs','messages','jobs','snapshots','usage','artifacts','approvals','models','requests','settings'];
 export interface Entity { id: string; roomId?: string; threadId?: string; runId?: string }
 
@@ -98,6 +99,10 @@ export class Store {
       // conflict rolls back this migration and requires deliberate operator repair.
       this.db.exec("CREATE TABLE security_enrollments(id TEXT PRIMARY KEY,request_key TEXT NOT NULL UNIQUE,client_id TEXT NOT NULL UNIQUE,data TEXT NOT NULL CHECK(json_valid(data))); CREATE UNIQUE INDEX security_enrollments_device ON security_enrollments(json_extract(data,'$.deviceId')); CREATE UNIQUE INDEX security_enrollments_idp ON security_enrollments(json_extract(data,'$.idpClientId')) WHERE json_extract(data,'$.idpClientId') IS NOT NULL; CREATE INDEX security_enrollments_actor_state ON security_enrollments(json_extract(data,'$.actorDeviceId'),json_extract(data,'$.state')); CREATE INDEX security_enrollments_state ON security_enrollments(json_extract(data,'$.state'));");
       this.db.prepare('INSERT INTO migrations VALUES(6,?)').run(new Date().toISOString());
+    });
+    if (Number(row?.version ?? 0) < 7) this.tx(() => {
+      this.db.exec("CREATE TABLE objectives(id TEXT PRIMARY KEY, room_id TEXT REFERENCES rooms(id), thread_id TEXT REFERENCES threads(id), run_id TEXT REFERENCES runs(id), data TEXT NOT NULL CHECK(json_valid(data))); CREATE INDEX objectives_scope ON objectives(room_id, thread_id, run_id); CREATE INDEX objectives_status ON objectives(room_id, json_extract(data,'$.status'));");
+      this.db.prepare('INSERT INTO migrations VALUES(7,?)').run(new Date().toISOString());
     });
   }
   tx<T>(fn: () => T): T {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ModelConfig, Room, Thread } from '../shared/types.js';
+import type { ModelConfig, ObjectiveDetail, Room, SearchPage, Thread } from '../shared/types.js';
 import { api } from './api.js';
 import { useForum } from './useForum.js';
 import { Sidebar } from './Sidebar.js';
@@ -15,6 +15,8 @@ import { Icon, StatusBadge } from './Icons.js';
 import { AgentsPanel } from './AgentsPanel.js';
 import type { AgentHistory } from './AgentsPanel.js';
 import { InboxPanel } from './InboxPanel.js';
+import { ObjectivesPanel } from './ObjectivesPanel.js';
+import { SearchPanel } from './SearchPanel.js';
 
 export function App() {
   const [roomId, setRoomId] = useState('');
@@ -26,6 +28,7 @@ export function App() {
   const navigationButton = useRef<HTMLButtonElement>(null);
   const wasNavigationOpen = useRef(false);
   const [messageTarget, setMessageTarget] = useState('');
+  const [focusedObjectiveId, setFocusedObjectiveId] = useState('');
   const { state, loading, error, stream, refresh } = useForum(roomId, threadId);
   const room = state.rooms.find(candidate => candidate.id === roomId);
   const thread = state.threads.find(candidate => candidate.id === threadId);
@@ -84,7 +87,7 @@ export function App() {
     if (roomId && !threadId && firstThread) setThreadId(firstThread.id);
   }, [loading, roomId, threadId, state.rooms, state.threads]);
 
-  const selectRoom = (id: string) => { setThreadId(''); setRoomId(id); setActionError(''); setNotice(''); setNavigationOpen(false); };
+  const selectRoom = (id: string) => { setThreadId(''); setRoomId(id); setFocusedObjectiveId(''); setActionError(''); setNotice(''); setNavigationOpen(false); };
   const selectThread = (id: string) => { setThreadId(id); setActionError(''); setNotice(''); setNavigationOpen(false); };
   const attempt = async (work: () => Promise<void>, success: string): Promise<boolean> => {
     setBusy(true); setActionError(''); setNotice('');
@@ -144,6 +147,16 @@ export function App() {
           save={async (agentId, input) => attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}/agents${agentId ? `/${encodeURIComponent(agentId)}` : ''}`, input, agentId ? 'PATCH' : 'POST'); }, agentId ? 'Agent profile updated. Future runs use these changes.' : 'Persistent agent created. Select it in the composer.')}
           loadHistory={(agentId, signal) => api<AgentHistory>(`/rooms/${encodeURIComponent(room.id)}/agents/${encodeURIComponent(agentId)}/history`, undefined, 'GET', signal)}
           openThread={(id, promptId) => { selectThread(id); setMessageTarget(promptId); }} />}
+        {room && <SearchPanel key={`search-${room.id}`} roomId={room.id} threadId={threadId} agents={roomAgents}
+          search={(params, signal) => api<SearchPage>(`/rooms/${encodeURIComponent(room.id)}/search?${params.toString()}`, undefined, 'GET', signal)}
+          openThread={(id, messageId) => { selectThread(id); if (messageId) setMessageTarget(messageId); }}
+          openObjective={objectiveId => { setFocusedObjectiveId(objectiveId); }} />}
+        {room && <ObjectivesPanel key={`objectives-${room.id}`} roomId={room.id} threadId={threadId}
+          objectives={state.objectives} agents={roomAgents} threads={state.threads} runs={state.runs}
+          artifacts={state.artifacts} messages={state.messages} busy={busy} focusedObjectiveId={focusedObjectiveId}
+          save={async (objectiveId, input) => attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}/objectives${objectiveId ? `/${encodeURIComponent(objectiveId)}` : ''}`, input, objectiveId ? 'PATCH' : 'POST'); }, objectiveId ? 'Objective updated.' : 'Durable objective created.')}
+          loadDetail={(objectiveId, signal) => api<ObjectiveDetail>(`/rooms/${encodeURIComponent(room.id)}/objectives/${encodeURIComponent(objectiveId)}`, undefined, 'GET', signal)}
+          openThread={(id, messageId) => { selectThread(id); if (messageId) setMessageTarget(messageId); }} />}
         <details className="panel workspace-settings" id="workspace-settings"><summary>Workspace settings</summary><p className="muted">Context, tools and model configuration for this room.</p>
         {room && <RoomContext key={`context-${room.id}`} room={room} busy={busy} save={async context => { await attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}`, { context }, 'PATCH'); }, 'Project context saved.'); }} />}
         {room && <ToolsPanel key={`tools-${room.id}`} runs={state.runs} busy={busy} request={async (runId, tool, args) => attempt(async () => { await api('/tools/request', { runId, tool, args }); }, 'Approval request created. Review the exact action above.')} />}
