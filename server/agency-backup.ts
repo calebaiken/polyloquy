@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { protectNewOperatorDirectory } from './enrollment-vault.js';
 import { inspectBoundSnapshot, inspectEpochResetTarget, resetSecurityEpoch } from './security.js';
 import { Store } from './storage.js';
+import type { ProjectMonitor } from '../shared/types.js';
 
 function localPath(path: string) {
   const absolute = resolve(path);
@@ -210,15 +211,43 @@ export async function restoreAgency(archive: string, digest: string, certificate
     const guard = { expectedAgencyId: agencyId, expectedEpoch: epoch, confirmRevokeAll: true as const };
     const store = new Store(snapshot, true, db => { inspectEpochResetTarget(db, guard); });
     let next;
+    let pausedMonitors = 0;
     try {
-      next = resetSecurityEpoch(store, guard);
+      ({ next, pausedMonitors } = store.tx(() => {
+        const rotated = resetSecurityEpoch(store, guard);
+        const nowIso = new Date().toISOString();
+        let count = 0;
+        for (const monitor of store.list<ProjectMonitor>('project_monitors')) {
+          if (monitor.state !== 'active') continue;
+          const paused: ProjectMonitor = {
+            ...monitor,
+            state: 'paused',
+            version: monitor.version + 1,
+            updatedAt: nowIso,
+          };
+          delete paused.nextCheckAt;
+          store.put('project_monitors', paused);
+          store.event(
+            'monitor.paused_on_restore',
+            { monitorId: paused.id, previousVersion: monitor.version, version: paused.version },
+            { roomId: paused.roomId },
+          );
+          count++;
+        }
+        return { next: rotated, pausedMonitors: count };
+      }));
       // Consolidate every restored page before publishing one database file.
       if (store.db.prepare('PRAGMA journal_mode=DELETE').get()?.journal_mode !== 'delete') throw Error('Restored database is busy');
     } finally { store.close(); }
     const binding = inspectSnapshot(snapshot);
     if (binding.id !== agencyId || binding.epoch !== next.epoch || binding.epoch === epoch) throw Error('Restored binding mismatch');
     syncFile(snapshot);
-    return destination.publish(snapshot, 'forum.sqlite', { agencyId, previousEpoch: epoch, epoch: next.epoch });
+    return destination.publish(snapshot, 'forum.sqlite', {
+      agencyId,
+      previousEpoch: epoch,
+      epoch: next.epoch,
+      pausedMonitors: String(pausedMonitors),
+    });
   } catch (error) { return abortStages(error, destination); }
 }
 
