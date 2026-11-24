@@ -1,0 +1,37 @@
+# Provider-neutral Polyloquy agency runtime container.
+# Build only from an extracted, checksum-verified release archive (`packaging/linux/build.py` + `verify.py`).
+# Never bake runtime secrets, OIDC client secrets, API keys, or agency state into image layers.
+# Security note: a container is NOT an agent-tool sandbox; keep this runtime private behind an
+# operator-controlled HTTPS/OIDC proxy and preserve broker approval and root restrictions.
+
+FROM node:24-slim
+
+RUN groupadd --system polyloquy \
+  && useradd --system --gid polyloquy --home-dir /var/lib/polyloquy --shell /usr/sbin/nologin polyloquy \
+  && mkdir -p /opt/polyloquy/current /var/lib/polyloquy \
+  && chown -R polyloquy:polyloquy /var/lib/polyloquy \
+  && chmod 0700 /var/lib/polyloquy
+
+WORKDIR /opt/polyloquy/current
+
+COPY package.json package-lock.json release.json ./
+COPY dist ./dist
+COPY docs ./docs
+COPY scripts ./scripts
+
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+  && npm cache clean --force \
+  && chown -R root:root /opt/polyloquy/current \
+  && chmod -R go-w /opt/polyloquy/current
+
+USER polyloquy
+
+ENV NODE_ENV=production \
+    FORUM_AUTH_MODE=oidc \
+    FORUM_DATA_DIR=/var/lib/polyloquy \
+    FORUM_PORT=4317
+
+VOLUME ["/var/lib/polyloquy"]
+EXPOSE 4317
+
+CMD ["node", "/opt/polyloquy/current/dist/server/main.js"]

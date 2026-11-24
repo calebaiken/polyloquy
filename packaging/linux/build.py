@@ -21,9 +21,13 @@ ROOT = Path(__file__).resolve().parents[2]
 STATIC_FILES = (
     "package.json",
     "package-lock.json",
+    "packaging/linux/Containerfile",
     "packaging/linux/README.md",
     "packaging/linux/polyloquy.service",
+    "docs/A2_SEARCH_AND_OBJECTIVES.md",
     "docs/ALPHA_SECURITY_DESIGN.md",
+    "docs/C_PROJECT_BINDINGS.md",
+    "docs/D_PROACTIVE_MONITORING.md",
     "docs/DEVICE_CLEANUP.md",
     "docs/E1_APPROVAL.md",
     "docs/E1_BOUNDARY.md",
