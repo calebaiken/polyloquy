@@ -16,7 +16,7 @@ Milestone D ([Issue #5](https://github.com/calebaiken/polyloquy/issues/5)) adds 
 - **Single-step bounded catch-up:** Overdue monitors (`nextCheckAt <= now`) run at most one check per tick and advance `nextCheckAt` into the future (`catchUpBounded: true`), never replaying missed intervals across restarts.
 - **Explicit operator gate:** Proposals never create runs, jobs, tool approvals, or communications automatically. Operators explicitly decide proposals (`deliver` sends one passive Milestone B `work_request` via `Communications.send`; `dismiss` silences that `dedupeKey`) using `expectedVersion` optimistic concurrency (`409` on stale version or repeat decision).
 
-## API routes and Web UI
+## API routes, Web UI, and Native Flutter UI
 
 - `GET /api/rooms/:roomId/monitors` — list monitors in the selected room.
 - `POST /api/rooms/:roomId/monitors` — create a proactive monitor (`201`).
@@ -25,9 +25,11 @@ Milestone D ([Issue #5](https://github.com/calebaiken/polyloquy/issues/5)) adds 
 - `GET /api/rooms/:roomId/monitor-proposals` — list proposals in the selected room.
 - `POST /api/rooms/:roomId/monitor-proposals/:id/decide` — explicit operator `deliver` or `dismiss` decision (`409` on stale version or prior decision).
 - `GET /api/state` and SSE live stream (`web/useForum.ts`) synchronize `projectMonitors` and `monitorProposals` (`monitor.created`, `monitor.updated`, `monitor.proposed`, `monitor.proposal_updated`).
-- `web/MonitorsPanel.tsx`, `web/App.tsx`, `web/api.ts`, and `web/design.css` expose monitor creation, manual checks, versioned Pause/Resume/Disable controls, and explicit **Send proposal to Inbox** / **Dismiss proposal** actions.
+- `web/MonitorsPanel.tsx`, `web/App.tsx`, `web/api.ts`, `web/useForum.ts`, and `web/design.css` expose monitor creation, manual checks, versioned Pause/Resume/Disable controls, and explicit **Send proposal to Inbox** / **Dismiss proposal** actions.
+- `clients/polyloquy/lib/agency_monitors.dart`, `clients/polyloquy/lib/agency_api.dart`, `clients/polyloquy/lib/agency_model.dart`, and `clients/polyloquy/lib/main.dart` expose the same bounded proactive monitors, manual checks, versioned state updates, and explicit Inbox-delivery/dismissal proposal decisions natively inside the Flutter `Activity` tab (`AgencyMonitorsSection`).
 
 ## Verification & open gates
 
-- Covered by `tests/monitors.test.ts` (quiet checks, bounded single-step catch-up across restart, commit-triggered untrusted proposals, deduplication, cooldown/rate/budget gates, explicit passive delivery vs dismissal, pause/disable state checks, `v8 -> v9` migration, and OIDC auth boundary) and `tests/monitors-ui.test.ts` (`MonitorsPanel` form submission, check outcomes, proposal decisions, and versioned Pause/Resume controls).
-- **Remaining open acceptance gates:** Native Flutter monitors/proposals UI, long-running external GitHub soak acceptance, Windows MSI packaging, and physical iPhone acceptance remain open outside this PR.
+- Covered on Node/React by `tests/monitors.test.ts` (quiet checks, bounded single-step catch-up across restart, commit-triggered untrusted proposals, deduplication, cooldown/rate/budget gates, explicit passive delivery vs dismissal, pause/disable state checks, `v8 -> v9` migration, and OIDC auth boundary) and `tests/monitors-ui.test.ts` (`MonitorsPanel` form submission, check outcomes, proposal decisions, and versioned Pause/Resume controls).
+- Covered on native Flutter by `clients/polyloquy/test/monitors_widget_test.dart` (`AgencyMonitorsSection` creation dialog with `requestKey`, manual check notice, Inbox delivery/dismissal, versioned Pause/Resume/Disable with `409` handling, and automatic dialog retirement on scope change) and `clients/polyloquy/test/monitors_interop_test.dart` (OIDC loopback interop with real `local_git` commits, quiet checks, passive `work_request` creation, and multi-device concurrency).
+- **Remaining open acceptance gates:** Long-running external `api.github.com` soak acceptance, signed production distribution, and physical iPhone acceptance remain open outside this PR.

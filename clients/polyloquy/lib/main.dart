@@ -10,6 +10,7 @@ import 'agency_agent_profile.dart';
 import 'agency_api.dart';
 import 'agency_inbox.dart';
 import 'agency_model.dart';
+import 'agency_monitors.dart';
 import 'agency_name_button.dart';
 import 'agency_objectives.dart';
 import 'agency_pairing.dart';
@@ -874,6 +875,10 @@ class _AgencyScreenState extends State<AgencyScreen>
         ),
         AgencyProjectsSection(
           key: ValueKey(('projects', model.agencyApi, model.roomId)),
+          model: model,
+        ),
+        AgencyMonitorsSection(
+          key: ValueKey(('monitors', model.agencyApi, model.roomId)),
           model: model,
         ),
       ],

@@ -467,6 +467,110 @@ class AgencyApi {
         .toList(growable: false);
   }
 
+  Future<Json> createProjectMonitor(
+    String room,
+    Json payload, {
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room)) {
+      throw const AgencyException('Invalid monitor scope');
+    }
+    final response = await _request(
+      '/api/rooms/$room/monitors',
+      method: 'POST',
+      body: payload,
+      strictJsonBytes: authenticated ? 128 * 1024 : null,
+      expectedSuccess: 201,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        !isAgencyUuid(response['id']) ||
+        response['roomId'] != room ||
+        response['version'] is! int ||
+        (response['version'] as int) < 1 ||
+        response['approvalPolicy'] != 'human_approval') {
+      throw const AgencyException('Invalid project monitor receipt');
+    }
+    return response;
+  }
+
+  Future<Json> updateProjectMonitor(
+    String room,
+    String monitorId,
+    Json changes, {
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room) || !isAgencyUuid(monitorId)) {
+      throw const AgencyException('Invalid monitor scope');
+    }
+    final response = await _request(
+      '/api/rooms/$room/monitors/$monitorId',
+      method: 'PATCH',
+      body: changes,
+      strictJsonBytes: authenticated ? 128 * 1024 : null,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        response['id'] != monitorId ||
+        response['roomId'] != room ||
+        response['version'] is! int ||
+        (response['version'] as int) < 1) {
+      throw const AgencyException('Invalid project monitor receipt');
+    }
+    return response;
+  }
+
+  Future<Json> checkProjectMonitor(
+    String room,
+    String monitorId, {
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room) || !isAgencyUuid(monitorId)) {
+      throw const AgencyException('Invalid monitor scope');
+    }
+    final response = await _request(
+      '/api/rooms/$room/monitors/$monitorId/check',
+      method: 'POST',
+      body: const {},
+      strictJsonBytes: authenticated ? 256 * 1024 : null,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        response['monitor'] is! Json ||
+        response['monitor']['id'] != monitorId ||
+        response['outcome'] is! String) {
+      throw const AgencyException('Invalid monitor check response');
+    }
+    return response;
+  }
+
+  Future<Json> decideMonitorProposal(
+    String room,
+    String proposalId,
+    Json payload, {
+    required void Function() assertRequestCurrent,
+  }) async {
+    if (!isAgencyUuid(room) || !isAgencyUuid(proposalId)) {
+      throw const AgencyException('Invalid proposal scope');
+    }
+    final response = await _request(
+      '/api/rooms/$room/monitor-proposals/$proposalId/decide',
+      method: 'POST',
+      body: payload,
+      strictJsonBytes: authenticated ? 128 * 1024 : null,
+      assertReviewCurrent: assertRequestCurrent,
+    );
+    if (response is! Json ||
+        response['id'] != proposalId ||
+        response['roomId'] != room ||
+        response['state'] is! String ||
+        response['version'] is! int ||
+        (response['version'] as int) < 1) {
+      throw const AgencyException('Invalid monitor proposal receipt');
+    }
+    return response;
+  }
+
   Future<Json> decideApproval(
     String id,
     String decision,
@@ -705,6 +809,8 @@ class AgencyApi {
         'objectives',
         'projectBindings',
         'projectEvidence',
+        'projectMonitors',
+        'monitorProposals',
       ]) {
         if (result[key] is List &&
             (result[key] as List).any(
