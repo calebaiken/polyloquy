@@ -205,6 +205,7 @@ class AgencyApi {
           'communications',
           'objectives',
           'project_evidence',
+          'monitor_proposals',
         }.contains(scope) ||
         (threadId != null && !isAgencyUuid(threadId)) ||
         (agentId != null && !isAgencyUuid(agentId)) ||

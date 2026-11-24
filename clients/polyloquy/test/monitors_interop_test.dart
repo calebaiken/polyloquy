@@ -291,10 +291,57 @@ void main() {
         );
         expect(staleOwner, MonitorSave.stale);
 
+        // Link a monitor proposal into an A2 objective and query monitor_proposals search.
+        final objSave = await ownerModel.createObjective(
+          binding: ownerModel.agencyApi!,
+          room: roomId,
+          requestKey: 'd3333333-3333-4333-8333-333333333331',
+          title: 'Review detector alert',
+          description: 'Passive proposal inspection.',
+          status: 'open',
+          threadId: threadId,
+          links: [
+            {
+              'kind': 'monitor_proposal',
+              'id': prop2['id'],
+              'label': 'Monitor revision',
+            },
+          ],
+        );
+        expect(objSave, ObjectiveSave.saved);
+        await _poll(
+          ownerModel,
+          () => ownerModel.list('objectives').length == 1,
+        );
+        final objId = ownerModel.list('objectives').single['id'] as String;
+        final detail = await ownerModel.loadObjectiveDetail(
+          binding: ownerModel.agencyApi!,
+          room: roomId,
+          objectiveId: objId,
+        );
+        expect(detail, isNotNull);
+        final evidenceDetail = detail!['evidence'] as List;
+        expect(evidenceDetail.single['kind'], 'monitor_proposal');
+        expect(evidenceDetail.single['missing'], isFalse);
+        expect('${evidenceDetail.single['title']}', contains('[untrusted]'));
+
+        final search = await ownerModel.searchRoomHistory(
+          binding: ownerModel.agencyApi!,
+          room: roomId,
+          scope: 'monitor_proposals',
+          query: 'Detector Watch',
+        );
+        expect(search, isNotNull);
+        final hits = search!['hits'] as List;
+        expect(hits.length, greaterThanOrEqualTo(1));
+        expect(hits.first['kind'], 'monitor_proposal');
+        expect('${hits.first['title']}', startsWith('[untrusted]'));
+
         expect(await phase('verify'), {
           'monitors': 1,
           'proposals': 2,
           'communications': 1,
+          'objectives': 1,
           'runs': 0,
           'jobs': 0,
           'audited': true,

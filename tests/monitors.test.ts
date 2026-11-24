@@ -10,10 +10,13 @@ import type {
   AgentCommunication,
   MonitorCheckResult,
   MonitorProposal,
+  Objective,
+  ObjectiveDetail,
   ProjectBinding,
   ProjectMonitor,
   Room,
   Run,
+  SearchPage,
   Thread,
   UsageRecord,
 } from '../shared/types.js';
@@ -714,4 +717,138 @@ test('OIDC auth boundary protects monitor and proposal endpoints without secret 
   const auditJson = JSON.stringify(audits);
   assert(!auditJson.includes(invite.ownerToken));
   assert(!auditJson.includes(invite.newToken));
+});
+
+test('monitor proposals integrate into A2 durable objectives and scoped history search with untrusted markers and room isolation', async () => {
+  const temp = scratch();
+  const dbPath = join(temp.root, 'monitor-a2.sqlite');
+  const workspaceRoot = join(temp.root, 'tools');
+  const repoDir = initGitRepo(join(workspaceRoot, 'projects', 'sample-a2'));
+  const api = await createApp({ dbPath, workspaceRoot });
+
+  try {
+    const { room: roomA, thread: threadA, agent: agentResearcher, binding } = await setupRoom(api, repoDir, 'Monitor A2 Room');
+    const threadB = (await api.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomA.id}/threads`,
+      payload: { title: 'Unrelated Thread B' },
+    })).json<Thread>();
+    const agentReviewer = (await api.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomA.id}/agents`,
+      payload: { modelId: 'mock-beta', label: 'Reviewer', role: 'reviewer' },
+    })).json<Agent>();
+    const roomB = (await api.app.inject({
+      method: 'POST',
+      url: '/api/rooms',
+      payload: { name: 'Isolated Room B' },
+    })).json<Room>();
+
+    const monitor = (await api.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomA.id}/monitors`,
+      payload: {
+        requestKey: randomUUID(),
+        bindingId: binding.id,
+        threadId: threadA.id,
+        targetAgentId: agentResearcher.id,
+        label: 'A2 Canary Watcher',
+        ref: 'main',
+        intervalSeconds: 30,
+        cooldownSeconds: 0,
+      },
+    })).json<ProjectMonitor>();
+
+    // Baseline check + new commit change check create 2 untrusted proposals.
+    const baseCheck = await api.app.inject({ method: 'POST', url: `/api/rooms/${roomA.id}/monitors/${monitor.id}/check`, payload: {} });
+    assert.equal(baseCheck.statusCode, 200);
+    commitFile(repoDir, 'canary-a2.md', 'New calibration telemetry.\n', 'Record CANARY_A2_ALERT change');
+    const revCheck = await api.app.inject({ method: 'POST', url: `/api/rooms/${roomA.id}/monitors/${monitor.id}/check`, payload: {} });
+    assert.equal(revCheck.statusCode, 200);
+    const p2 = revCheck.json<MonitorCheckResult>().proposal!;
+    assert.equal(p2.reason, 'revision_changed');
+    assert.equal(api.store.list('runs').length, 0);
+
+    // Create A2 objective linking p2 via kind 'monitor_proposal'.
+    const objRes = await api.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomA.id}/objectives`,
+      payload: {
+        requestKey: randomUUID(),
+        title: 'Investigate canary monitor alert',
+        threadId: threadA.id,
+        links: [{ kind: 'monitor_proposal', id: p2.id, label: 'Monitor Alert' }],
+      },
+    });
+    assert.equal(objRes.statusCode, 201, objRes.body);
+    const obj = objRes.json<Objective>();
+
+    // Cross-room linking must reject with 404.
+    const crossLinkRes = await api.app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomB.id}/objectives`,
+      payload: {
+        requestKey: randomUUID(),
+        title: 'Cross-room steal',
+        links: [{ kind: 'monitor_proposal', id: p2.id }],
+      },
+    });
+    assert.equal(crossLinkRes.statusCode, 404);
+
+    // Objective detail resolves monitor_proposal evidence with [untrusted] marker.
+    const detailRes = await api.app.inject(`/api/rooms/${roomA.id}/objectives/${obj.id}`);
+    assert.equal(detailRes.statusCode, 200, detailRes.body);
+    const detail = detailRes.json<ObjectiveDetail>();
+    assert.equal(detail.evidence.length, 1);
+    assert.equal(detail.evidence[0]!.kind, 'monitor_proposal');
+    assert.equal(detail.evidence[0]!.missing, false);
+    assert.equal(detail.evidence[0]!.threadId, threadA.id);
+    assert.equal(detail.evidence[0]!.state, 'proposed');
+    assert.match(detail.evidence[0]!.title ?? '', /\[untrusted\]/);
+
+    // Scoped search for monitor_proposals and all returns p2 with [untrusted] prefix & matching metadata.
+    const scopedRes = await api.app.inject(
+      `/api/rooms/${roomA.id}/search?scope=monitor_proposals&q=CANARY_A2_ALERT`,
+    );
+    assert.equal(scopedRes.statusCode, 200, scopedRes.body);
+    const scoped = scopedRes.json<SearchPage>();
+    assert.equal(scoped.hits.length, 1);
+    assert.equal(scoped.hits[0]!.kind, 'monitor_proposal');
+    assert.equal(scoped.hits[0]!.id, p2.id);
+    assert.equal(scoped.hits[0]!.threadId, threadA.id);
+    assert.equal(scoped.hits[0]!.agentId, agentResearcher.id);
+    assert.equal(scoped.hits[0]!.status, 'proposed');
+    assert.ok(scoped.hits[0]!.title.startsWith('[untrusted]'));
+
+    const allRes = await api.app.inject(`/api/rooms/${roomA.id}/search?scope=all&q=CANARY_A2_ALERT`);
+    assert.equal(allRes.statusCode, 200);
+    assert.ok(allRes.json<SearchPage>().hits.some(h => h.kind === 'monitor_proposal' && h.id === p2.id));
+
+    // Thread and agent filters exclude non-matching room entities.
+    const wrongThreadRes = await api.app.inject(
+      `/api/rooms/${roomA.id}/search?scope=monitor_proposals&q=CANARY_A2_ALERT&threadId=${threadB.id}`,
+    );
+    assert.equal(wrongThreadRes.statusCode, 200);
+    assert.equal(wrongThreadRes.json<SearchPage>().hits.length, 0);
+
+    const wrongAgentRes = await api.app.inject(
+      `/api/rooms/${roomA.id}/search?scope=monitor_proposals&q=CANARY_A2_ALERT&agentId=${agentReviewer.id}`,
+    );
+    assert.equal(wrongAgentRes.statusCode, 200);
+    assert.equal(wrongAgentRes.json<SearchPage>().hits.length, 0);
+
+    // Cross-room search isolation returns zero hits.
+    const crossSearchRes = await api.app.inject(
+      `/api/rooms/${roomB.id}/search?scope=monitor_proposals&q=CANARY_A2_ALERT`,
+    );
+    assert.equal(crossSearchRes.statusCode, 200);
+    assert.equal(crossSearchRes.json<SearchPage>().hits.length, 0);
+
+    assert.equal(api.store.list('runs').length, 0);
+    assert.equal(api.store.list('jobs').length, 0);
+    assert.equal(api.store.list('communications').length, 0);
+  } finally {
+    await api.app.close();
+    temp.clean();
+  }
 });

@@ -30,6 +30,7 @@ class _AgencySearchSectionState extends State<AgencySearchSection> {
     ('communications', 'Inbox communications'),
     ('objectives', 'Room objectives'),
     ('project_evidence', 'Project evidence'),
+    ('monitor_proposals', 'Monitor proposals'),
   ];
 
   final _query = TextEditingController();

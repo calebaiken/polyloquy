@@ -7,6 +7,7 @@ import type {
   Artifact,
   EvidenceLinkKind,
   Message,
+  MonitorProposal,
   Objective,
   ObjectiveDetail,
   ObjectiveEvidenceLink,
@@ -20,7 +21,7 @@ import type {
 import { DomainError, Store, type Table } from './storage.js';
 
 const objectiveStatusSchema = z.enum(['open', 'in_progress', 'blocked', 'completed', 'cancelled']);
-const evidenceKindSchema = z.enum(['message', 'run', 'artifact', 'task', 'communication', 'project_evidence']);
+const evidenceKindSchema = z.enum(['message', 'run', 'artifact', 'task', 'communication', 'project_evidence', 'monitor_proposal']);
 
 const linkInputSchema = z.object({
   kind: evidenceKindSchema,
@@ -71,6 +72,7 @@ const LINK_TABLES: Record<EvidenceLinkKind, Table> = {
   task: 'agent_tasks',
   communication: 'communications',
   project_evidence: 'project_evidence',
+  monitor_proposal: 'monitor_proposals',
 };
 
 const MAX_OBJECTIVE_LINKS = 50;
@@ -371,6 +373,19 @@ export class ObjectiveDirectory {
           state: ev.state ?? ev.kind,
           title: `${ev.kind}${rev ? ` @ ${rev}` : ''} · ${ev.title} [untrusted]`,
           snippet: ev.summary.replace(/\s+/g, ' ').trim().slice(0, 180),
+          missing: false,
+        };
+      }
+      case 'monitor_proposal': {
+        const proposal = this.store.get<MonitorProposal>('monitor_proposals', link.id);
+        if (!proposal || proposal.roomId !== roomId) return { ...base, missing: true };
+        const rev = proposal.revision ? proposal.revision.slice(0, 8) : undefined;
+        return {
+          ...base,
+          threadId: proposal.threadId,
+          state: proposal.state,
+          title: `${proposal.reason}${rev ? ` @ ${rev}` : ''} · ${proposal.title}${proposal.title.includes('[untrusted]') ? '' : ' [untrusted]'}`,
+          snippet: proposal.summary.replace(/\s+/g, ' ').trim().slice(0, 180),
           missing: false,
         };
       }

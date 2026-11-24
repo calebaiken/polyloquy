@@ -533,6 +533,24 @@ class _ObjectiveDialogState extends State<_ObjectiveDialog> {
         }
       }
     }
+    for (final proposal in _model.list('monitorProposals')) {
+      final id = proposal['id'];
+      if (id is String) {
+        final key = 'monitor_proposal:$id';
+        if (!linked.contains(key)) {
+          final title = '${proposal['title'] ?? ''}';
+          final untrustedSuffix = title.contains('[untrusted]')
+              ? ''
+              : ' [untrusted]';
+          options.add((
+            key,
+            'monitor_proposal',
+            id,
+            'Proposal (${proposal['state']}) · $title$untrustedSuffix',
+          ));
+        }
+      }
+    }
     return options;
   }
 

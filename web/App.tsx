@@ -156,7 +156,7 @@ export function App() {
         {room && <ObjectivesPanel key={`objectives-${room.id}`} roomId={room.id} threadId={threadId}
           objectives={state.objectives} agents={roomAgents} threads={state.threads} runs={state.runs}
           artifacts={state.artifacts} messages={state.messages} projectEvidence={state.projectEvidence}
-          busy={busy} focusedObjectiveId={focusedObjectiveId}
+          monitorProposals={state.monitorProposals} busy={busy} focusedObjectiveId={focusedObjectiveId}
           save={async (objectiveId, input) => attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}/objectives${objectiveId ? `/${encodeURIComponent(objectiveId)}` : ''}`, input, objectiveId ? 'PATCH' : 'POST'); }, objectiveId ? 'Objective updated.' : 'Durable objective created.')}
           loadDetail={(objectiveId, signal) => api<ObjectiveDetail>(`/rooms/${encodeURIComponent(room.id)}/objectives/${encodeURIComponent(objectiveId)}`, undefined, 'GET', signal)}
           openThread={(id, messageId) => { selectThread(id); if (messageId) setMessageTarget(messageId); }} />}

@@ -2,7 +2,7 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { Window } from 'happy-dom';
 import { createElement } from 'react';
-import type { Agent, Artifact, Message, Objective, ObjectiveDetail, Run, SearchPage, Thread } from '../shared/types.js';
+import type { Agent, Artifact, Message, MonitorProposal, Objective, ObjectiveDetail, Run, SearchPage, Thread } from '../shared/types.js';
 
 let windowInstance: Window;
 const originals = new Map<string, PropertyDescriptor | undefined>();
@@ -388,6 +388,97 @@ test('ObjectivesPanel creates linked objectives, protects stale edits until expl
 
     await user.click(screen.getByRole('button', { name: 'Open discussion' }));
     assert.deepEqual(openedThreads, [{ threadId, messageId: message.id }]);
+  } finally {
+    view.unmount();
+    cleanup();
+  }
+});
+
+test('SearchPanel supports monitor_proposals scope and ObjectivesPanel links untrusted MonitorProposals', async () => {
+  const { render, screen, waitFor, cleanup } = rtl;
+  const user = userEventApi.setup({ document: windowInstance.document as unknown as Document });
+
+  const roomId = '00000000-0000-4000-8000-000000000010';
+  const threadId = '00000000-0000-4000-8000-000000000020';
+  const proposal: MonitorProposal = {
+    id: '00000000-0000-4000-8000-000000000999',
+    roomId,
+    monitorId: '00000000-0000-4000-8000-000000000998',
+    bindingId: '00000000-0000-4000-8000-000000000997',
+    threadId,
+    targetAgentId: '00000000-0000-4000-8000-000000000030',
+    dedupeKey: 'dedupe-ui-1',
+    reason: 'revision_changed',
+    title: 'Detector Watch: main @ 12345678 [untrusted]',
+    summary: '1 new revision alert',
+    revision: '12345678abcdef',
+    ref: 'main',
+    evidenceIds: [],
+    state: 'proposed',
+    version: 1,
+    untrustedData: true,
+    createdAt: '2026-11-24T01:00:00.000Z',
+    updatedAt: '2026-11-24T01:00:00.000Z',
+  };
+
+  const submittedScopes: Array<string | null> = [];
+  const savedObjectives: Array<Record<string, unknown>> = [];
+
+  const view = render(
+    createElement(
+      'div',
+      null,
+      createElement(SearchPanelComponent, {
+        roomId,
+        threadId,
+        agents: [],
+        search: async params => {
+          submittedScopes.push(params.get('scope'));
+          return { roomId, query: params.get('q') ?? '', scope: 'monitor_proposals', hits: [], hasMore: false, limit: 20 };
+        },
+        openThread: () => {},
+        openObjective: () => {},
+      }),
+      createElement(ObjectivesPanelComponent, {
+        roomId,
+        threadId,
+        objectives: [],
+        agents: [],
+        threads: [{ id: threadId, roomId, title: 'Main', createdAt: '2026-11-24T00:00:00.000Z' }],
+        runs: [],
+        artifacts: [],
+        messages: [],
+        monitorProposals: [proposal],
+        busy: false,
+        save: async (_id, input) => {
+          savedObjectives.push(input);
+          return true;
+        },
+        loadDetail: async () => {
+          throw new Error('Not expected');
+        },
+        openThread: () => {},
+      }),
+    ),
+  );
+
+  try {
+    await user.click(screen.getByText('Search room history'));
+    await user.selectOptions(screen.getByLabelText('Search scope'), 'monitor_proposals');
+    await user.type(screen.getByLabelText('Search query'), 'Detector');
+    await user.click(screen.getByRole('button', { name: 'Search history' }));
+    await waitFor(() => assert.deepEqual(submittedScopes, ['monitor_proposals']));
+
+    await user.click(screen.getByText('Objectives', { selector: 'summary' }));
+    await user.type(screen.getByLabelText('Objective title'), 'Track Monitor Alert');
+    await user.selectOptions(screen.getByLabelText('Link evidence'), `monitor_proposal:${proposal.id}`);
+    await user.click(screen.getByRole('button', { name: 'Add evidence link' }));
+    await user.click(screen.getByRole('button', { name: 'Create objective' }));
+    await waitFor(() => assert.equal(savedObjectives.length, 1));
+    const links = savedObjectives[0]!.links as Array<{ kind: string; id: string }>;
+    assert.equal(links.length, 1);
+    assert.equal(links[0]!.kind, 'monitor_proposal');
+    assert.equal(links[0]!.id, proposal.id);
   } finally {
     view.unmount();
     cleanup();

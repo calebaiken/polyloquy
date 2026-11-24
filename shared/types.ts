@@ -113,7 +113,7 @@ export interface ProviderAdapter {
 }
 
 export type ObjectiveStatus = 'open' | 'in_progress' | 'blocked' | 'completed' | 'cancelled';
-export type EvidenceLinkKind = 'message' | 'run' | 'artifact' | 'task' | 'communication' | 'project_evidence';
+export type EvidenceLinkKind = 'message' | 'run' | 'artifact' | 'task' | 'communication' | 'project_evidence' | 'monitor_proposal';
 export interface ObjectiveEvidenceLink {
   kind: EvidenceLinkKind;
   id: string;
@@ -157,8 +157,8 @@ export interface ObjectivePage {
   hasMore: boolean;
   limit: number;
 }
-export type SearchScope = 'all' | 'messages' | 'threads' | 'artifacts' | 'communications' | 'objectives' | 'project_evidence';
-export type SearchHitKind = 'message' | 'thread' | 'artifact' | 'communication' | 'objective' | 'project_evidence';
+export type SearchScope = 'all' | 'messages' | 'threads' | 'artifacts' | 'communications' | 'objectives' | 'project_evidence' | 'monitor_proposals';
+export type SearchHitKind = 'message' | 'thread' | 'artifact' | 'communication' | 'objective' | 'project_evidence' | 'monitor_proposal';
 export interface SearchHit {
   kind: SearchHitKind;
   id: string;

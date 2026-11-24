@@ -5,6 +5,7 @@ import type {
   Artifact,
   EvidenceLinkKind,
   Message,
+  MonitorProposal,
   Objective,
   ObjectiveDetail,
   ObjectiveEvidenceLink,
@@ -25,6 +26,7 @@ interface Props {
   artifacts: Artifact[];
   messages: Message[];
   projectEvidence?: ProjectEvidence[];
+  monitorProposals?: MonitorProposal[];
   busy: boolean;
   focusedObjectiveId?: string;
   save: (objectiveId: string | undefined, input: Record<string, unknown>) => Promise<boolean>;
@@ -54,6 +56,7 @@ export function ObjectivesPanel({
   artifacts,
   messages,
   projectEvidence = [],
+  monitorProposals = [],
   busy,
   focusedObjectiveId,
   save,
@@ -187,6 +190,12 @@ export function ObjectivesPanel({
       kind: 'project_evidence' as const,
       id: ev.id,
       label: `Project ${ev.kind} · ${ev.title} [untrusted]`,
+    })),
+    ...monitorProposals.map(proposal => ({
+      key: `monitor_proposal:${proposal.id}`,
+      kind: 'monitor_proposal' as const,
+      id: proposal.id,
+      label: `Proposal (${proposal.state}) · ${proposal.title}${proposal.title.includes('[untrusted]') ? '' : ' [untrusted]'}`,
     })),
   ].filter(option => !pendingLinks.some(link => linkKey(link) === option.key));
 
