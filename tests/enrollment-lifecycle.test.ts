@@ -31,7 +31,7 @@ function fixture(t:TestContext){
  t.after(()=>{ledger.close();store.close();});return {store,identity,owner,other,security,actor,peer,ledger,reserve,ready};
 }
 test('schema8 is normal startup state and ledger construction performs no DDL',t=>{
- const f=fixture(t);assert.equal(f.store.db.prepare('SELECT MAX(version) AS n FROM migrations').get()?.n,8);
+ const f=fixture(t);assert.equal(f.store.db.prepare('SELECT MAX(version) AS n FROM migrations').get()?.n,9);
  const before=f.store.db.prepare('PRAGMA schema_version').get()?.schema_version;
  const ledger=new EnrollmentLedger(f.store,f.security);ledger.close();
  assert.equal(f.store.db.prepare('PRAGMA schema_version').get()?.schema_version,before);
@@ -42,29 +42,29 @@ test('v5 migration preserves exact identity, grant, event and application data a
  const path=scratch(t),initial=new Store(path),identity=bootstrapOwner(initial,{issuer:'https://idp.invalid/realms/upgrade',subject:'upgrade-owner'});
  const grant=enrollOperatorDevice(initial,{clientId:`polyloquy-device-${randomUUID()}`,label:'Existing'});
  initial.put('settings',{id:'keep-me',value:{unicode:'persisted Ω',nested:[1,true]}});initial.close();
- const legacy=new DatabaseSync(path);legacy.exec('DROP TABLE project_evidence; DROP TABLE project_bindings; DROP TABLE objectives; DROP TABLE security_enrollments; DELETE FROM migrations WHERE version>=6;');
+ const legacy=new DatabaseSync(path);legacy.exec('DROP TABLE monitor_proposals; DROP TABLE project_monitors; DROP TABLE project_evidence; DROP TABLE project_bindings; DROP TABLE objectives; DROP TABLE security_enrollments; DELETE FROM migrations WHERE version>=6;');
  const before=legacy.prepare('SELECT data FROM settings ORDER BY id').all(),devices=legacy.prepare('SELECT * FROM security_devices').all(),events=legacy.prepare('SELECT * FROM events ORDER BY id').all();legacy.close();
  const migrated=new Store(path);try{
-  assert.equal(migrated.db.prepare('SELECT MAX(version) AS n FROM migrations').get()?.n,8);
+  assert.equal(migrated.db.prepare('SELECT MAX(version) AS n FROM migrations').get()?.n,9);
   assert.deepEqual(migrated.db.prepare('SELECT data FROM settings ORDER BY id').all(),before);assert.deepEqual(migrated.db.prepare('SELECT * FROM security_devices').all(),devices);assert.deepEqual(migrated.db.prepare('SELECT * FROM events ORDER BY id').all(),events);
   assert.deepEqual(agencyIdentity(migrated),identity);assert.equal(JSON.parse(String(migrated.db.prepare('SELECT data FROM security_devices WHERE id=?').get(grant.id)?.data)).state,'active');
  }finally{migrated.close();}
- const again=new Store(path);assert.equal(again.db.prepare('SELECT COUNT(*) AS n FROM migrations WHERE version=8').get()?.n,1);again.close();assert.equal(existsSync(path+'.lock'),false);
+ const again=new Store(path);assert.equal(again.db.prepare('SELECT COUNT(*) AS n FROM migrations WHERE version=9').get()?.n,1);again.close();assert.equal(existsSync(path+'.lock'),false);
 });
 test('migration index fault rolls back table/version and closes the failed connection and lock',t=>{
  const path=scratch(t),first=new Store(path);first.close();
- const raw=new DatabaseSync(path);raw.exec("DROP TABLE project_evidence; DROP TABLE project_bindings; DROP TABLE objectives; DROP TABLE security_enrollments; DELETE FROM migrations WHERE version>=6; CREATE INDEX security_enrollments_device ON settings(id);");raw.close();
+ const raw=new DatabaseSync(path);raw.exec("DROP TABLE monitor_proposals; DROP TABLE project_monitors; DROP TABLE project_evidence; DROP TABLE project_bindings; DROP TABLE objectives; DROP TABLE security_enrollments; DELETE FROM migrations WHERE version>=6; CREATE INDEX security_enrollments_device ON settings(id);");raw.close();
  assert.throws(()=>new Store(path));assert.equal(existsSync(path+'.lock'),false);
  const check=new DatabaseSync(path);try{
   assert.equal(check.prepare('SELECT MAX(version) AS n FROM migrations').get()?.n,5);
   assert.equal(check.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='security_enrollments'").get(),undefined);
   check.exec('DROP INDEX security_enrollments_device;');
  }finally{check.close();}
- const repaired=new Store(path);assert.equal(repaired.db.prepare('SELECT MAX(version) AS n FROM migrations').get()?.n,8);repaired.close();
+ const repaired=new Store(path);assert.equal(repaired.db.prepare('SELECT MAX(version) AS n FROM migrations').get()?.n,9);repaired.close();
 });
 test('migration refuses unversioned prototype table without adopting or deleting its data',t=>{
  const path=scratch(t),first=new Store(path);first.close();
- const raw=new DatabaseSync(path);raw.exec("DROP TABLE project_evidence; DROP TABLE project_bindings; DROP TABLE objectives; DROP TABLE security_enrollments; DELETE FROM migrations WHERE version>=6; CREATE TABLE security_enrollments(id TEXT PRIMARY KEY,data TEXT); INSERT INTO security_enrollments VALUES('prototype','retained');");raw.close();
+ const raw=new DatabaseSync(path);raw.exec("DROP TABLE monitor_proposals; DROP TABLE project_monitors; DROP TABLE project_evidence; DROP TABLE project_bindings; DROP TABLE objectives; DROP TABLE security_enrollments; DELETE FROM migrations WHERE version>=6; CREATE TABLE security_enrollments(id TEXT PRIMARY KEY,data TEXT); INSERT INTO security_enrollments VALUES('prototype','retained');");raw.close();
  assert.throws(()=>new Store(path));assert.equal(existsSync(path+'.lock'),false);
  const check=new DatabaseSync(path);try{assert.equal(check.prepare('SELECT MAX(version) AS n FROM migrations').get()?.n,5);assert.equal(check.prepare('SELECT data FROM security_enrollments').get()?.data,'retained');}finally{check.close();}
 });

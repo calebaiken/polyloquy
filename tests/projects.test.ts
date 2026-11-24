@@ -464,9 +464,9 @@ test('github binding enforces owner allowlist, keeps credentials out of state, d
     const rawBytes = readFileSync(dbPath);
     assert.equal(rawBytes.includes(secretValue), false);
 
-    // Test v7 -> v8 migration cleanly.
+    // Test v7 -> current migration cleanly.
     const db = new DatabaseSync(dbPath);
-    db.exec('DROP TABLE project_evidence; DROP TABLE project_bindings; DELETE FROM migrations WHERE version=8;');
+    db.exec('DROP TABLE monitor_proposals; DROP TABLE project_monitors; DROP TABLE project_evidence; DROP TABLE project_bindings; DELETE FROM migrations WHERE version>=8;');
     assert.equal(db.prepare('SELECT MAX(version) AS v FROM migrations').get()?.v, 7);
     db.close();
 
@@ -476,7 +476,7 @@ test('github binding enforces owner allowlist, keeps credentials out of state, d
       startScheduler: false,
       projects: { allowedGitHubOwners: ['calebaiken'], allowTestLoopbackGitHub: true },
     });
-    assert.equal(app.store.db.prepare('SELECT MAX(version) AS v FROM migrations').get()?.v, 8);
+    assert.equal(app.store.db.prepare('SELECT MAX(version) AS v FROM migrations').get()?.v, 9);
     assert.equal(app.store.list<Room>('rooms').length, 2);
   } finally {
     delete process.env[envVarName];

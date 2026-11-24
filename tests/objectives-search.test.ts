@@ -520,12 +520,12 @@ test('durable objectives link all evidence kinds, enforce idempotency/versioning
     await app.app.close();
     app = undefined;
     const rawDb = new DatabaseSync(dbPath);
-    rawDb.exec('DROP TABLE project_evidence; DROP TABLE project_bindings; DROP TABLE objectives; DELETE FROM migrations WHERE version>=7;');
+    rawDb.exec('DROP TABLE monitor_proposals; DROP TABLE project_monitors; DROP TABLE project_evidence; DROP TABLE project_bindings; DROP TABLE objectives; DELETE FROM migrations WHERE version>=7;');
     assert.equal(rawDb.prepare('SELECT MAX(version) AS v FROM migrations').get()?.v, 6);
     rawDb.close();
 
     app = await createApp(options);
-    assert.equal(app.store.db.prepare('SELECT MAX(version) AS v FROM migrations').get()?.v, 8);
+    assert.equal(app.store.db.prepare('SELECT MAX(version) AS v FROM migrations').get()?.v, 9);
     assert.equal(app.store.list<Room>('rooms').length, 2);
     const postMigrateCreate = await app.app.inject({
       method: 'POST',

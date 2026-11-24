@@ -137,7 +137,11 @@ enum ObjectiveSave { saved, stale, unavailable, failed }
 
 enum ProjectSave { saved, stale, unavailable, failed }
 
+enum MonitorSave { saved, stale, unavailable, failed }
+
 const projectBindingKinds = <String>['local_git', 'github'];
+
+const monitorStates = <String>['active', 'paused', 'disabled'];
 
 const objectiveStatuses = <String>[
   'open',
@@ -1633,6 +1637,348 @@ class AgencyModel extends ChangeNotifier {
       await refresh();
     }
     return inScope() ? result : null;
+  }
+
+  Json? _editableMonitor(String room, String monitorId) {
+    if (!isAgencyUuid(room) || !isAgencyUuid(monitorId)) return null;
+    final monitor = list('projectMonitors')
+        .where((item) => item['id'] == monitorId)
+        .firstOrNull;
+    if (monitor == null ||
+        monitor['roomId'] != room ||
+        monitor['version'] is! int ||
+        (monitor['version'] as int) < 1) {
+      return null;
+    }
+    return monitor;
+  }
+
+  Json? _editableProposal(String room, String proposalId) {
+    if (!isAgencyUuid(room) || !isAgencyUuid(proposalId)) return null;
+    final proposal = list('monitorProposals')
+        .where((item) => item['id'] == proposalId)
+        .firstOrNull;
+    if (proposal == null ||
+        proposal['roomId'] != room ||
+        proposal['version'] is! int ||
+        (proposal['version'] as int) < 1) {
+      return null;
+    }
+    return proposal;
+  }
+
+  bool canManageMonitors(AgencyApi binding, String room) =>
+      _agentProfileScope(binding, room) &&
+      connected &&
+      !busy &&
+      isAgencyUuid(room);
+
+  bool canEditMonitor(AgencyApi binding, String room, String monitorId) =>
+      canManageMonitors(binding, room) &&
+      _editableMonitor(room, monitorId) != null;
+
+  bool canDecideProposal(AgencyApi binding, String room, String proposalId) {
+    if (!canManageMonitors(binding, room)) return false;
+    final proposal = _editableProposal(room, proposalId);
+    return proposal != null && proposal['state'] == 'proposed';
+  }
+
+  Future<MonitorSave> createProjectMonitor({
+    required AgencyApi binding,
+    required String room,
+    required String requestKey,
+    required String bindingId,
+    required String threadId,
+    required String targetAgentId,
+    required String label,
+    String? ref,
+    int intervalSeconds = 300,
+    int cooldownSeconds = 300,
+    String timezone = 'UTC',
+    int maxProposalsPerDay = 5,
+    double maxBudgetUsdPerDay = 0.5,
+  }) async {
+    if (!canManageMonitors(binding, room)) {
+      return MonitorSave.unavailable;
+    }
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) && generation == _generation;
+
+    final trimmedLabel = label.trim();
+    final trimmedRef = ref?.trim() ?? '';
+    final trimmedTimezone = timezone.trim();
+    if (requestKey.length < 8 ||
+        requestKey.length > 100 ||
+        !isAgencyUuid(bindingId) ||
+        !isAgencyUuid(threadId) ||
+        !isAgencyUuid(targetAgentId) ||
+        trimmedLabel.isEmpty ||
+        trimmedLabel.length > 120 ||
+        trimmedRef.length > 120 ||
+        intervalSeconds < 15 ||
+        intervalSeconds > 86400 ||
+        cooldownSeconds < 0 ||
+        cooldownSeconds > 86400 ||
+        trimmedTimezone.isEmpty ||
+        trimmedTimezone.length > 80 ||
+        maxProposalsPerDay < 1 ||
+        maxProposalsPerDay > 50 ||
+        maxBudgetUsdPerDay < 0 ||
+        maxBudgetUsdPerDay > 100) {
+      return MonitorSave.failed;
+    }
+
+    final payload = <String, dynamic>{
+      'requestKey': requestKey,
+      'bindingId': bindingId,
+      'threadId': threadId,
+      'targetAgentId': targetAgentId,
+      'label': trimmedLabel,
+      if (trimmedRef.isNotEmpty) 'ref': trimmedRef,
+      'intervalSeconds': intervalSeconds,
+      'cooldownSeconds': cooldownSeconds,
+      'timezone': trimmedTimezone,
+      'maxProposalsPerDay': maxProposalsPerDay,
+      'maxBudgetUsdPerDay': maxBudgetUsdPerDay,
+    };
+    busy = true;
+    _changed();
+    try {
+      var outcome = MonitorSave.failed;
+      try {
+        final receipt = await binding.createProjectMonitor(
+          room,
+          payload,
+          assertRequestCurrent: () {
+            if (!inScope() || !connected) {
+              throw const AgencyException('Proactive monitors are unavailable.');
+            }
+          },
+        );
+        if (isAgencyUuid(receipt['id']) &&
+            receipt['roomId'] == room &&
+            receipt['bindingId'] == bindingId) {
+          outcome = MonitorSave.saved;
+        }
+      } on AgencyException catch (cause) {
+        if (cause.status == 401 || cause.status == 403) {
+          return MonitorSave.unavailable;
+        }
+        if (cause.status == 409) {
+          outcome = MonitorSave.stale;
+        }
+      }
+      if (!inScope()) return MonitorSave.unavailable;
+      await refresh();
+      return inScope() ? outcome : MonitorSave.unavailable;
+    } finally {
+      busy = false;
+      _changed();
+    }
+  }
+
+  Future<MonitorSave> updateProjectMonitor({
+    required AgencyApi binding,
+    required String room,
+    required String monitorId,
+    required int expectedVersion,
+    String? label,
+    int? intervalSeconds,
+    int? cooldownSeconds,
+    String? timezone,
+    int? maxProposalsPerDay,
+    double? maxBudgetUsdPerDay,
+    String? state,
+  }) async {
+    if (!canEditMonitor(binding, room, monitorId)) {
+      return MonitorSave.unavailable;
+    }
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) && generation == _generation;
+
+    final current = _editableMonitor(room, monitorId)!;
+    if (current['version'] != expectedVersion) {
+      await refresh();
+      return inScope() ? MonitorSave.stale : MonitorSave.unavailable;
+    }
+
+    final trimmedLabel = label?.trim();
+    final trimmedTimezone = timezone?.trim();
+    if ((trimmedLabel == null &&
+            intervalSeconds == null &&
+            cooldownSeconds == null &&
+            trimmedTimezone == null &&
+            maxProposalsPerDay == null &&
+            maxBudgetUsdPerDay == null &&
+            state == null) ||
+        (trimmedLabel != null &&
+            (trimmedLabel.isEmpty || trimmedLabel.length > 120)) ||
+        (intervalSeconds != null &&
+            (intervalSeconds < 15 || intervalSeconds > 86400)) ||
+        (cooldownSeconds != null &&
+            (cooldownSeconds < 0 || cooldownSeconds > 86400)) ||
+        (trimmedTimezone != null &&
+            (trimmedTimezone.isEmpty || trimmedTimezone.length > 80)) ||
+        (maxProposalsPerDay != null &&
+            (maxProposalsPerDay < 1 || maxProposalsPerDay > 50)) ||
+        (maxBudgetUsdPerDay != null &&
+            (maxBudgetUsdPerDay < 0 || maxBudgetUsdPerDay > 100)) ||
+        (state != null && !monitorStates.contains(state))) {
+      return MonitorSave.failed;
+    }
+
+    final changes = <String, dynamic>{
+      'expectedVersion': expectedVersion,
+      'label': ?trimmedLabel,
+      'intervalSeconds': ?intervalSeconds,
+      'cooldownSeconds': ?cooldownSeconds,
+      'timezone': ?trimmedTimezone,
+      'maxProposalsPerDay': ?maxProposalsPerDay,
+      'maxBudgetUsdPerDay': ?maxBudgetUsdPerDay,
+      'state': ?state,
+    };
+    busy = true;
+    _changed();
+    try {
+      var outcome = MonitorSave.failed;
+      try {
+        final receipt = await binding.updateProjectMonitor(
+          room,
+          monitorId,
+          changes,
+          assertRequestCurrent: () {
+            if (!inScope() || !connected) {
+              throw const AgencyException('Proactive monitors are unavailable.');
+            }
+            if (_editableMonitor(room, monitorId)?['version'] !=
+                expectedVersion) {
+              throw const AgencyException(
+                'Project monitor changed elsewhere. Refresh and retry.',
+                409,
+              );
+            }
+          },
+        );
+        if (receipt['id'] == monitorId &&
+            receipt['roomId'] == room &&
+            receipt['version'] is int &&
+            receipt['version'] == expectedVersion + 1) {
+          outcome = MonitorSave.saved;
+        }
+      } on AgencyException catch (cause) {
+        if (cause.status == 401 || cause.status == 403) {
+          return MonitorSave.unavailable;
+        }
+        if (cause.status == 409) {
+          outcome = MonitorSave.stale;
+        }
+      }
+      if (!inScope()) return MonitorSave.unavailable;
+      await refresh();
+      return inScope() ? outcome : MonitorSave.unavailable;
+    } finally {
+      busy = false;
+      _changed();
+    }
+  }
+
+  Future<Json?> checkProjectMonitor({
+    required AgencyApi binding,
+    required String room,
+    required String monitorId,
+  }) async {
+    if (!canEditMonitor(binding, room, monitorId)) return null;
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) && generation == _generation;
+    final current = _editableMonitor(room, monitorId);
+    if (current == null || current['state'] != 'active') return null;
+
+    final result = await binding.checkProjectMonitor(
+      room,
+      monitorId,
+      assertRequestCurrent: () {
+        if (!inScope() || !connected) {
+          throw const AgencyException('Monitor scope changed.');
+        }
+      },
+    );
+    if (!inScope()) return null;
+    await refresh();
+    return inScope() ? result : null;
+  }
+
+  Future<MonitorSave> decideMonitorProposal({
+    required AgencyApi binding,
+    required String room,
+    required String proposalId,
+    required int expectedVersion,
+    required String decision,
+  }) async {
+    if (!canDecideProposal(binding, room, proposalId)) {
+      return MonitorSave.unavailable;
+    }
+    if (!const {'deliver', 'dismiss'}.contains(decision)) {
+      return MonitorSave.failed;
+    }
+    final generation = _generation;
+    bool inScope() =>
+        _agentProfileScope(binding, room) && generation == _generation;
+
+    final current = _editableProposal(room, proposalId)!;
+    if (current['version'] != expectedVersion) {
+      await refresh();
+      return inScope() ? MonitorSave.stale : MonitorSave.unavailable;
+    }
+
+    busy = true;
+    _changed();
+    try {
+      var outcome = MonitorSave.failed;
+      try {
+        final receipt = await binding.decideMonitorProposal(
+          room,
+          proposalId,
+          {'expectedVersion': expectedVersion, 'decision': decision},
+          assertRequestCurrent: () {
+            if (!inScope() || !connected) {
+              throw const AgencyException('Monitor proposal is unavailable.');
+            }
+            final live = _editableProposal(room, proposalId);
+            if (live == null ||
+                live['state'] != 'proposed' ||
+                live['version'] != expectedVersion) {
+              throw const AgencyException(
+                'Monitor proposal changed elsewhere. Refresh and retry.',
+                409,
+              );
+            }
+          },
+        );
+        if (receipt['id'] == proposalId &&
+            receipt['roomId'] == room &&
+            receipt['version'] == expectedVersion + 1 &&
+            receipt['state'] ==
+                (decision == 'deliver' ? 'delivered' : 'dismissed')) {
+          outcome = MonitorSave.saved;
+        }
+      } on AgencyException catch (cause) {
+        if (cause.status == 401 || cause.status == 403) {
+          return MonitorSave.unavailable;
+        }
+        if (cause.status == 409) {
+          outcome = MonitorSave.stale;
+        }
+      }
+      if (!inScope()) return MonitorSave.unavailable;
+      await refresh();
+      return inScope() ? outcome : MonitorSave.unavailable;
+    } finally {
+      busy = false;
+      _changed();
+    }
   }
 
   Future<void> submit() async {

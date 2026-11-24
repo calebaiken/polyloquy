@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
 import type { AuditEvent } from '../shared/types.js';
 
-export const CURRENT_SCHEMA_VERSION = 8 as const;
-export type Table = 'rooms' | 'threads' | 'messages' | 'runs' | 'jobs' | 'snapshots' | 'usage' | 'artifacts' | 'approvals' | 'models' | 'requests' | 'settings' | 'agents' | 'communications' | 'deliveries' | 'agent_tasks' | 'objectives' | 'project_bindings' | 'project_evidence';
+export const CURRENT_SCHEMA_VERSION = 9 as const;
+export type Table = 'rooms' | 'threads' | 'messages' | 'runs' | 'jobs' | 'snapshots' | 'usage' | 'artifacts' | 'approvals' | 'models' | 'requests' | 'settings' | 'agents' | 'communications' | 'deliveries' | 'agent_tasks' | 'objectives' | 'project_bindings' | 'project_evidence' | 'project_monitors' | 'monitor_proposals';
 const tables: Table[] = ['rooms','threads','runs','messages','jobs','snapshots','usage','artifacts','approvals','models','requests','settings'];
 export interface Entity { id: string; roomId?: string; threadId?: string; runId?: string }
 
@@ -107,6 +107,10 @@ export class Store {
     if (Number(row?.version ?? 0) < 8) this.tx(() => {
       this.db.exec("CREATE TABLE project_bindings(id TEXT PRIMARY KEY, room_id TEXT REFERENCES rooms(id), thread_id TEXT REFERENCES threads(id), run_id TEXT REFERENCES runs(id), data TEXT NOT NULL CHECK(json_valid(data))); CREATE INDEX project_bindings_scope ON project_bindings(room_id, thread_id, run_id); CREATE UNIQUE INDEX project_bindings_target ON project_bindings(room_id, json_extract(data,'$.kind'), json_extract(data,'$.canonicalTarget')); CREATE TABLE project_evidence(id TEXT PRIMARY KEY, room_id TEXT REFERENCES rooms(id), thread_id TEXT REFERENCES threads(id), run_id TEXT REFERENCES runs(id), data TEXT NOT NULL CHECK(json_valid(data))); CREATE INDEX project_evidence_scope ON project_evidence(room_id, thread_id, run_id); CREATE UNIQUE INDEX project_evidence_key ON project_evidence(room_id, json_extract(data,'$.bindingId'), json_extract(data,'$.externalKey'));");
       this.db.prepare('INSERT INTO migrations VALUES(8,?)').run(new Date().toISOString());
+    });
+    if (Number(row?.version ?? 0) < 9) this.tx(() => {
+      this.db.exec("CREATE TABLE project_monitors(id TEXT PRIMARY KEY, room_id TEXT REFERENCES rooms(id), thread_id TEXT REFERENCES threads(id), run_id TEXT REFERENCES runs(id), data TEXT NOT NULL CHECK(json_valid(data))); CREATE INDEX project_monitors_scope ON project_monitors(room_id, thread_id, run_id); CREATE INDEX project_monitors_due ON project_monitors(json_extract(data,'$.state'), json_extract(data,'$.nextCheckAt')); CREATE TABLE monitor_proposals(id TEXT PRIMARY KEY, room_id TEXT REFERENCES rooms(id), thread_id TEXT REFERENCES threads(id), run_id TEXT REFERENCES runs(id), data TEXT NOT NULL CHECK(json_valid(data))); CREATE INDEX monitor_proposals_scope ON monitor_proposals(room_id, thread_id, run_id); CREATE UNIQUE INDEX monitor_proposals_dedupe ON monitor_proposals(room_id, json_extract(data,'$.monitorId'), json_extract(data,'$.dedupeKey'));");
+      this.db.prepare('INSERT INTO migrations VALUES(9,?)').run(new Date().toISOString());
     });
   }
   tx<T>(fn: () => T): T {

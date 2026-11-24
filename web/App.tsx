@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ModelConfig, ObjectiveDetail, ProjectFileInspection, ProjectSyncResult, Room, SearchPage, Thread } from '../shared/types.js';
+import type { ModelConfig, MonitorCheckResult, ObjectiveDetail, ProjectFileInspection, ProjectSyncResult, Room, SearchPage, Thread } from '../shared/types.js';
 import { api } from './api.js';
 import { useForum } from './useForum.js';
 import { Sidebar } from './Sidebar.js';
@@ -15,6 +15,7 @@ import { Icon, StatusBadge } from './Icons.js';
 import { AgentsPanel } from './AgentsPanel.js';
 import type { AgentHistory } from './AgentsPanel.js';
 import { InboxPanel } from './InboxPanel.js';
+import { MonitorsPanel } from './MonitorsPanel.js';
 import { ObjectivesPanel } from './ObjectivesPanel.js';
 import { ProjectsPanel } from './ProjectsPanel.js';
 import { SearchPanel } from './SearchPanel.js';
@@ -173,6 +174,17 @@ export function App() {
             if (result.evidence) await refresh();
             return result;
           }} />}
+        {room && <MonitorsPanel key={`monitors-${room.id}`} roomId={room.id} threadId={threadId}
+          bindings={state.projectBindings} agents={roomAgents} monitors={state.projectMonitors}
+          proposals={state.monitorProposals} busy={busy}
+          createMonitor={async input => attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}/monitors`, input, 'POST'); }, 'Proactive monitor created.')}
+          updateMonitor={async (monitorId, expectedVersion, patch) => attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}/monitors/${encodeURIComponent(monitorId)}`, { expectedVersion, ...patch }, 'PATCH'); }, 'Proactive monitor updated.')}
+          checkMonitor={async monitorId => {
+            const result = await api<MonitorCheckResult>(`/rooms/${encodeURIComponent(room.id)}/monitors/${encodeURIComponent(monitorId)}/check`, {}, 'POST');
+            await refresh();
+            return result;
+          }}
+          decideProposal={async (proposalId, expectedVersion, decision) => attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}/monitor-proposals/${encodeURIComponent(proposalId)}/decide`, { expectedVersion, decision }, 'POST'); }, decision === 'deliver' ? 'Proposal delivered to Agent Inbox.' : 'Proposal dismissed.')} />}
         <details className="panel workspace-settings" id="workspace-settings"><summary>Workspace settings</summary><p className="muted">Context, tools and model configuration for this room.</p>
         {room && <RoomContext key={`context-${room.id}`} room={room} busy={busy} save={async context => { await attempt(async () => { await api(`/rooms/${encodeURIComponent(room.id)}`, { context }, 'PATCH'); }, 'Project context saved.'); }} />}
         {room && <ToolsPanel key={`tools-${room.id}`} runs={state.runs} busy={busy} request={async (runId, tool, args) => attempt(async () => { await api('/tools/request', { runId, tool, args }); }, 'Approval request created. Review the exact action above.')} />}
