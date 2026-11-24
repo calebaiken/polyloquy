@@ -4,6 +4,7 @@ import type {
   AgentCommunication,
   Artifact,
   Message,
+  MonitorProposal,
   Objective,
   ProjectEvidence,
   Room,
@@ -14,8 +15,8 @@ import type {
 } from '../shared/types.js';
 import { DomainError, Store } from './storage.js';
 
-const searchScopeSchema = z.enum(['all', 'messages', 'threads', 'artifacts', 'communications', 'objectives', 'project_evidence']);
-const hitKindSchema = z.enum(['message', 'thread', 'artifact', 'communication', 'objective', 'project_evidence']);
+const searchScopeSchema = z.enum(['all', 'messages', 'threads', 'artifacts', 'communications', 'objectives', 'project_evidence', 'monitor_proposals']);
+const hitKindSchema = z.enum(['message', 'thread', 'artifact', 'communication', 'objective', 'project_evidence', 'monitor_proposal']);
 
 const searchQuerySchema = z.object({
   q: z.string().trim().min(1).max(200),
@@ -160,6 +161,9 @@ export class HistorySearch {
     }
     if (want('project_evidence') && !input.threadId && !input.agentId) {
       candidates.push(...this.searchProjectEvidence(roomId, patterns, terms, cursor, perTableLimit));
+    }
+    if (want('monitor_proposal')) {
+      candidates.push(...this.searchMonitorProposals(roomId, patterns, terms, input.threadId, input.agentId, cursor, perTableLimit));
     }
 
     candidates.sort(compareHits);
@@ -450,6 +454,55 @@ export class HistorySearch {
         status: e.state ?? e.kind,
         createdAt: e.createdAt,
         cursor: encodeCursor({ t: e.createdAt, k: 'project_evidence', i: e.id }),
+      };
+    });
+  }
+
+  private searchMonitorProposals(
+    roomId: string,
+    patterns: readonly string[],
+    terms: readonly string[],
+    threadId: string | undefined,
+    agentId: string | undefined,
+    cursor: CursorPayload | undefined,
+    limit: number,
+  ): SearchHit[] {
+    const clauses = ['room_id = ?'];
+    const params: Array<string | number> = [roomId];
+    if (threadId) {
+      clauses.push('thread_id = ?');
+      params.push(threadId);
+    }
+    if (agentId) {
+      clauses.push("json_extract(data,'$.targetAgentId') = ?");
+      params.push(agentId);
+    }
+    for (const pattern of patterns) {
+      clauses.push("(LOWER(COALESCE(json_extract(data,'$.title'),'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(json_extract(data,'$.summary'),'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(json_extract(data,'$.revision'),'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(json_extract(data,'$.reason'),'')) LIKE ? ESCAPE '\\')");
+      params.push(pattern, pattern, pattern, pattern);
+    }
+    const keyset = keysetClause('monitor_proposal', cursor, "json_extract(data,'$.createdAt')", 'id');
+    if (keyset.sql) {
+      clauses.push(keyset.sql);
+      params.push(...keyset.params);
+    }
+    params.push(limit);
+    const rows = this.store.db
+      .prepare(`SELECT data FROM monitor_proposals WHERE ${clauses.join(' AND ')} ORDER BY json_extract(data,'$.createdAt') DESC, id DESC LIMIT ?`)
+      .all(...params);
+    return rows.map(row => {
+      const p = JSON.parse(String(row.data)) as MonitorProposal;
+      return {
+        kind: 'monitor_proposal',
+        id: p.id,
+        roomId: p.roomId,
+        threadId: p.threadId,
+        agentId: p.targetAgentId,
+        title: p.title.startsWith('[untrusted]') ? p.title : `[untrusted] ${p.title}`,
+        snippet: buildSnippet(p.summary || p.title, terms),
+        status: p.state,
+        createdAt: p.createdAt,
+        cursor: encodeCursor({ t: p.createdAt, k: 'monitor_proposal', i: p.id }),
       };
     });
   }

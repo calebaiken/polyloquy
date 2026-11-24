@@ -88,6 +88,7 @@ async function run() {
     assert.equal(comms.length, 1);
     assert.equal(comms[0].id, delivered[0].communicationId);
     assert.equal(comms[0].kind, 'work_request');
+    assert.equal(api.store.list('objectives').length, 1);
 
     // Delivering to Inbox stays strictly passive until an operator explicitly activates work.
     assert.equal(api.store.list('runs').length, 0);
@@ -113,7 +114,7 @@ async function run() {
       [fixture.owner.id],
     );
 
-    emit({monitors: 1, proposals: 2, communications: 1, runs: 0, jobs: 0, audited: true});
+    emit({monitors: 1, proposals: 2, communications: 1, objectives: 1, runs: 0, jobs: 0, audited: true});
   } finally {
     commands.close();
     process.stdin.destroy();

@@ -387,7 +387,13 @@ class AgencyModel extends ChangeNotifier {
 
   Json _roomReading() => {
     for (final key in ['threads', 'agents', 'runs']) key: snapshot[key],
-    for (final key in ['objectives', 'projectBindings', 'projectEvidence'])
+    for (final key in [
+      'objectives',
+      'projectBindings',
+      'projectEvidence',
+      'projectMonitors',
+      'monitorProposals',
+    ])
       if (snapshot.containsKey(key)) key: snapshot[key],
   };
 
@@ -1118,6 +1124,7 @@ class AgencyModel extends ChangeNotifier {
           'task',
           'communication',
           'project_evidence',
+          'monitor_proposal',
         }.contains(link['kind']) &&
         link['id'] is String &&
         (link['id'] as String).isNotEmpty &&

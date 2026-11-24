@@ -27,6 +27,7 @@ Milestone D ([Issue #5](https://github.com/calebaiken/polyloquy/issues/5)) adds 
 - `GET /api/state` and SSE live stream (`web/useForum.ts`) synchronize `projectMonitors` and `monitorProposals` (`monitor.created`, `monitor.updated`, `monitor.proposed`, `monitor.proposal_updated`).
 - `web/MonitorsPanel.tsx`, `web/App.tsx`, `web/api.ts`, `web/useForum.ts`, and `web/design.css` expose monitor creation, manual checks, versioned Pause/Resume/Disable controls, and explicit **Send proposal to Inbox** / **Dismiss proposal** actions.
 - `clients/polyloquy/lib/agency_monitors.dart`, `clients/polyloquy/lib/agency_api.dart`, `clients/polyloquy/lib/agency_model.dart`, and `clients/polyloquy/lib/main.dart` expose the same bounded proactive monitors, manual checks, versioned state updates, and explicit Inbox-delivery/dismissal proposal decisions natively inside the Flutter `Activity` tab (`AgencyMonitorsSection`).
+- Milestone A2 objectives (`server/objectives.ts`, `web/ObjectivesPanel.tsx`, `clients/polyloquy/lib/agency_objectives.dart`) accept `monitor_proposal` evidence links, and Milestone A2 history search (`server/search.ts`, `web/SearchPanel.tsx`, `clients/polyloquy/lib/agency_search.dart`) indexes `monitor_proposals` (`scope=monitor_proposals`) with explicit `[untrusted]` markers under room/thread/agent isolation.
 
 ## Verification & open gates
 

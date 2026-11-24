@@ -129,6 +129,7 @@ export function SearchPanel({ roomId, threadId, agents, search, openThread, open
                 <option value="communications">Inbox communications</option>
                 <option value="objectives">Room objectives</option>
                 <option value="project_evidence">Project evidence</option>
+                <option value="monitor_proposals">Monitor proposals</option>
               </select>
             </label>
             <label htmlFor="history-search-agent">
