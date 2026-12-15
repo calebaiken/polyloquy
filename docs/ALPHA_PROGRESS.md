@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Two Dart processes through loopback HTTPS, 2026-12-15
+
+The [HTTPS exercise](../scripts/verify-loopback-https.mjs) uses the [packaged nginx configuration](../packaging/linux/README.md#rehearse-the-native-api-over-https-on-one-host), the compiled OIDC entrypoint and the shared Dart pairing, snapshot and event-stream code. Separate per-installation tokens come from a synthetic HTTPS issuer and enter the clients over private pipes. The process harness supplies test authorization in place of browser login. No installed UI, persistent secure storage, external network listener or physical second device participates.
+
+On Windows the preflight passed. The wrong certificate trust, mismatched name or authority, browser origin, anonymous session and non-API route were refused. A live event delivered a passive work request. After explicit activation, both Dart processes exited while SQLite still showed running work. An independent read observed completion with one invocation, one usage row, one artifact and one result. The server restarted before two new client processes recovered matching messages, tasks, jobs and results. Both repeated activations returned the completed task with no change in execution records.
+
+Each interruption check required a real stream frame and a subsequent successful introspection renewal. Revocation closed the selected stream and its next session request returned 401 while the other grant still read the result. Stopping the issuer then interrupted the remaining stream and the next session request also returned 401. The proxy log check found neither test token nor the unique work marker. Keep installed browser MFA, trusted private networking, recovery with the actual provider and database, physical iPhone and isolated Linux acceptance open.
+
 ### Coordinated agency and workspace recovery, 2026-12-15
 
 The [stopped-server commands](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database) seal the database and standard room files together. Online database-only capture remains available. The production build and all 292 Node tests passed on Windows with zero skips. The [recovery tests](../tests/workspace-recovery.test.ts) include multiple rooms, empty directories, binary files across chunk boundaries, an active server lock, links, damaged inventories, wrong bindings and preservation of an unrelated file added during restore.

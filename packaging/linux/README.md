@@ -15,6 +15,8 @@ The output is `polyloquy-linux-<full-commit>.tar.gz` and a matching `.sha256` si
 
 ## Prerequisites for an isolated installation
 
+Release manifest version 2 includes `packaging/linux/loopback-https.conf`. The verifier checks the exact reviewed bytes and still accepts version 1 releases without the file. Use the matching trusted revision and independent archive digest for either format. The package contains no nginx executable, certificate or private key.
+
 - Use a dedicated Linux test host where you control the accounts and filesystem. Install the approved Node 24 build at `/usr/bin/node` and its corresponding npm 11. Match the Node and npm versions in `release.json` for the initial rehearsal. Install OpenSSL 3 with CMS support for the operator backup workflow. Record the Linux distribution, architecture, systemd, Node, npm, OpenSSL and local filesystem versions in the acceptance receipt. [Node.js release information](https://nodejs.org/en/about/previous-releases)
 - For a fresh installation, have the administrator create a fixed system account and group named `polyloquy` without interactive login for this agency alone. Create `/opt/polyloquy/releases` as `root:root` mode `0755`, `/var/lib/polyloquy` as `polyloquy:polyloquy` mode `0700`, and `/etc/polyloquy` as `root:root` mode `0700`. `/opt/polyloquy/current` selects the versioned release. Keep the database and workspace files in `/var/lib/polyloquy` on a private local filesystem with SQLite WAL and hard-link support. A shared or network filesystem is unsuitable. Confirm free space for migrations, backups and a full restore in a separate directory. Use the upgrade procedure for an existing installation.
 - Use a separately provisioned, operator-controlled Keycloak realm with PostgreSQL, owner MFA and a confidential introspection client, following [the approved security design](../../docs/ALPHA_SECURITY_DESIGN.md) and [operator guidance](../../docs/E1_BOUNDARY.md#operator-and-runtime-contract). Confirm the canonical HTTPS realm and standard certificate validation. For a private CA, set `NODE_EXTRA_CA_CERTS` to a dedicated, root-owned certificate file that the service can read, such as `/usr/local/share/ca-certificates/polyloquy-issuer.crt`, and establish normal certificate trust on every test client. Keep database listeners private and enable no external ingress from this runbook.
@@ -78,6 +80,26 @@ curl --max-time 5 --silent --show-error --output /dev/null --write-out '%{http_c
 ```
 
 Enable the unit for boot after the start and stop checks on the isolated host. Use `systemctl stop polyloquy.service` before stopped-server operator commands and confirm the service and listener are gone. A live or ambiguous SQLite owner lock requires identifying its owner first. Leave any unrelated process and its lock intact. The unit's process state does not certify application readiness. Use its bind log and authorized health observation together. [systemd supervision](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html) · [unit verification](https://www.freedesktop.org/software/systemd/man/latest/systemd-analyze.html)
+
+## Rehearse the native API over HTTPS on one host
+
+This optional [nginx configuration](loopback-https.conf) is for an isolated host with a trusted local process boundary. It listens on `127.0.0.1:8443` with a single upstream at `127.0.0.1:4317`. The systemd unit leaves the proxy disabled. Keep the backend in OIDC mode. Do not expose or forward either listener. Loopback relies on local host isolation, including exclusive control of the upstream port. A separate deployment review is required for any network listener.
+
+For a manual rehearsal, use a dedicated nginx prefix and a private configuration directory. Supply the matching `agency.crt` certificate chain and `agency.key` there. The certificate must cover the IP address `127.0.0.1` and be trusted by the test clients. Restrict the key, prefix, temporary files and logs to the test account. Include the file inside a dedicated nginx `http` block with no inherited routing or access logging. Check the configuration with `nginx -t` against that prefix. Verify both listener owners and loopback bindings before connecting. Stop the proxy before releasing the backend port.
+
+The proxy accepts only the native API path and expected authority. It refuses browser origins and fetch metadata, forwards an explicit set of headers and disables upstream retries, response buffering and caching. It does not serve the web application or identity provider. Keep the identity service on its own trusted HTTPS origin. See the [nginx proxy settings](https://nginx.org/en/docs/http/ngx_http_proxy_module.html) and [TLS configuration](https://nginx.org/en/docs/http/ngx_http_ssl_module.html).
+
+### Automated Windows exercise
+
+Use a trusted checkout at the same revision and a built server, or an extracted release with its locked production dependencies installed. Run from the runtime root. Supply absolute paths to independently verified nginx and Dart executables. The exercise requires OpenSSL 3 as described in the [backup guide](../../docs/ENCRYPTED_AGENCY_BACKUP.md). Run without Node preload, proxy, debug or custom trust environment overrides.
+
+```text
+node --max-old-space-size=128 ABSOLUTE_CHECKOUT/scripts/verify-loopback-https.mjs ABSOLUTE_NGINX ABSOLUTE_DART
+```
+
+The script uses private temporary data, random loopback ports and disposable certificates trusted only in the test processes. It starts the compiled agency and a synthetic HTTPS issuer, validates the proxy configuration with port substitutions, checks the exported setup and runs two shared Dart API processes. Both clients must exit while the task is running. A separate read-only SQLite connection must observe completion before the runtime restarts and the clients reconnect. The exercise also checks retries, revocation, loss of issuer connectivity and proxy logs. It does not provision an operating system service or change a trust store.
+
+Windows verification used Dart 3.13.7 and [nginx for Windows 1.30.9](https://nginx.org/download/nginx-1.30.9.zip) with the [detached signature](https://nginx.org/download/nginx-1.30.9.zip.asc) checked against the [published signing key](https://nginx.org/en/pgp_keys.html). The ZIP SHA-256 was `db2abd0f1a9fcee92a07ecaeb929a721fe40efe1171ea8cecb3317297791559a`. Protect the signing-key provenance independently when obtaining test binaries. These are isolated Windows results. Real system-browser login, device credential storage, physical iPhone behavior, network deployment and Linux service operation require separate checks.
 
 ## Back up and restore
 

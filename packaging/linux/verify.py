@@ -12,6 +12,10 @@ from pathlib import Path
 
 
 MANIFEST = "release.json"
+LOOPBACK_HTTPS = "packaging/linux/loopback-https.conf"
+# Keep this isolated listener bound to the reviewed configuration even when
+# a modified release includes a self-consistent inventory and checksum.
+LOOPBACK_HTTPS_SHA256 = "ababad371f5855cba8d50967200b6d1fdb52e8c73e89ac26b098bf3ff53f8f0d"
 REQUIRED_FILES = {
     "package.json",
     "package-lock.json",
@@ -78,7 +82,7 @@ def allowed_file(name):
     parts = name.split("/")
     if any(not COMPONENT.fullmatch(part) or part.endswith(".") for part in parts):
         return False
-    if name == MANIFEST or name in REQUIRED_FILES or WEB_ASSET.fullmatch(name):
+    if name in (MANIFEST, LOOPBACK_HTTPS) or name in REQUIRED_FILES or WEB_ASSET.fullmatch(name):
         return True
     return (len(parts) >= 3 and parts[0] == "dist"
             and parts[1] in ("server", "shared") and parts[-1].endswith(".js"))
@@ -137,8 +141,12 @@ def verify_lock(package, lock):
 def verify_manifest(manifest, revision, actual):
     if set(manifest) != {"schema", "revision", "node", "npm", "python", "zlib", "files"}:
         raise VerificationError("Unexpected release manifest schema")
-    if type(manifest["schema"]) is not int or manifest["schema"] != 1 or manifest["revision"] != revision:
+    if type(manifest["schema"]) is not int or manifest["schema"] not in (1, 2) or manifest["revision"] != revision:
         raise VerificationError("Archive name and release revision disagree")
+    if (LOOPBACK_HTTPS in actual) != (manifest["schema"] == 2):
+        raise VerificationError("Loopback HTTPS configuration disagrees with release schema")
+    if manifest["schema"] == 2 and actual[LOOPBACK_HTTPS]["sha256"] != LOOPBACK_HTTPS_SHA256:
+        raise VerificationError("Unexpected loopback HTTPS configuration")
     for field, prefix in (("node", "v"), ("npm", ""), ("python", "")):
         value = manifest[field]
         if not isinstance(value, str) or not value.startswith(prefix) or not SEMVER.fullmatch(value[len(prefix):]):

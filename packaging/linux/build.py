@@ -23,6 +23,7 @@ STATIC_FILES = (
     "package-lock.json",
     "packaging/linux/README.md",
     "packaging/linux/polyloquy.service",
+    "packaging/linux/loopback-https.conf",
     "docs/ALPHA_SECURITY_DESIGN.md",
     "docs/DEVICE_CLEANUP.md",
     "docs/E1_APPROVAL.md",
@@ -160,7 +161,7 @@ def package(output):
         if clean_revision() != revision:
             raise ValueError("Git revision changed during the build")
         release = {
-            "schema": 1,
+            "schema": 2,
             "revision": revision,
             "node": node_version,
             "npm": npm_version,
