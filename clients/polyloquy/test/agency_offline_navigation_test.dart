@@ -53,6 +53,7 @@ class _ReadingAgency {
         response.write(
           jsonEncode({
             'eventCursor': revision,
+            'mockRunPreconditions': true,
             'rooms': [
               for (final id in threads.keys) {'id': id},
             ],
@@ -66,11 +67,12 @@ class _ReadingAgency {
                   'id': 'agent',
                   'roomId': room,
                   'enabled': true,
+                  'version': 1,
                   'modelId': 'mock',
                 },
             ],
             'models': [
-              {'id': 'mock', 'provider': 'mock'},
+              {'id': 'mock', 'provider': 'mock', 'enabled': true},
             ],
             'messages': [
               if (thread != null)

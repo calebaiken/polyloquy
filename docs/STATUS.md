@@ -1,6 +1,8 @@
 # Polyloquy — current development status
 
-Updated: 2026-11-08 (America/New_York).
+Updated 2026-12-15 (America/New_York).
+
+[The alpha ledger](ALPHA_PROGRESS.md) tracks the current Windows client, server, security, deployment and verification work. The shared client now supports version-checked group runs, historical authors and newest-first mailbox recovery. The dated sections below retain earlier results.
 
 Authoritative target: one installed desktop/mobile application connected to a persistent AI R&D agency on a user-provided VPS. The server owns state, credentials and authorized execution independently of client lifecycle. React remains the development/admin interface; browser evidence is not native-device acceptance. The first private-cloud alpha remains incomplete.
 

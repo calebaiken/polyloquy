@@ -6,7 +6,7 @@ This increment adds persistent inbox/outbox communication to the existing forum.
 
 An owner sends a note or work request to one through eight **typed agent mentions** in a room discussion. A mention is `{kind:'agent', agentId:'stable-agent-uuid'}`. Labels and `@name` text grant no dispatch authority. Agents sharing a model remain independent mailboxes and execution identities. Disabled agents remain reachable but cannot activate new work.
 
-Delivery creates a durable communication and one delivery per addressee. Reading a mailbox neither consumes delivery nor schedules inference. A read marker distinguishes owner inspection from an explicit activation; it is not proof that a model ran. Incoming and outgoing views use bounded, repeatable pages of at most 100 communications (25 in the admin UI), with increasing cursors that may contain gaps.
+Delivery creates a durable communication and one delivery per addressee. Reading a mailbox neither consumes delivery nor schedules inference. Incoming and outgoing views use bounded pages of up to 100 communications. Cursor gaps are normal across addresses and rooms. By default cursors increase. When a snapshot advertises `newestMailboxFirst`, clients can request `order=newest` to read in descending order. In either direction start at zero, then pass the last `nextCursor` as the exclusive `after` boundary. On a new address, direction or order, restart at zero.
 
 The owner explicitly activates a delivered **work request**, providing the current agent profile version. Notes and result deliveries cannot activate. Activation atomically records the task, delivery and existing engine run/jobs/prompt before any scheduler tick. Each delivery activates at most once; exact retries return the same task/run, and changed activation input returns409. Profile edits after activation do not change frozen execution snapshots.
 
@@ -23,7 +23,7 @@ Pause, explicit resume and cancellation reuse the engine's existing controls. In
 | Method/path | Contract |
 |---|---|
 | `POST /api/rooms/:roomId/communications` | Strict body: `requestKey`, `threadId`, `kind: note|work_request`, typed `mentions`, exactly one of `body` or `sourceMessageId`, optional `replyToCommunicationId`. Idempotent within room. |
-| `GET /api/rooms/:roomId/communications` | Strict query: optional `agentId` (absent = owner), `direction: inbox|outbox`, nonnegative safe `after`, `limit:1..100`. Returns items containing communication, deliveries and linked tasks, plus `nextCursor`/`hasMore`. |
+| `GET /api/rooms/:roomId/communications` | Accepts optional `agentId` (absent means owner), `direction=inbox` or `outbox`, `order=newest`, nonnegative safe `after` and `limit` from 1 to 100. Returns communications, deliveries, linked tasks, `limit`, `nextCursor` and `hasMore`. Descending responses also echo `order`. |
 | `POST /api/rooms/:roomId/deliveries/:id/read` | Empty strict body. Idempotently marks owner read state. |
 | `POST /api/rooms/:roomId/deliveries/:id/activate` | `expectedAgentVersion`, optional existing limits object. Creates at most one task/run; forced bounds above prevail. |
 | `GET /api/rooms/:roomId/tasks/:id` | Current scoped task, run/result links; repairs a missed derived projection. |

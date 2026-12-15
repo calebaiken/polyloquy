@@ -58,6 +58,41 @@ async function history(api: Application, roomId: string, agentId: string) {
   assert.equal(response.statusCode, 200, response.body); return response.json<History>();
 }
 
+test('a reviewed mock group is admitted once, or rejected as a whole on profile or provider drift', async () => {
+  const api = await apiHarness();
+  try {
+    const {room, thread} = await addRoom(api);
+    const a = await addAgent(api, room.id);
+    const b = await addAgent(api, room.id, {label: 'Verifier', modelId: 'mock-beta'});
+    const both = [a,b].map(agent => ({agentId: agent.id, expectedMockVersion: agent.version}));
+    const original = input(both, { limits: {maxInvocations: 2, maxRetries: 0} });
+    const run = await submit(api, thread.id, original);
+    assert.equal((await complete(api, run)).invocations, 2);
+    assert.deepEqual(run.participants.map(p => p.agentId), [a.id,b.id]);
+    const revise = api.agents.update(room.id, b.id, {expectedVersion: b.version, role: 'Reviewer'});
+    const changed = [both[0]!, {agentId: b.id, expectedMockVersion: revise.version}];
+    const post = (payload: object) => api.app.inject({method:'POST',url:`/api/threads/${thread.id}/runs`,payload});
+    const stale = await post(input(both));
+    assert.equal(stale.statusCode, 409);
+    assert.equal(stale.json().error, 'Mock selection changed. Review the agents before sending again.');
+    assert.equal((await post(input([both[0]!,{agentId:b.id}]))).statusCode, 400);
+    assert.equal((await post(input(both,{selection:'automatic'}))).statusCode, 400);
+    assert.equal((await post(input(changed,{requestKey:original.requestKey}))).statusCode, 409);
+    // Exercise only admission, with scheduling disabled and no external adapter calls.
+    const model = api.registry.get(b.modelId);
+    for (const replacement of [{...model,enabled:false},{...model,provider:'openai'}]) {
+      api.registry.save(replacement);
+      assert.throws(() => api.engine.create(thread.id,input(changed),false), /Mock selection changed/);
+      assert.equal((await submit(api, thread.id, original)).id, run.id);
+    }
+    assert.equal(api.store.list('requests').length, 1);
+    assert.equal(api.store.list('runs').length, 1);
+    assert.equal(api.store.list('jobs').length, 2);
+    assert.equal(api.store.list('messages').length, 3);
+    assert.equal(api.store.list('usage').length, 2);
+  } finally { await api.close(); }
+});
+
 test('persistent same-model agents retain distinct identities, selected-only provenance and scoped execution histories through the actual API', async () => {
   const api = await apiHarness();
   try {

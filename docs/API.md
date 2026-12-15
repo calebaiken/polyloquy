@@ -26,6 +26,8 @@ Agent creation/update emits `agent.created`/`agent.updated` through the existing
 
 ## Durable communication alpha
 
+Version 1 snapshots advertise `newestMailboxFirst` and `mockRunPreconditions`. These optional flags leave existing reads and the original run schema usable. The shared client sends `{agentId, expectedMockVersion}` for each saved participant when starting a discussion. The server accepts a positive integer version only with manual participant selection and the same check on every member. A version, availability or provider mismatch returns HTTP 409 before the server writes a prompt, job or request record. A repeated identical command retrieves its previously frozen run before checking current profiles. Reusing the same key with different participant order or versions remains a conflict.
+
 The scoped communication/delivery/task endpoints, strict typed mentions, passive read semantics, explicit mock-only activation, idempotency, recovery and event types are specified in [AGENT_COMMUNICATION](AGENT_COMMUNICATION.md). These local endpoints preserve the existing Host/Origin and exact-action tool boundary. E1 must add the approved owner/device/resource authorization before remote use.
 
 ## Authenticated boundary increment

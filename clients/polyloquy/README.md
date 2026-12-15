@@ -10,7 +10,25 @@ The client never owns a scheduler or provider key. It reads authoritative scoped
 
 While the app is offline, use the workspace and discussion pickers to return to a recent reading. Cached discussions show a stale-state message. Unvisited or evicted discussions require a connection. A fresh agency snapshot enables sending again. If a run submission remains uncertain, **Retry original request** uses the same request key and only clears the pending submission after the agency confirms the matching run.
 
+## Starting a discussion
+
+Select a workspace and discussion. Enter the prompt in **Message draft**. Send it to one enabled mock agent or open **Group discussion** and choose two to eight profiles in the order you want them to participate. Check the model, version and call limit before starting. Agents may share a model and retain distinct identities.
+
+| Mode | Work scheduled for N selected agents | Maximum mock calls |
+| --- | --- | --- |
+| Single agent | One independent reply | 1 |
+| Panel | Independent replies | N |
+| Roundtable | Two rounds with prior contributions available in round two | 2N |
+| Debate | Two rounds of alternating positions and a final verdict from the last agent | 2N + 1 |
+| Delegation | The first agent plans and synthesizes. Other agents handle one level of work. | N + 1 |
+
+Every mode has zero automatic retries. Existing approval, concurrency and spending limits still apply. A tool continuation can consume a call and exhaust the limit. Review run status in **Activity**. The conversation labels saved agents with the name and version used during execution. A later profile rename leaves that history intact.
+
+Update the server before the client. Starting a discussion requires the server's `mockRunPreconditions` capability. A stale selection leaves the draft available for another review. A lost response instead keeps the original request key, ordered roster, mode and limits in memory for explicit retry.
+
 ## Using the native inbox
+
+On an updated server, the first 25 entries are the most recent. **Older messages** keeps the current history position even as new deliveries arrive. Choose **Latest messages** to return to the live page. Earlier servers retain the original first/next page controls.
 
 Select a workspace and discussion, then open **Inbox**. Use the mailbox selector to read the owner's or an agent's incoming and outgoing messages. Choose **New message**, select the recipients and deliver a note or work request. Delivery records the message on the server. To run the work, open the addressed work request, choose **Activate work**, review the recipient and confirm **Start mock run**.
 

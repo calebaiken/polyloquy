@@ -9,7 +9,7 @@ import type { Agent, AgentCommunication, AgentDelivery, AgentTask, AuditEvent, M
 import { createApp } from '../server/app.js';
 
 type App = Awaited<ReturnType<typeof createApp>>;
-interface Page { items: Array<{ cursor: number; communication: AgentCommunication; deliveries: AgentDelivery[]; tasks: AgentTask[] }>; nextCursor: number; hasMore: boolean }
+interface Page { items: Array<{ cursor: number; communication: AgentCommunication; deliveries: AgentDelivery[]; tasks: AgentTask[] }>; nextCursor: number; hasMore: boolean; order?: 'newest' }
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check: () => boolean) {
   const deadline = Date.now() + 12000;
@@ -200,6 +200,50 @@ test('owner-authorized agent relay preserves provenance, returns results to agen
   } finally { await h.close(); }
 });
 
+test('newest mailbox pages stay anchored as more messages arrive and survive reopening', async () => {
+  const h = await harness();
+  try {
+    const { room, thread, agents } = await setup(h.api);
+    const other = await setup(h.api, 'Other');
+    const ids: string[] = [];
+    const address = agents[0]!;
+    const newest = '&order=newest&limit=25';
+    const inbox = (cursor = 0) => page(h.api, room.id, address.id, 'inbox', newest + '&after=' + cursor);
+    const contents = (p: Page) => p.items.map(item => item.communication.id);
+    for (let i = 0; i < 28; ++i) {
+      const note = await send(h.api, room.id, envelope(thread, [address], { kind: 'note', body: 'Note ' + i }));
+      ids.unshift(note.id);
+      if (i % 4 === 0) await send(h.api, other.room.id, envelope(other.thread, other.agents));
+    }
+    const recent = await inbox();
+    assert.deepEqual(contents(recent), ids.slice(0, 25));
+    assert.equal(recent.hasMore, true);
+    assert.equal(recent.nextCursor, recent.items.at(-1)!.cursor);
+    assert.equal(recent.order, 'newest');
+    const state = await h.api.app.inject('/api/state?protocolVersion=1&roomId=' + room.id);
+    assert.equal(state.json().newestMailboxFirst, true);
+    const newestId = (await send(h.api, room.id, envelope(thread, [address]))).id;
+    await h.reopen();
+    const before = h.api.store.cursor();
+    const older = await inbox(recent.nextCursor);
+    assert.deepEqual(contents(older), ids.slice(25));
+    assert.equal(older.hasMore, false);
+    const empty = await inbox(older.nextCursor);
+    assert.deepEqual(empty.items, []);
+    assert.equal(empty.nextCursor, older.nextCursor);
+    assert.equal((await inbox()).items[0]?.communication.id, newestId);
+    assert.deepEqual(contents(await page(h.api, room.id, undefined, 'outbox', newest)), [newestId, ...ids.slice(0, 24)]);
+    assert.deepEqual(contents(await page(h.api, room.id, address.id)), ids.slice().reverse().slice(0, 25));
+    assert.deepEqual(contents(await page(h.api, room.id, agents[1]!.id, 'inbox', newest)), []);
+    assert.equal(h.api.store.cursor(), before);
+    assert.equal(h.api.store.list('runs').length, 0);
+    for (const bad of ['&order=sideways', '&order=newest&after=-1', '&order=newest&limit=101']) {
+      const response = await h.api.app.inject('/api/rooms/' + room.id + '/communications?direction=inbox' + bad);
+      assert.equal(response.statusCode, 400);
+    }
+  } finally { await h.close(); }
+});
+
 test('pages count communications, preserve recipient and task order and isolate human and agent inboxes', async () => {
   const h = await harness();
   try {
@@ -232,6 +276,10 @@ test('pages count communications, preserve recipient and task order and isolate 
     assert.deepEqual(sent.items[0], inbox.items[0]);
     assert.deepEqual(sent.items[1]!.tasks, []);
     assert.deepEqual((await page(h.api, room.id)).items.map(item => item.communication.kind), ['result', 'result']);
+    assert.deepEqual((await page(h.api, room.id, undefined, 'inbox', '&order=newest')).items,
+      (await page(h.api, room.id)).items.reverse());
+    assert.deepEqual((await page(h.api, room.id, agents[0]!.id, 'inbox', '&order=newest')).items,
+      sent.items.slice().reverse());
     assert.deepEqual((await page(h.api, other.room.id)).items, []);
     assert.equal(h.api.store.cursor(), cursor);
     assert.equal(h.api.store.list('usage').length, 2);

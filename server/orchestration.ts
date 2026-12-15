@@ -12,7 +12,7 @@ const imagesSchema=z.array(z.object({mimeType:z.enum(['image/png','image/jpeg','
 export const limitsSchema=z.object({maxConcurrent:z.number().int().min(1).max(4).default(2),maxInvocations:z.number().int().min(1).max(64).default(16),rounds:z.number().int().min(1).max(5).default(2),maxDepth:z.number().int().min(0).max(3).default(1),maxOutputTokens:z.number().int().min(16).max(16384).default(1024),timeoutMs:z.number().int().min(100).max(120000).default(30000),maxRetries:z.number().int().min(0).max(2).default(1),budgetUsd:z.number().finite().min(0).max(100).default(0.1)}).strict();
 const participantId=z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/).optional();
 const participantSchema=z.union([
-  z.object({id:participantId,agentId:z.string().uuid()}).strict(),
+  z.object({id:participantId,agentId:z.string().uuid(),expectedMockVersion:z.number().int().positive().optional()}).strict(),
   z.object({id:participantId,modelId:z.string().min(1).max(80),label:z.string().min(1).max(120),role:z.string().max(500),reasoning:z.string().max(32).optional()}).strict(),
 ]);
 export const runSchema=z.object({prompt:z.string().min(1).max(24000),images:imagesSchema.optional(),mode:z.enum(['panel','roundtable','debate','delegation','manual']),selection:z.enum(['manual','automatic']).default('manual'),routing:routeSchema.optional(),participants:z.array(participantSchema).max(8),limits:limitsSchema.optional(),requestKey:z.string().min(8).max(100)}).strict();
@@ -69,7 +69,16 @@ export class Engine {
     const prior=this.store.get<{id:string;fingerprint:string;runId:string}>('requests',input.requestKey);
     if(prior){if(prior.fingerprint!==fingerprint)throw new DomainError(409,'requestKey was already used for different input');return this.store.require('runs',prior.runId);}
     const thread=this.store.require<Thread>('threads',threadId);const limits=limitsSchema.parse(input.limits??{});
-    let participants:Participant[]=input.selection==='automatic'?[]:input.participants.map((p,i)=>'agentId' in p?this.agents.participant(thread.roomId,p.agentId,p.id??`agent-${i+1}`):({...p,id:p.id??`agent-${i+1}`}));
+    // Idempotent retries above recover the frozen run even after a profile changes.
+    // A fresh guarded request must bind every participant before writing any state.
+    const guarded = input.participants.filter(p => 'agentId' in p && p.expectedMockVersion !== undefined);
+    if (guarded.length && (input.selection !== 'manual' || guarded.length !== input.participants.length)) {
+      throw new DomainError(400,'Select a specific mock profile version for every participant.');
+    }
+    let participants:Participant[]=input.selection==='automatic'?[]:input.participants.map((p,i)=>{
+      const id = p.id ?? `agent-${i+1}`;
+      return 'agentId' in p ? this.agents.participant(thread.roomId,p.agentId,id,p.expectedMockVersion) : {...p,id};
+    });
     if(input.selection==='automatic'){
       if(input.mode==='delegation')throw new DomainError(400,'Select delegation lead and workers manually');
       const route=this.registry.route({...input.routing??{task:'general',risk:'low'},...(input.images?.length?{needsImages:true}:{})});

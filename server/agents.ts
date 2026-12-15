@@ -43,8 +43,14 @@ export class AgentDirectory {
       this.validate(agent); this.store.put('agents', agent); this.store.event('agent.updated', agent, { roomId }); return agent;
     });
   }
-  participant(roomId: string, id: string, instanceId: string): Participant {
+  participant(roomId: string, id: string, instanceId: string, expectedMockVersion?: number): Participant {
     const agent = this.get(roomId, id);
+    if (expectedMockVersion !== undefined) {
+      const model = this.store.get<ModelConfig>('models', agent.modelId);
+      if (agent.version !== expectedMockVersion || !agent.enabled || !model?.enabled || model.provider !== 'mock') {
+        throw new DomainError(409, 'Mock selection changed. Review the agents before sending again.');
+      }
+    }
     if (!agent.enabled) throw new DomainError(400, 'Agent is disabled for new runs');
     this.registry.get(agent.modelId);
     return { id: instanceId, modelId: agent.modelId, label: agent.label, role: agent.role, reasoning: agent.reasoning, agentId: agent.id, agentVersion: agent.version, agentContext: agent.context, agentResponsibilities: agent.responsibilities };

@@ -95,6 +95,7 @@ void _bind(
   String? currentThread,
   int version = 1,
   bool connected = true,
+  bool newestFirst = false,
 }) {
   box.bind(
     api,
@@ -114,6 +115,7 @@ void _bind(
       {'id': 'mock', 'provider': 'mock', 'enabled': true},
     ],
     connected: connected,
+    newestFirst: newestFirst,
   );
 }
 
@@ -335,6 +337,7 @@ void main() {
             : page([entry(cursor: 29)]);
       };
       await box.open(agentId: agent);
+      expect(api.reads.single.queryParameters.containsKey('order'), isFalse);
       expect(box.items.length, 25);
       expect(box.hasMore, true);
       await box.nextPage();
@@ -344,6 +347,52 @@ void main() {
       await box.firstPage();
       expect(box.hasPrevious, false);
       expect(box.items.length, 25);
+      expect(api.writes, isEmpty);
+    },
+  );
+
+  test(
+    'newest pages reject missing order, increasing and replayed cursors',
+    () async {
+      _bind(box, api, newestFirst: true);
+      Json recent(List<int> cursors, {bool more = false}) => {
+        ...page([
+          for (final n in cursors)
+            entry(cursor: n, messageId: id(n + 500), deliveryId: id(n + 600)),
+        ], more: more),
+        'order': 'newest',
+      };
+      for (final bad in [
+        page([entry()]),
+        recent([0]),
+        recent([3, 4]),
+        recent([5, 5]),
+        {
+          ...recent([13]),
+          'nextCursor': 14,
+        },
+      ]) {
+        api.getPage = (_) => bad;
+        await box.open(agentId: agent);
+        expect(box.error, isNotEmpty);
+        expect(box.items, isEmpty);
+      }
+      api.getPage = (_) => recent(List.generate(25, (i) => 36 - i), more: true);
+      await box.open(agentId: agent);
+      expect(api.reads.last.queryParameters['order'], 'newest');
+      expect(box.items.first.id, id(536));
+      api.getPage = (_) => recent([12]);
+      await box.nextPage();
+      expect(api.reads.last.queryParameters['after'], '12');
+      expect(box.error, isNotEmpty);
+      expect(box.items, isEmpty);
+      // A new snapshot from an older server cannot reuse the descending cursor.
+      api.getPage = (_) => page([entry()]);
+      _bind(box, api);
+      await Future<void>.delayed(Duration.zero);
+      expect(api.reads.last.queryParameters['after'], '0');
+      expect(api.reads.last.queryParameters.containsKey('order'), isFalse);
+      expect(box.items.single.id, message);
       expect(api.writes, isEmpty);
     },
   );

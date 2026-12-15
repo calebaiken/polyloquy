@@ -179,7 +179,7 @@ class AgencyInbox extends ChangeNotifier {
   // completion so a navigation cycle cannot submit the same intent twice.
   Object? _writing;
   int _generation = 0, _after = 0, _next = 0;
-  bool _more = false, _fresh = false;
+  bool _more = false, _fresh = false, _newestFirst = false;
   List<Json> _agents = const [], _models = const [];
   List<InboxRow> _items = const [];
   List<InboxForwardSource> _forwardSources = const [];
@@ -202,6 +202,7 @@ class AgencyInbox extends ChangeNotifier {
   bool get isOpen => _open;
   bool get busy => _reading || _writing != null;
   bool get hasMore => _more;
+  bool get newestFirst => _newestFirst;
   bool get hasPrevious => _after != 0;
   InboxPending? get pending => _pending[(_room, _thread)];
   List<InboxForwardSource> get forwardSources =>
@@ -297,6 +298,7 @@ class AgencyInbox extends ChangeNotifier {
     required List<Json> agents,
     required List<Json> models,
     required bool connected,
+    bool newestFirst = false,
     List<Json> messages = const [],
     List<Json> runs = const [],
   }) {
@@ -305,7 +307,9 @@ class AgencyInbox extends ChangeNotifier {
     final changedRoom = _room != roomId;
     final changedThread = _thread != threadId;
     final changedOnline = _connected != connected;
-    if (changedApi || changedRoom || changedThread) {
+    final changedOrder = _newestFirst != newestFirst;
+    _newestFirst = newestFirst;
+    if (changedApi || changedRoom || changedThread || changedOrder) {
       _resetPage();
       _forwardSources = const [];
       if (changedApi) {
@@ -373,6 +377,7 @@ class AgencyInbox extends ChangeNotifier {
     if (changedApi ||
         changedRoom ||
         changedThread ||
+        changedOrder ||
         changedOnline ||
         lostAddress) {
       invalidate();
@@ -568,6 +573,7 @@ class AgencyInbox extends ChangeNotifier {
         queryParameters: {
           'agentId': ?_address,
           'direction': _direction,
+          if (_newestFirst) 'order': 'newest',
           'after': '$_after',
           'limit': '$pageSize',
         },
@@ -578,6 +584,9 @@ class AgencyInbox extends ChangeNotifier {
       );
       if (_generation != generation) return;
       if (page is! Json ||
+          (_newestFirst
+              ? page['order'] != 'newest'
+              : page.containsKey('order')) ||
           page['items'] is! List ||
           page['limit'] != pageSize ||
           page['hasMore'] is! bool) {
@@ -595,12 +604,14 @@ class AgencyInbox extends ChangeNotifier {
           taskIds = <String>{},
           runIds = <String>{};
       for (final entry in raw) {
-        if (entry is! Json ||
-            entry['cursor'] is! int ||
-            entry['cursor'] <= cursor) {
+        if (entry is! Json) throw _invalid;
+        final next = entry['cursor'];
+        if (next is! int ||
+            next <= 0 ||
+            (_newestFirst ? cursor != 0 && next >= cursor : next <= cursor)) {
           throw _invalid;
         }
-        cursor = entry['cursor'] as int;
+        cursor = next;
         final row = _parse(entry);
         if (!ids.add(row.id)) throw _invalid;
         for (final delivery in row.deliveries) {

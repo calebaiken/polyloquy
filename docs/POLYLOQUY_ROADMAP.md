@@ -4,6 +4,10 @@ This roadmap continues the accepted foundation. It does not replace working prov
 
 Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub milestones [A](https://github.com/calebaiken/polyloquy/milestone/1), [B](https://github.com/calebaiken/polyloquy/milestone/2), [C](https://github.com/calebaiken/polyloquy/milestone/3), [D](https://github.com/calebaiken/polyloquy/milestone/4) and [E](https://github.com/calebaiken/polyloquy/milestone/5) hold the persistent project record. [A1](https://github.com/calebaiken/polyloquy/issues/1) is delivered; [A2](https://github.com/calebaiken/polyloquy/issues/2) remains separate. The authoritative BYO-VPS clarification brings **E0 shared-state/runtime proof** forward now, followed by E1 security/pairing review and E2 native-client spike. [B inbox activation](https://github.com/calebaiken/polyloquy/issues/3) remains the next runtime-domain increment and can advance independently of client packaging.
 
+## Private alpha checkpoint, 2026-12-15
+
+E2 now includes shared single-agent and group discussion controls backed by the existing scheduler, with a version check at admission, explicit retry and mailbox history across reconnects. The Windows-hosted two-client checks in [the ledger](ALPHA_PROGRESS.md) cover synthetic grants and mock models. Next verify installed Windows behavior, complete private system-browser enrollment and recovery with the self-hosted provider, exercise the same workflows on a physical iPhone and verify isolated Linux installation, restart, rollback and restoration.
+
 ## A — Persistent Agent Forum
 
 **A0: Preserve and establish the project record.** Confirm the existing source directory and Git state, scan the exact publication set, preserve relevant history, create the one authorized private `polyloquy` repository, commit/push the verified foundation, and apply portable Polyloquy branding/documentation. Preserve local data, credentials and local-only evidence outside Git. Read back private repository visibility and pushed revision.

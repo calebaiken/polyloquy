@@ -20,8 +20,9 @@ async function run() {
   }
   try {
     const start = await input.next();
-    if (start.done || !['prepare', 'prepare-approvals', 'prepare-forwarding'].includes(start.value))
+    if (start.done || !['prepare', 'prepare-approvals', 'prepare-forwarding', 'prepare-group'].includes(start.value))
       throw Error('Unexpected native agency test phase');
+    const group = start.value === 'prepare-group';
     const approvals = start.value === 'prepare-approvals';
     const forwarding = start.value === 'prepare-forwarding';
     fixture = await enrollmentHttpFixture();
@@ -48,12 +49,41 @@ async function run() {
     if (!approvals) {
       const update = await api.app.inject({
         method: 'PUT', url: '/api/models/mock-alpha', headers: fixture.headers(invite.ownerToken),
-        payload: {...metadata, latencyMs: 3500},
+        payload: {...metadata, latencyMs: group ? 650 : 3500},
       });
       assert.equal(update.statusCode, 200);
     }
     api.engine.start();
     emit({owner, peer});
+    if (group) {
+      await expectCommand('group-closed');
+      const runs = api.store.list('runs');
+      assert.equal(runs.length, 4);
+      const roundtable = runs.find(r => r.mode === 'roundtable');
+      assert.ok(roundtable && ['queued','running'].includes(roundtable.state));
+      const before = requests;
+      const deadline = Date.now() + 15000;
+      while (api.store.require('runs', roundtable.id).state !== 'completed' && Date.now() < deadline)
+        await delay(50);
+      assert.equal(requests, before);
+      const actual = {};
+      for (const r of api.store.list('runs')) {
+        assert.equal(r.state,'completed');
+        assert.equal(r.limits.maxRetries, 0);
+        assert.equal(r.invocations, r.limits.maxInvocations);
+        assert.equal(new Set(r.participants.map(p=>p.agentId)).size, 2);
+        assert.ok(r.participants.every(p => p.agentVersion === 1 && p.modelId === 'mock-alpha'));
+        actual[r.mode] = r.invocations;
+      }
+      assert.deepEqual(actual, {panel:2, debate:5, delegation:3, roundtable:4});
+      emit({actual, whileDisconnected:true});
+      await expectCommand('verify-group');
+      const totals = {};
+      for (const table of ['runs','requests','jobs','artifacts','usage']) totals[table] = api.store.list(table).length;
+      assert.deepEqual(totals, {runs:4, requests:4, jobs:14, artifacts:14, usage:14});
+      emit(totals);
+      return;
+    }
     if (approvals) {
       await expectCommand('verify-approval');
       const [run] = api.store.list('runs');
@@ -102,12 +132,26 @@ async function run() {
       assert.ok(source.agentId && source.content);
       emit({runId: run.id, messageId: source.id});
     }
+    if (!forwarding) {
+      await expectCommand('history');
+      const [thread] = api.store.list('threads');
+      const [agent] = api.store.list('agents');
+      assert.equal(agent.roomId, thread.roomId);
+      for (let index = 1; index <= 26; ++index) {
+        api.communications.send(thread.roomId, {
+          threadId: thread.id, requestKey: 'history-' + index, kind: 'note',
+          body: 'Earlier note ' + index, mentions: [{kind: 'agent', agentId: agent.id}],
+        });
+      }
+      emit({notes: 26});
+    }
     await expectCommand('delivered');
     assert.equal(api.store.list('runs').length, forwarding ? 1 : 0);
     assert.equal(api.store.list('agent_tasks').length, 0);
     const messages = api.store.list('communications');
-    assert.equal(messages.length, 1);
-    const [request] = messages;
+    assert.equal(messages.length, forwarding ? 1 : 27);
+    const [request] = messages.filter(row => row.kind === 'work_request');
+    assert.ok(request);
     if (source) {
       assert.equal(request.kind, 'work_request');
       assert.equal(request.roomId, source.roomId);
@@ -169,6 +213,10 @@ async function run() {
         [invite.ready.deviceId]);
       emit({...counts, agentReadback: true});
     } else {
+      const historicDeliveries = deliveries.filter(d => d.communicationId !== request.id &&
+        d.communicationId !== completed.responseCommunicationId);
+      assert.equal(historicDeliveries.length, 26);
+      assert.ok(historicDeliveries.every(d => d.status === 'delivered' && !d.taskId));
       const ownerRead = deliveries.some(d => d.communicationId === completed.responseCommunicationId &&
         !d.agentId && d.status === 'read' && d.readBy === 'owner');
       emit({...counts, ownerRead});

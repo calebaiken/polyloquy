@@ -97,7 +97,17 @@ class _Agency {
             'threadId': _thread,
             'requestKey': body['requestKey'],
             'mode': body['mode'],
-            'participants': body['participants'],
+            'participants': [
+              for (final p in body['participants'] as List)
+                {
+                  'agentId': p['agentId'],
+                  'agentVersion': p['expectedMockVersion'],
+                  'modelId': 'mock',
+                },
+            ],
+            'models': [
+              {'id': 'mock', 'provider': 'mock'},
+            ],
             'limits': body['limits'],
           }),
         );
@@ -114,6 +124,7 @@ class _Agency {
       response.write(
         jsonEncode({
           'eventCursor': 1,
+          'mockRunPreconditions': true,
           'rooms': [
             {'id': _room, 'name': 'Verified workspace'},
           ],
@@ -131,6 +142,7 @@ class _Agency {
             if (inRoom)
               {
                 'id': _agent,
+                'version': 1,
                 'roomId': _room,
                 'enabled': true,
                 'modelId': 'mock',
@@ -138,7 +150,7 @@ class _Agency {
               },
           ],
           'models': [
-            {'id': 'mock', 'provider': 'mock'},
+            {'id': 'mock', 'provider': 'mock', 'enabled': true},
           ],
           'messages': [
             if (inThread)

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import 'agency_api.dart';
 import 'agency_pairing.dart' show isAgencyUuid;
+import 'agency_run_plan.dart';
 import 'offline_discussions.dart';
 import 'session_authorization.dart';
 
@@ -16,50 +17,24 @@ String commandKey() => List.generate(
 ).join();
 
 class _PendingSubmission {
-  final String origin,
-      roomId,
-      threadId,
-      agentId,
-      agentLabel,
-      prompt,
-      requestKey;
+  final String origin, roomId, threadId, prompt, requestKey;
+  final MockRunPlan plan;
   const _PendingSubmission({
     required this.origin,
     required this.roomId,
     required this.threadId,
-    required this.agentId,
-    required this.agentLabel,
+    required this.plan,
     required this.prompt,
     required this.requestKey,
   });
-  Json get body => {
-    'prompt': prompt,
-    'mode': 'manual',
-    'participants': [
-      {'agentId': agentId},
-    ],
-    'limits': {'maxInvocations': 1, 'maxRetries': 0},
-    'requestKey': requestKey,
-  };
+  Json get body => {'prompt': prompt, ...plan.fields, 'requestKey': requestKey};
 
   bool matchesReceipt(dynamic run) {
-    if (run is! Json ||
-        !isAgencyUuid(run['id']) ||
-        run['roomId'] != roomId ||
-        run['threadId'] != threadId ||
-        run['requestKey'] != requestKey ||
-        run['mode'] != 'manual') {
-      return false;
-    }
-    final participants = run['participants'];
-    final limits = run['limits'];
-    return participants is List &&
-        participants.length == 1 &&
-        participants.single is Json &&
-        participants.single['agentId'] == agentId &&
-        limits is Json &&
-        limits['maxInvocations'] == 1 &&
-        limits['maxRetries'] == 0;
+    return run is Json &&
+        run['roomId'] == roomId &&
+        run['threadId'] == threadId &&
+        run['requestKey'] == requestKey &&
+        plan.matchesReceipt(run);
   }
 }
 
@@ -140,7 +115,16 @@ class AgencyModel extends ChangeNotifier {
 
   /// Advances after each authoritative read, including unchanged snapshots.
   int get snapshotRevision => _snapshotRevision;
-  Json snapshot = {};
+  Json _snapshot = {};
+  Json get snapshot => _snapshot;
+  Map<String, String>? _authors;
+  Map<String, MockAgent>? _mockAgents;
+  set snapshot(Json data) {
+    _snapshot = data;
+    _authors = null;
+    _mockAgents = null;
+  }
+
   String roomId = '', threadId = '', error = '', notice = '';
   bool busy = false, connected = false, refreshing = false;
   int _generation = 0, _failures = 0;
@@ -180,29 +164,114 @@ class AgencyModel extends ChangeNotifier {
   String get draftScope => jsonEncode([_api?.namespace, roomId, threadId]);
   String get draft => _drafts[draftScope] ?? '';
   String get agentId =>
-      _selectedAgents[draftScope] ?? _pending[draftScope]?.agentId ?? '';
+      _selectedAgents[draftScope] ??
+      _pending[draftScope]?.plan.agents.singleOrNull?.id ??
+      '';
   bool get hasPendingSubmission => _pending.containsKey(draftScope);
-  String get pendingAgentLabel => _pending[draftScope]?.agentLabel ?? '';
+  String get pendingAgentLabel => _pending[draftScope]?.plan.label ?? '';
   String get pendingPrompt => _pending[draftScope]?.prompt ?? '';
   bool get canRetryPending => connected && !busy && hasPendingSubmission;
   bool get pendingLimitReached =>
       _pending.length >= 20 && !hasPendingSubmission;
   List<Json> list(String key) => rows(snapshot, key);
-  Json? get selectedAgent =>
-      list('agents').where((agent) => agent['id'] == agentId).firstOrNull;
-  bool get canSubmit =>
+  // Resolve historical names from the run's frozen roster, never the current
+  // directory. Ambiguous or foreign identities keep their generic origin.
+  Map<String, String> get discussionAuthors =>
+      _authors ??= Map.unmodifiable(_indexAuthors());
+
+  Map<String, String> _indexAuthors() {
+    final roster = <(String, String), Json?>{};
+    for (final run in list('runs')) {
+      final id = run['id'], participants = run['participants'];
+      if (id is! String ||
+          run['roomId'] != roomId ||
+          run['threadId'] != threadId ||
+          participants is! List) {
+        continue;
+      }
+      for (final p in participants.whereType<Json>()) {
+        final pid = p['id'];
+        if (pid is! String) continue;
+        final key = (id, pid);
+        roster[key] = roster.containsKey(key) ? null : p;
+      }
+    }
+    final result = <String, String>{};
+    for (final message in list('messages')) {
+      if (message['origin'] != 'agent' ||
+          message['roomId'] != roomId ||
+          message['threadId'] != threadId ||
+          message['agentId'] is! String ||
+          message['agentVersion'] is! int) {
+        continue;
+      }
+      final p = roster[(message['runId'], message['participantId'])];
+      if (p != null &&
+          p['agentId'] == message['agentId'] &&
+          p['agentVersion'] == message['agentVersion'] &&
+          p['modelId'] == message['modelId'] &&
+          p['label'] is String) {
+        result[message['id'] as String] =
+            '${p['label']} · v${p['agentVersion']}';
+      }
+    }
+    return result;
+  }
+
+  bool get supportsMockRuns => snapshot['mockRunPreconditions'] == true;
+
+  Map<String, MockAgent> get mockAgents =>
+      _mockAgents ??= Map.unmodifiable(_indexMockAgents());
+
+  Map<String, MockAgent> _indexMockAgents() {
+    final models = <String, bool>{};
+    for (final m in list('models')) {
+      final id = m['id'];
+      if (id is String) {
+        models[id] =
+            !models.containsKey(id) &&
+            m['provider'] == 'mock' &&
+            m['enabled'] == true;
+      }
+    }
+    final result = <String, MockAgent>{};
+    final seen = <String>{};
+    for (final a in list('agents')) {
+      final id = a['id'], label = a['label'], version = a['version'];
+      final model = a['modelId'];
+      if (id is! String || id.isEmpty) continue;
+      if (!seen.add(id)) {
+        result.remove(id);
+        continue;
+      }
+      if (a['roomId'] != roomId ||
+          a['enabled'] != true ||
+          model is! String ||
+          models[model] != true ||
+          version is! int ||
+          version < 1) {
+        continue;
+      }
+      result[id] = (
+        id: id,
+        label: label is String ? label : id,
+        modelId: model,
+        version: version,
+      );
+    }
+    return result;
+  }
+
+  bool get canStartDiscussion =>
       connected &&
+      supportsMockRuns &&
+      !_interactiveSuspended &&
       !busy &&
       !hasPendingSubmission &&
       !pendingLimitReached &&
       threadId.isNotEmpty &&
-      selectedAgent?['enabled'] == true &&
-      list('models').any(
-        (model) =>
-            model['id'] == selectedAgent?['modelId'] &&
-            model['provider'] == 'mock',
-      ) &&
       draft.trim().isNotEmpty;
+  bool get canSubmit => canStartDiscussion && mockAgents.containsKey(agentId);
 
   void _changed() {
     if (!_disposed) notifyListeners();
@@ -1060,14 +1129,25 @@ class AgencyModel extends ChangeNotifier {
   }
 
   Future<void> submit() async {
-    if (!canSubmit) return;
+    final agent = mockAgents[agentId];
+    if (agent == null) return;
+    await submitPlan(MockRunPlan(DiscussionMode.manual, [agent]));
+  }
+
+  Future<void> submitPlan(MockRunPlan plan) async {
+    if (!canStartDiscussion) return;
+    final eligible = mockAgents;
+    if (plan.agents.any((a) => eligible[a.id] != a)) {
+      error = 'Mock selection changed. Review the agents before sending again.';
+      _changed();
+      return;
+    }
     final scope = draftScope;
     final command = _PendingSubmission(
       origin: _api!.namespace,
       roomId: roomId,
       threadId: threadId,
-      agentId: agentId,
-      agentLabel: selectedAgent?['label'] as String? ?? agentId,
+      plan: plan,
       prompt: draft,
       requestKey: commandKey(),
     );
@@ -1187,11 +1267,30 @@ class AgencyModel extends ChangeNotifier {
           );
         }
       }
-      final receipt = await api.request(
-        '/api/threads/${command.threadId}/runs',
-        method: 'POST',
-        body: command.body,
-      );
+      final dynamic receipt;
+      try {
+        receipt = await api.request(
+          '/api/threads/${command.threadId}/runs',
+          method: 'POST',
+          body: command.body,
+        );
+      } on AgencyException catch (cause) {
+        // Only this explicit pre-admission conflict proves no run was created.
+        // A lost response or unrelated 409 still needs the original command key.
+        if (cause.status == 409 &&
+            cause.message ==
+                'Mock selection changed. Review the agents before sending again.' &&
+            !_disposed &&
+            identical(_pending[scope], command)) {
+          _pending.remove(scope);
+          _setSavedDraft((
+            command.roomId,
+            command.threadId,
+          ), _drafts[scope] ?? '');
+          if (draftScope == scope) await refresh();
+        }
+        rethrow;
+      }
       if (!command.matchesReceipt(receipt)) {
         throw const AgencyException(
           'Could not confirm this run. Retry the original request to check its admission.',
@@ -1199,9 +1298,11 @@ class AgencyModel extends ChangeNotifier {
       }
       if (_disposed || !identical(_pending[scope], command)) return;
       _pending.remove(scope);
+      final single = command.plan.agents.singleOrNull;
       final sameDraft =
           _drafts[scope] == command.prompt &&
-          (_selectedAgents[scope] ?? command.agentId) == command.agentId;
+          (single == null ||
+              (_selectedAgents[scope] ?? single.id) == single.id);
       if (sameDraft) _drafts[scope] = '';
       _setSavedDraft((command.roomId, command.threadId), _drafts[scope] ?? '');
     }, 'Run admitted. Work continues on the server when this app closes.');

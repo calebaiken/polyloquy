@@ -94,6 +94,16 @@ class _MailboxState extends State<_Mailbox> {
     });
   }
 
+  Future<void> _turnPage({required bool first}) async {
+    if (!_ready) return;
+    await (first ? inbox.firstPage() : inbox.nextPage());
+    // Page controls are below the results. Bring the new page into view
+    // without repositioning readers on a background refresh.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_current && inbox.isOpen) Scrollable.ensureVisible(context);
+    });
+  }
+
   @override
   void didUpdateWidget(_Mailbox oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -802,21 +812,17 @@ class _MailboxState extends State<_Mailbox> {
             children: [
               if (inbox.hasPrevious)
                 OutlinedButton(
-                  onPressed: ready
-                      ? () {
-                          if (_ready) inbox.firstPage();
-                        }
-                      : null,
-                  child: const Text('First page'),
+                  onPressed: ready ? () => _turnPage(first: true) : null,
+                  child: Text(
+                    inbox.newestFirst ? 'Latest messages' : 'First page',
+                  ),
                 ),
               if (inbox.hasMore)
                 OutlinedButton(
-                  onPressed: ready
-                      ? () {
-                          if (_ready) inbox.nextPage();
-                        }
-                      : null,
-                  child: const Text('Next page'),
+                  onPressed: ready ? () => _turnPage(first: false) : null,
+                  child: Text(
+                    inbox.newestFirst ? 'Older messages' : 'Next page',
+                  ),
                 ),
             ],
           ),

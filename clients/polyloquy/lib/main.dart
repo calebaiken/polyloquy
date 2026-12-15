@@ -8,6 +8,7 @@ import 'package:flutter/services.dart' show MethodChannel, TextInputFormatter;
 import 'agent_inbox_view.dart';
 import 'agency_agent_profile.dart';
 import 'agency_api.dart';
+import 'agency_group_composer.dart';
 import 'agency_inbox.dart';
 import 'agency_model.dart';
 import 'agency_name_button.dart';
@@ -118,6 +119,7 @@ class _AgencyScreenState extends State<AgencyScreen>
       threadId: model.threadId,
       agents: model.list('agents'),
       models: model.list('models'),
+      newestFirst: model.snapshot['newestMailboxFirst'] == true,
       messages: model.list('messages'),
       runs: model.list('runs'),
       connected: _foreground && model.connected,
@@ -617,100 +619,113 @@ class _AgencyScreenState extends State<AgencyScreen>
       ],
     ],
   );
-  Widget conversation() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      if (model.threadId.isEmpty)
-        card(
-          const Text('Select or create a workspace and discussion to begin.'),
-        ),
-      if (model.threadId.isNotEmpty &&
-          !model.connected &&
-          (model.hasDiscussionReading || !model.refreshing))
-        card(
-          Text(
-            model.hasDiscussionReading
-                ? 'Showing the last view received from the agency.'
-                : 'Reconnect to load this discussion.',
+  Widget conversation() {
+    final authors = model.discussionAuthors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (model.threadId.isEmpty)
+          card(
+            const Text('Select or create a workspace and discussion to begin.'),
           ),
-        ),
-      ...model
-          .list('messages')
-          .map(
-            (message) => card(
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${message['origin']} · ${message['kind']} · ${message['status']}',
-                    style: Theme.of(context).textTheme.labelMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  SelectableText('${message['content']}'),
-                ],
-              ),
+        if (model.threadId.isNotEmpty &&
+            !model.connected &&
+            (model.hasDiscussionReading || !model.refreshing))
+          card(
+            Text(
+              model.hasDiscussionReading
+                  ? 'Showing the last view received from the agency.'
+                  : 'Reconnect to load this discussion.',
             ),
           ),
-      if (model.threadId.isNotEmpty)
-        card(
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              picker(
-                'Persistent agent',
-                model.agentId,
-                model.list('agents'),
-                model.selectAgent,
-                'label',
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: draft,
-                onChanged: model.setDraft,
-                minLines: 3,
-                maxLines: 8,
-                maxLength: 24000,
-                enabled: !model.busy,
-                decoration: InputDecoration(
-                  labelText: 'Message draft',
-                  helperText: _native?.signedIn == true
-                      ? 'Verified discussions and unsent drafts can be saved on this device.'
-                      : 'Drafts stay in app memory until sent.',
+        ...model
+            .list('messages')
+            .map(
+              (message) => card(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${authors[message['id']] ?? message['origin']} · ${message['kind']} · ${message['status']}',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    SelectableText('${message['content']}'),
+                  ],
                 ),
               ),
-              const SizedBox(height: 12),
-              if (model.hasPendingSubmission && !model.busy) ...[
-                const Text(
-                  'An earlier submission may already be running. Retry it before sending a different request in this discussion.',
+            ),
+        if (model.threadId.isNotEmpty)
+          card(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                picker(
+                  'Persistent agent',
+                  model.agentId,
+                  model.list('agents'),
+                  model.selectAgent,
+                  'label',
                 ),
-                ExpansionTile(
-                  title: Text('Earlier request to ${model.pendingAgentLabel}'),
-                  children: [SelectableText(model.pendingPrompt)],
-                ),
-                OutlinedButton(
-                  onPressed: model.canRetryPending ? model.retryPending : null,
-                  child: Text(
-                    'Retry original request to ${model.pendingAgentLabel}',
+                const SizedBox(height: 12),
+                TextField(
+                  controller: draft,
+                  onChanged: model.setDraft,
+                  minLines: 3,
+                  maxLines: 8,
+                  maxLength: 24000,
+                  enabled: !model.busy,
+                  decoration: InputDecoration(
+                    labelText: 'Message draft',
+                    helperText: _native?.signedIn == true
+                        ? 'Verified discussions and unsent drafts can be saved on this device.'
+                        : 'Drafts stay in app memory until sent.',
                   ),
                 ),
                 const SizedBox(height: 12),
+                if (model.hasPendingSubmission && !model.busy) ...[
+                  const Text(
+                    'An earlier submission may already be running. Retry it before sending a different request in this discussion.',
+                  ),
+                  ExpansionTile(
+                    title: Text(
+                      'Earlier request to ${model.pendingAgentLabel}',
+                    ),
+                    children: [SelectableText(model.pendingPrompt)],
+                  ),
+                  OutlinedButton(
+                    onPressed: model.canRetryPending
+                        ? model.retryPending
+                        : null,
+                    child: Text(
+                      'Retry original request to ${model.pendingAgentLabel}',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (model.pendingLimitReached)
+                  const Text(
+                    'Resolve an earlier submission before sending more requests.',
+                  ),
+                if (model.connected && !model.supportsMockRuns)
+                  const Text(
+                    'Update the agency server to verify selected profiles before starting a run.',
+                  ),
+                FilledButton.icon(
+                  onPressed: model.canSubmit ? model.submit : null,
+                  icon: const Icon(Icons.send_outlined),
+                  label: Text(
+                    model.busy ? 'Submitting…' : 'Send to selected mock agent',
+                  ),
+                ),
+                if (model.supportsMockRuns) AgencyGroupComposer(model: model),
               ],
-              if (model.pendingLimitReached)
-                const Text(
-                  'Resolve an earlier submission before sending more requests.',
-                ),
-              FilledButton.icon(
-                onPressed: model.canSubmit ? model.submit : null,
-                icon: const Icon(Icons.send_outlined),
-                label: Text(
-                  model.busy ? 'Submitting…' : 'Send to selected mock agent',
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
-    ],
-  );
+      ],
+    );
+  }
+
   Widget agents() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [

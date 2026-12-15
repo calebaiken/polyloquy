@@ -530,7 +530,7 @@ void main() {
         'prompt': prompt,
         'mode': 'manual',
         'participants': [
-          {'agentId': agent['id']},
+          {'agentId': agent['id'], 'expectedMockVersion': agent['version']},
         ],
         'limits': {'maxInvocations': 1, 'maxRetries': 0},
       };

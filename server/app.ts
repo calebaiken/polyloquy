@@ -201,7 +201,8 @@ export async function createApp(options:AppOptions={}) {
     requireSyncProtocol(q.protocolVersion);
     const scope=q.roomId?{roomId:q.roomId}:undefined;
     return {
-      protocolVersion: SYNC_PROTOCOL_VERSION, rooms: store.list<Room>('rooms'), models: models(),
+      protocolVersion: SYNC_PROTOCOL_VERSION, newestMailboxFirst: true, mockRunPreconditions: true,
+      rooms: store.list<Room>('rooms'), models: models(),
       agents: scope ? store.list<Agent>('agents', scope) : [],
       threads: scope ? store.list<Thread>('threads', scope) : [],
       messages: scope && q.threadId ? store.list<Message>('messages', { ...scope, threadId: q.threadId }) : [],
@@ -229,8 +230,12 @@ export async function createApp(options:AppOptions={}) {
   app.post('/api/rooms/:roomId/communications',async(req,reply)=>{const {roomId}=roomParams.parse(req.params);return reply.code(201).send(communications.send(roomId,req.body));});
   app.get('/api/rooms/:roomId/communications',async req=>{
     const {roomId}=roomParams.parse(req.params);
-    const {agentId,direction,after,limit}=z.object({agentId:z.string().uuid().optional(),direction:z.enum(['inbox','outbox']).default('inbox'),after:z.coerce.number().int().min(0).default(0),limit:z.coerce.number().int().min(1).max(100).default(25)}).strict().parse(req.query);
-    return communications.list(roomId,agentId,direction,after,limit);
+    const {agentId,direction,after,limit,order}=z.object({
+      agentId:z.string().uuid().optional(), direction:z.enum(['inbox','outbox']).default('inbox'),
+      after:z.coerce.number().int().min(0).default(0), limit:z.coerce.number().int().min(1).max(100).default(25),
+      order:z.literal('newest').optional(),
+    }).strict().parse(req.query);
+    return communications.list(roomId,agentId,direction,after,limit,order);
   });
   app.post('/api/rooms/:roomId/deliveries/:id/read',async req=>{const {roomId,id}=itemParams.parse(req.params);z.object({}).strict().parse(req.body);return communications.read(roomId,id);});
   app.post('/api/rooms/:roomId/deliveries/:id/activate',async req=>{const {roomId,id}=itemParams.parse(req.params);return communications.activate(roomId,id,req.body);});

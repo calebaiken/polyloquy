@@ -104,7 +104,7 @@ export class Communications {
       return item;
     });
   }
-  list(roomId: string, agentId: string | undefined, direction: 'inbox' | 'outbox', after: number, limit: number) {
+  list(roomId: string, agentId: string | undefined, direction: 'inbox' | 'outbox', after: number, limit: number, order?: 'newest') {
     this.store.require('rooms', roomId);
     if (agentId) this.engine.agents.get(roomId, agentId);
     // Select the addressed IDs once via deliveries_agent, including NULL for the human inbox.
@@ -112,11 +112,17 @@ export class Communications {
       ? `c.id IN (SELECT json_extract(data,'$.communicationId') FROM deliveries
                    WHERE room_id=? AND json_extract(data,'$.agentId') IS ?)`
       : agentId ? "json_extract(c.data,'$.sender.agentId')=?" : "json_extract(c.data,'$.sender.kind')='human'";
-    const params: Array<string | number | null> = [roomId, after];
+    // An exclusive cursor follows the requested order. Zero starts at the live
+    // edge, so later arrivals never shift a page already anchored in history.
+    const newest = order === 'newest';
+    const boundary = newest && after === 0 ? '' : newest ? 'AND c.rowid<?' : 'AND c.rowid>?';
+    const params: Array<string | number | null> = [roomId];
+    if (boundary) params.push(after);
     if (direction === 'inbox') params.push(roomId, agentId ?? null);
     else if (agentId) params.push(agentId);
     params.push(limit + 1);
-    const rows = this.store.db.prepare(`SELECT c.rowid AS cursor,c.data FROM communications c WHERE c.room_id=? AND c.rowid>? AND ${predicate} ORDER BY c.rowid LIMIT ?`).all(...params);
+    const rows = this.store.db.prepare(`SELECT c.rowid AS cursor,c.data FROM communications c
+      WHERE c.room_id=? ${boundary} AND ${predicate} ORDER BY c.rowid ${newest ? 'DESC' : 'ASC'} LIMIT ?`).all(...params);
     const items = rows.slice(0, limit).map(row => ({
       cursor: Number(row.cursor), communication: JSON.parse(String(row.data)) as AgentCommunication,
       deliveries: [] as AgentDelivery[], tasks: [] as AgentTask[],
@@ -144,7 +150,7 @@ export class Communications {
         item.tasks.push(upToDate(task, row.run_state) ? task : this.task(roomId, delivery.taskId));
       }
     }
-    return { items, nextCursor: items.at(-1)?.cursor ?? after, hasMore: rows.length > limit, limit };
+    return { items, nextCursor: items.at(-1)?.cursor ?? after, hasMore: rows.length > limit, limit, ...(newest && { order }) };
   }
   read(roomId: string, id: string) {
     const delivery = this.delivery(roomId, id);

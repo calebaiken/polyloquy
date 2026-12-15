@@ -24,6 +24,7 @@ class _MailboxApi extends AgencyApi {
   String? sourceBody;
   Json? message;
   int bulkResults = 0;
+  bool newestFirst = false;
   final writes = <(String, Json)>[];
   final listRequests = <Uri>[];
 
@@ -77,15 +78,21 @@ class _MailboxApi extends AgencyApi {
       final agent = query['agentId'];
       if (bulkResults > 0 && agent == null && query['direction'] == 'inbox') {
         final after = int.parse(query['after']!);
-        final end = (after + 25).clamp(after, bulkResults);
+        final reverse = query['order'] == 'newest';
+        final sequence = [for (var n = 1; n <= bulkResults; n++) n];
+        final remaining = reverse
+            ? sequence.reversed.where((n) => after == 0 || n < after)
+            : sequence.where((n) => n > after);
+        final visible = remaining.take(25).toList();
         String id(int n) =>
             '00000000-0000-4000-8000-${n.toString().padLeft(12, '0')}';
         return <String, dynamic>{
           'limit': 25,
-          'hasMore': end < bulkResults,
-          'nextCursor': end,
+          if (reverse) 'order': 'newest',
+          'hasMore': remaining.length > visible.length,
+          'nextCursor': visible.lastOrNull ?? after,
           'items': [
-            for (var index = after + 1; index <= end; index++)
+            for (final index in visible)
               <String, dynamic>{
                 'cursor': index,
                 'communication': <String, dynamic>{
@@ -199,6 +206,7 @@ class _Setup {
     connection.sourceBody = sourceBody;
     inbox.bind(
       connection,
+      newestFirst: connection.newestFirst,
       roomId: _room,
       threadId: threadId,
       agents: [
@@ -609,6 +617,31 @@ void main() {
       expect(inbox.forwardSource, isNull);
       expect(inbox.draft.body, 'Preserve this typed draft');
       expect(fixture.api.writes, hasLength(2));
+      expect(tester.takeException(), isNull);
+      await fixture.close(tester);
+    },
+  );
+
+  testWidgets(
+    'latest result is visible on a narrow screen and history stays anchored',
+    (tester) async {
+      final fixture = _Setup();
+      fixture.api
+        ..bulkResults = 27
+        ..newestFirst = true;
+      await fixture.mount(tester);
+      expect(find.text('Report 27').hitTestable(), findsOneWidget);
+      expect(find.text('Report 1'), findsNothing);
+      await _tap(tester, 'Older messages');
+      expect(find.text('Report 2').hitTestable(), findsOneWidget);
+      fixture.api.bulkResults++;
+      fixture.inbox.invalidate();
+      await tester.pumpAndSettle();
+      expect(find.text('Report 28'), findsNothing);
+      expect(find.text('Report 2'), findsOneWidget);
+      await _tap(tester, 'Latest messages');
+      expect(find.text('Report 28').hitTestable(), findsOneWidget);
+      expect(fixture.api.writes, isEmpty);
       expect(tester.takeException(), isNull);
       await fixture.close(tester);
     },

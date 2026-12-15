@@ -7,6 +7,7 @@ import 'package:polyloquy/agency_api.dart';
 import 'package:polyloquy/agency_inbox.dart';
 import 'package:polyloquy/agency_model.dart';
 import 'package:polyloquy/agency_pairing.dart';
+import 'package:polyloquy/agency_run_plan.dart';
 import 'package:polyloquy/native_session.dart';
 
 import 'auth_support.dart';
@@ -48,6 +49,7 @@ class _Installation {
       threadId: thread,
       agents: rows(snapshot, 'agents'),
       models: rows(snapshot, 'models'),
+      newestFirst: snapshot['newestMailboxFirst'] == true,
       messages: rows(snapshot, 'messages'),
       runs: rows(snapshot, 'runs'),
       connected: true,
@@ -162,7 +164,9 @@ void main() {
                 as String;
         await author.bind(room, thread);
         await recipient.bind(room, thread);
+        expect(await phase('history'), {'notes': 26});
         await author.inbox.open(direction: 'outbox');
+        expect(author.inbox.items.first.body, 'Earlier note 26');
         expect(
           await author.inbox.send(
             body: 'Summarize the observation.',
@@ -173,7 +177,9 @@ void main() {
         );
         expect(await phase('delivered'), {'passive': true});
         await recipient.inbox.open(agentId: agent);
-        final request = recipient.inbox.items.single;
+        expect(recipient.inbox.items, hasLength(25));
+        final request = recipient.inbox.items.first;
+        expect(author.inbox.items.first.id, request.id);
         expect(request.kind, 'work_request');
         expect(request.body, 'Summarize the observation.');
         final delivery = request.deliveries.single;
@@ -200,7 +206,8 @@ void main() {
         expect(result.taskId, receipt['taskId']);
         expect(result.senderAgentId, agent);
         await recipient.inbox.open(agentId: agent);
-        final confirmed = recipient.inbox.items.single.deliveries.single;
+        expect(recipient.inbox.items.first.id, request.id);
+        final confirmed = recipient.inbox.items.first.deliveries.single;
         expect(confirmed.task?.id, receipt['taskId']);
         expect(confirmed.task?.responseCommunicationId, result.id);
         expect(
@@ -209,6 +216,13 @@ void main() {
         );
         expect(confirmed.task?.state, 'completed');
         expect(recipient.inbox.canActivate(confirmed), isFalse);
+        await recipient.inbox.nextPage();
+        expect(recipient.inbox.items.map((item) => item.body), [
+          'Earlier note 2',
+          'Earlier note 1',
+        ]);
+        await recipient.inbox.firstPage();
+        expect(recipient.inbox.items.first.id, request.id);
         await author.inbox.markRead(result.deliveries.single);
         expect(author.inbox.error, isEmpty);
         await recipient.inbox.open();
@@ -366,6 +380,131 @@ void main() {
       }
     }),
     timeout: const Timeout(Duration(seconds: 80)),
+  );
+
+  test(
+    'two authorized clients recover all group modes and frozen author identities',
+    () => _withAgencyFixture((phase) async {
+      final setup = await phase('prepare-group');
+      _Installation? author, peer;
+      final model = AgencyModel();
+      try {
+        final owner = author = await _Installation.connect(
+          setup['owner'] as Json,
+        );
+        final reviewer = peer = await _Installation.connect(
+          setup['peer'] as Json,
+        );
+        Future<String> create(String path, Json body) async =>
+            (await owner.api.request(path, method: 'POST', body: body)
+                    as Json)['id']
+                as String;
+        final room = await create('/api/rooms', {'name': 'Team lab'});
+        final thread = await create('/api/rooms/$room/threads', {
+          'title': 'Peer review',
+        });
+        final agents = [
+          for (final name in ['Analyst', 'Verifier'])
+            await create('/api/rooms/$room/agents', {
+              'label': name,
+              'modelId': 'mock-alpha',
+            }),
+        ];
+        await model.connectSecure(owner.session);
+        await model.selectRoom(room);
+        await model.selectThread(thread);
+        final roster = [for (final id in agents) model.mockAgents[id]!];
+        Json? lastCommand;
+        for (final mode in [
+          DiscussionMode.panel,
+          DiscussionMode.debate,
+          DiscussionMode.delegation,
+          DiscussionMode.roundtable,
+        ]) {
+          final prompt = 'Test ${mode.name}';
+          model.setDraft(prompt);
+          final plan = MockRunPlan(mode, roster);
+          await model.submitPlan(plan);
+          expect(model.error, isEmpty);
+          expect(model.hasPendingSubmission, isFalse);
+          expect(model.draft, isEmpty);
+          await _poll(
+            model,
+            () => model
+                .list('runs')
+                .any(
+                  (r) =>
+                      r['mode'] == mode.name &&
+                      (mode == DiscussionMode.roundtable ||
+                          r['state'] == 'completed'),
+                ),
+          );
+          final run = model
+              .list('runs')
+              .singleWhere((r) => r['mode'] == mode.name);
+          expect(run['limits']['maxInvocations'], plan.invocationLimit);
+          lastCommand = {
+            'prompt': prompt,
+            ...plan.fields,
+            'requestKey': run['requestKey'],
+          };
+        }
+        model.clearConnection();
+        await owner.close();
+        author = null;
+        await reviewer.close();
+        peer = null;
+        expect(await phase('group-closed'), {
+          'actual': {'panel': 2, 'debate': 5, 'delegation': 3, 'roundtable': 4},
+          'whileDisconnected': true,
+        });
+        final reopened = author = await _Installation.connect(
+          setup['owner'] as Json,
+        );
+        final second = peer = await _Installation.connect(
+          setup['peer'] as Json,
+        );
+        await second.api.request(
+          '/api/rooms/$room/agents/${agents.first}',
+          method: 'PATCH',
+          body: {'expectedVersion': 1, 'label': 'Updated analyst'},
+        );
+        final retried = await second.api.request(
+          '/api/threads/$thread/runs',
+          method: 'POST',
+          body: lastCommand,
+        ) as Json;
+        expect(retried['state'], 'completed');
+        await model.connectSecure(reopened.session);
+        await model.selectRoom(room);
+        await model.selectThread(thread);
+        final readback = await second.api.snapshot(
+          roomId: room,
+          threadId: thread,
+        );
+        for (final key in ['messages', 'runs', 'jobs', 'agents', 'usage']) {
+          expect(model.list(key), rows(readback, key));
+        }
+        expect(model.mockAgents[agents.first]?.version, 2);
+        expect(model.discussionAuthors.length, 14);
+        expect(model.discussionAuthors.values.toSet(), {
+          'Analyst · v1',
+          'Verifier · v1',
+        });
+        expect(await phase('verify-group'), {
+          'runs': 4,
+          'requests': 4,
+          'jobs': 14,
+          'artifacts': 14,
+          'usage': 14,
+        });
+      } finally {
+        model.dispose();
+        await author?.close();
+        await peer?.close();
+      }
+    }),
+    timeout: const Timeout(Duration(seconds: 90)),
   );
 
   test(

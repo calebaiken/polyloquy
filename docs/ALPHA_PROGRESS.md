@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Native group discussions and mailbox recovery, 2026-12-15
+
+The shared 0.1.15 client uses one immutable [run plan](../clients/polyloquy/lib/agency_run_plan.dart) for single agents, panels, roundtables, debates and one-level delegation. It validates the returned participants, versions, mock models and invocation limits. The server checks the entire proposed group before admission. A previously admitted key still identifies its original run after a profile change. Existing approval rules and tool powers are unchanged. Updated inboxes start with the latest 25 messages and keep older pages anchored during refresh.
+
+Two synthetic device grants used the Flutter client against a separate Fastify and SQLite service. Two agents sharing one mock model completed a panel, debate, delegation and roundtable with 2, 5, 3 and 4 invocations respectively. The final roundtable was in flight at disconnect and finished without further client requests. Reopening, renaming one profile and replaying the original command preserved the four runs, four request records, 14 jobs, 14 usage records and 14 artifacts. Both clients read matching messages and execution state. Historical labels retained the original profile versions. A second exercise placed 26 notes before an explicit work request and recovered one result while those notes stayed passive.
+
+Windows host verification passed 281 Node tests, 163 serial Flutter tests, Flutter analysis, the server/web build and npm audit. The restricted shell had refused filesystem operations in the original run. Repeating the same suite on the host passed without skips. The Dart group and mailbox widgets were exercised at test viewport sizes. Actual installed use, system-browser sign-in, physical iPhone operation and isolated Linux deployment require their separate evidence. See [the native guide](../clients/polyloquy/README.md#starting-a-discussion) for call limits and compatibility.
+
 ### Interrupted task controls and dispatch limits
 
 An invocation that settles during a pause now produces one inbox result after resume, including after a restart. Control handlers reload the durable task because the scheduler can publish a result before returning. The scheduler checks the saved job and run before reserving an invocation. A blocked run stays blocked if a sibling fails late or the server shuts down. No migration rewrites previously recorded results.

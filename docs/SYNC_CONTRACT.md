@@ -1,12 +1,18 @@
 # Shared agency state and synchronization
 
-Status: target contract plus a bounded local transport increment. The existing snapshots/SSE/run idempotency and new JSON catch-up endpoint work locally. Authentication, device binding, production client caching and native delivery are not implemented by this document.
+The server supplies scoped snapshots, replay and a live event stream. The shared Flutter client consumes those projections through the [native session](NATIVE_AUTH.md). See [alpha progress](ALPHA_PROGRESS.md) for the evidence boundaries of the local test environment.
 
 ## One authority
 
 One VPS stores agency accounts, agents, teams, projects, threads/messages, tasks, runs/jobs, approvals, artifacts, memory and events. Devices hold projections and drafts. A device cannot create another authoritative conversation or agent memory because it is offline. Clients never schedule inference locally or receive provider keys.
 
-Future persistent cache keys must include **agency ID + restore/reset epoch + account ID + authorized workspace ID + thread/scope**, with a verified server binding. A URL is an address, not an agency identity. Switching account/agency, restoring an incompatible epoch, revoking a device or logging out must stop old streams and invalidate or remove the relevant cache. Today's API does not yet supply the production agency/epoch/account identity envelope; the local proof uses isolated, explicitly scoped test storage and does not establish secure pairing.
+Persistent cache keys include the verified pairing and discussion scope. Switching account or agency, restoring an incompatible epoch, revoking a device or logging out must stop old streams and invalidate or remove the relevant cache when the client detects the change. An offline device cannot observe revocation immediately. [Saved discussions](NATIVE_AUTH.md#saved-discussions) describe the encrypted retention limit.
+
+### Discussion and mailbox recovery
+
+The server retains the original run, participant versions and model snapshots. After a lost response, an explicit retry uses the same key, text, ordered participants, profile versions, mode and limits. An exact repeat returns the original execution even after a profile edit. A fresh submission requires the currently enabled mock profiles. A confirmed pre-admission profile conflict lets the owner review and submit the preserved draft again. Approval decisions are separate operations and are never queued by this mechanism.
+
+The first page of an updated [mailbox](AGENT_COMMUNICATION.md) follows the most recent deliveries. An older page retains its exclusive boundary on refresh. The client rejects a missing or mismatched order marker, cursor reversal, repeated cursor or inconsistent final cursor before enabling actions. Without the snapshot capability it uses the original ascending query.
 
 ## Snapshot and event protocol
 
