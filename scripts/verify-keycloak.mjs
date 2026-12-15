@@ -8,17 +8,18 @@ import { realmProfile, ownerScope, installationClient, introspectionClient, apiC
 
 const check = (condition, message) => { if (!condition) { const error = Error(message); error.safeMessage = message; throw error; } };
 const nativeTls = process.argv[2] === '--postgres-https-native';
-const tls = nativeTls || process.argv[2] === '--postgres-https-retirement';
-check(['--postgres-https-native', '--postgres-https-retirement', '--loopback-lab', '--postgres-lab', '--postgres-retirement-lab'].includes(process.argv[2]) && process.argv.length === 4, 'Explicit lab mode and bootstrap credential file required');
+const recovery = process.argv[2] === '--postgres-https-recovery';
+const tls = nativeTls || recovery || process.argv[2] === '--postgres-https-retirement';
+check((tls || ['--loopback-lab', '--postgres-lab', '--postgres-retirement-lab'].includes(process.argv[2])) && process.argv.length === 4, 'Explicit lab mode and bootstrap credential file required');
 const retirementMode = ['--postgres-retirement-lab', '--postgres-https-retirement'].includes(process.argv[2]);
-const postgresMode = process.argv[2] === '--postgres-lab' || retirementMode || nativeTls;
+const postgresMode = process.argv[2] === '--postgres-lab' || retirementMode || nativeTls || recovery;
 const base = tls ? 'https://127.0.0.1:18181' : 'http://127.0.0.1:18181';
 const root = dirname(resolve(process.argv[3]));
 if (tls) {
   const record = JSON.parse(readFileSync(join(root, 'process.json'), 'utf8'));
   check(process.platform === 'win32' && (!nativeTls || !process.stdin.isTTY && !process.stdout.isTTY) &&
     record.transport === 'https' && record.bind === '127.0.0.1' && record.port === 18181 &&
-    record.postgresStarted && !record.finishedAt && !process.env.NODE_TLS_REJECT_UNAUTHORIZED &&
+    record.postgresStarted && (recovery ? record.finishedAt && record.postgresStopped : !record.finishedAt) && !process.env.NODE_TLS_REJECT_UNAUTHORIZED &&
     resolve(process.env.NODE_EXTRA_CA_CERTS ?? '') === join(root, 'issuer.crt'), 'Use the opt-in Windows TLS test');
 }
 const credentials = JSON.parse(readFileSync(resolve(process.argv[3]), 'utf8'));
@@ -48,6 +49,15 @@ if (nativeTls) {
     'clients/polyloquy/integration_lab/live_identity_test.dart', 'dist/server/app.js', 'dist/server/security.js',
     'clients/polyloquy/lib/oidc_transport.dart', 'clients/polyloquy/lib/offline_discussions.dart', 'clients/polyloquy/lib/agency_api.dart',
     'clients/polyloquy/lib/native_oidc.dart', 'clients/polyloquy/lib/native_session.dart', 'clients/polyloquy/lib/credential_store.dart']) {
+    report.sourceFiles[file] = createHash('sha256').update(readFileSync(file)).digest('hex');
+  }
+}
+if (recovery) {
+  report.evidenceClass = 'Windows two-database restore, isolated PostgreSQL cluster, real Keycloak and compiled agency, automated forms';
+  report.remaining = ['Linux service restart and restore', 'installed clients', 'production key custody and configuration', 'trusted deployment'];
+  for (const file of ['scripts/support/identity-cluster.mjs', 'scripts/support/identity-restore.mjs',
+    'dist/server/agency-backup.js', 'dist/server/identity-backup.js', 'dist/server/workspace-backup.js',
+    'dist/server/app.js', 'dist/server/security.js']) {
     report.sourceFiles[file] = createHash('sha256').update(readFileSync(file)).digest('hex');
   }
 }
@@ -184,8 +194,21 @@ async function authorization(extra = {}, invalidOtp = false, native) {
 async function token(body) { return request(`${issuer}/protocol/openid-connect/token`, formPost({ client_id: clientId, ...body })); }
 async function exchange(auth, extra = {}) { return token({ grant_type: 'authorization_code', code: auth.code, redirect_uri: redirect, code_verifier: auth.verifier, ...extra }); }
 async function refreshed(refreshToken) { return token({ grant_type: 'refresh_token', refresh_token: refreshToken }); }
-let createdRealm = false, app, ownerId, clientInternalId, apiSecret, session;
+let createdRealm = false, app, ownerId, clientInternalId, apiSecret, session, cluster;
+async function removeRealm() {
+  check(/^polyloquy-e1-[a-f0-9-]{36}$/.test(realm), 'Refuse nonfixture realm cleanup');
+  await admin(`realms/${realm}`, 'DELETE');
+  const after = await request(`${base}/admin/realms/${realm}`, { headers: { authorization: `Bearer ${adminToken}` } });
+  check(after.status === 404, 'Fixture deletion not confirmed');
+}
 try {
+  if (recovery) {
+    await caseOf('fresh isolated PostgreSQL cluster and owned HTTPS issuer', async () => {
+      const { recoveryCluster } = await import('./support/identity-cluster.mjs');
+      cluster = recoveryCluster(root, credentials, report, check);
+      await cluster.start();
+    });
+  }
   await caseOf('pinned real server and dedicated hardened realm', async () => {
     await renewAdmin();
     const info = await admin('serverinfo'); check(info.systemInfo.version === keycloakVersion, 'Unexpected identity-server version');
@@ -212,7 +235,11 @@ try {
     await caseOf('actual PostgreSQL realm persistence, constrained role and bounded JDBC pool', () => postgres.inspect(realm, 1));
     if (!nativeTls) await caseOf('actual PostgreSQL rejects wrong password and cluster role creation', () => postgres.refusedAuthority());
   }
-  if (nativeTls) {
+  if (recovery) {
+    const { verifyIdentityRestore } = await import('./support/identity-restore.mjs');
+    await verifyIdentityRestore({ cluster, issuer, realm, ownerId, clientId, clientInternalId, apiSecret, apiClientId,
+      redirect, check, caseOf, admin, renewAdmin, authorization, exchange, refreshed, request, formPost });
+  } else if (nativeTls) {
     await caseOf('Windows PKCE, MFA, credential rotation, draft, local revocation and provider retirement over TLS', async () => {
       const { verifyNative } = await import('./support/native-identity.mjs');
       return verifyNative({ root, admin, realm, issuer, ownerId, clientId, clientInternalId, apiSecret, apiClientId, redirect, postgres, check,
@@ -225,13 +252,26 @@ finally {
   if (app) { try { await app.app.close(); report.runtimeCleanup = 'PASS'; } catch { report.runtimeCleanup = 'FAIL'; report.result = 'FAIL'; process.exitCode = 1; } }
   if (createdRealm) {
     try {
-      check(/^polyloquy-e1-[a-f0-9-]{36}$/.test(realm), 'Refuse nonfixture realm cleanup');
-      await admin(`realms/${realm}`, 'DELETE');
-      const after = await request(`${base}/admin/realms/${realm}`, { headers: { authorization: `Bearer ${adminToken}` } });
-      check(after.status === 404, 'Fixture deletion not confirmed');
+      if (cluster && cluster.current === cluster.target) {
+        await renewAdmin();
+        await removeRealm();
+        const rows = cluster.sql(cluster.target, "SELECT count(*) FROM public.realm WHERE name='" + realm + "';");
+        check(rows === '0', 'Restored realm cleanup not confirmed');
+        report.restoredRealmRowsAfterCleanup = 0;
+        await cluster.stopIdentity();
+      }
+      if (cluster && !cluster.running) {
+        await cluster.startIdentity(cluster.source);
+        await renewAdmin();
+      }
+      await removeRealm();
       if (postgres) report.postgresCleanup = await postgres.inspect(realm, 0);
       report.cleanup = 'PASS: created disposable realm deleted; absence confirmed' + (postgres ? ' through HTTP and PostgreSQL SQL readback' : '');
     } catch (error) { report.cleanup = 'FAIL: temporary fixture realm retained or absence unconfirmed; trusted operator cleanup required'; report.cleanupFailure = error.safeMessage ?? 'Identity transport/response unavailable; no credential-bearing details recorded'; report.result = 'FAIL'; process.exitCode = 1; }
+  }
+  if (cluster) {
+    try { await cluster.close(); report.clusterCleanup = 'PASS'; }
+    catch { report.clusterCleanup = 'FAIL'; report.result = 'FAIL'; process.exitCode = 1; }
   }
   report.finishedAt = new Date().toISOString(); save(); console.log(JSON.stringify({ result: report.result, checks: report.checks.map(({ name, status }) => ({ name, status })), cleanup: report.cleanup, report: join(receiptRoot, 'report.json') }));
 }

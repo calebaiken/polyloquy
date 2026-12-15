@@ -12,6 +12,19 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Coordinated Keycloak and agency recovery, 2026-12-15
+
+The [backup operator](ENCRYPTED_AGENCY_BACKUP.md#recover-the-agency-and-its-identity-database-together) now supports a single sealed recovery point for the stopped SQLite agency, its room files and the dedicated PostgreSQL identity database. The identity format requires a matching restore command. The CLI checks offline status, restricted database ownership, the TLS issuer, owner UUID, OTP credential and API client. Restore requires a separate empty database, rotates the epoch and revokes copied grants. Keep both services isolated until a trusted operator invalidates restored provider sessions and reconciles clients. PostgreSQL commit and final filesystem publication remain separate failure boundaries.
+
+The [Windows rehearsal](POSTGRES_IDENTITY_LAB.md#coordinated-postgresql-and-agency-recovery-rehearsal) passed nine live checks using a fresh private cluster, two databases, Keycloak 26.8.2 and PostgreSQL 18.6. The original service stayed stopped. Three owned Java children ran in sequence and were deliberately terminated. The fresh cluster completed fast shutdown and reported status 3. Both copies of the generated realm were removed. A follow-up found no remaining owned process, PID file or service listener.
+
+- Capture refused a connected provider. Restore refused a wrong digest, a workspace-only reader opening the identity archive, a different subject and a populated database.
+- Before provider logout, Keycloak still reported the earlier token active. The restored API returned 401 for that device even with the new epoch. After operator logout the prior refresh returned 400 and the copied client session count was zero. A new installation authenticated with the restored owner and TOTP enrollment. The previous epoch and replayed approval both returned 409.
+- An independent in-memory inspection verified the 266,052-byte PostgreSQL dump inventory and content digests, nine matching SQLite tables, the original file bytes, the changed epoch and replacement device binding. Resubmitting the original request retained one run, two usage rows and one artifact. No additional inference was observed.
+- The Windows production build and 18 focused recovery tests passed. The first full run passed 287 of 294 tests. The memory cap in `NODE_OPTIONS` tripped the HTTPS environment check in seven cases. Supplying the cap only on the command line preserved the guard. All eight HTTPS tests then passed, followed by 294 of 294 Node tests with no skips. The npm audit reported zero advisories for the locked packages. All data, credentials and approval actions were synthetic. The test retained its private local files for evidence and did not change system certificate trust.
+
+Next, execute the packaged procedure on an isolated Linux host with separately protected keys. Include supervisor restart, stale installations, interrupted publication, rollback and recovery with a separately provisioned cluster. Verify an installed Windows browser session and later a physical iPhone before accepting cross-device recovery. No public endpoint or real provider account was used.
+
 ### Windows native session with Keycloak over HTTPS, 2026-12-15
 
 [Reproduction and prerequisites](POSTGRES_IDENTITY_LAB.md#native-windows-sign-in-over-loopback-https) cover a disposable Windows lab. The [Flutter test](../clients/polyloquy/integration_lab/live_identity_test.dart) used the shared OIDC driver, real Windows callback listener, Credential Manager and encrypted draft cache. A form driver entered synthetic factors in place of launching the system browser. Keycloak 26.8.2 and nginx 1.30.9 served HTTPS on loopback with temporary process trust. PostgreSQL 18.6 used local SCRAM without TLS. No system trust settings, production credentials, application screens or installer contents changed.

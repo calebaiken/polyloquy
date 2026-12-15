@@ -103,6 +103,8 @@ Windows verification used Dart 3.13.7 and [nginx for Windows 1.30.9](https://ngi
 
 ## Back up and restore
 
+For an isolated agency with a dedicated local PostgreSQL 18 identity database, the [identity recovery procedure](../../docs/ENCRYPTED_AGENCY_BACKUP.md#recover-the-agency-and-its-identity-database-together) covers `capture-with-identity` and `restore-with-identity`. It requires both the agency and Keycloak stopped, the database service running and a fresh empty destination. Keep all ingress closed until provider sessions have been invalidated, earlier clients retired and the new agency epoch checked. Windows rehearsal evidence does not establish Linux acceptance.
+
 Use [the encrypted backup command](../../docs/ENCRYPTED_AGENCY_BACKUP.md). A live copy of `forum.sqlite` can omit WAL commits. Use a trusted recipient certificate and operator-owned encrypted scratch space outside all service or agent workspaces. Give the capture operator read access to the database and SQLite sidecars, and write access only to the separate scratch and destination parents. For a live capture run as the dedicated agency account where needed for SQLite ownership. Retain the ciphertext, SHA-256, agency ID, source epoch and certificate fingerprint in trusted storage. Keep the private key offline and outside the service account's access.
 
 ```sh

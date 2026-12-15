@@ -2,11 +2,13 @@
 
 Updated 2026-12-15 (America/New_York).
 
+The [coordinated identity recovery test](ALPHA_PROGRESS.md#coordinated-keycloak-and-agency-recovery-2026-12-15) restored a dedicated Keycloak database, agency and approved room file from one sealed archive in a Windows lab. A copied token was still active at the restored issuer. Polyloquy denied its old grant immediately. Operator logout invalidated the prior refresh and a fresh installation recovered the same history. Keep the issuer isolated during recovery. Linux deployment, host loss and installed cross-device recovery remain open.
+
 The [Windows native session rehearsal](ALPHA_PROGRESS.md#windows-native-session-with-keycloak-over-https-2026-12-15) verified HTTPS sign-in with Keycloak and PostgreSQL, Windows Credential Manager persistence, draft recovery, token rotation and immediate revocation. The server retired the disposable provider client after reopening its database. Synthetic factors were entered by a test driver. Installed system-browser authentication and production certificate trust remain open.
 
 Two Dart API processes using separate synthetic grants [recovered the same completed task through HTTPS](ALPHA_PROGRESS.md#two-dart-processes-through-loopback-https-2026-12-15) after both exited during execution and the server restarted. Repeating activation twice preserved one mock invocation. The packaged [loopback proxy](../packaging/linux/README.md#rehearse-the-native-api-over-https-on-one-host) requires explicit setup. That exercise used a synthetic issuer. Installed applications and Linux deployment remain separate acceptance gates.
 
-The new [combined backup commands](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database) capture a stopped agency and its workspace files in one encrypted archive. Windows verification covered 292 Node tests and recovery through the compiled server with a synthetic HTTPS issuer. Real identity-provider restoration, isolated Linux service operation and installed cross-device recovery remain open.
+The [workspace backup procedure](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database) remains available when identity data is managed separately.
 
 [The alpha ledger](ALPHA_PROGRESS.md) tracks the current Windows client, server, security, deployment and verification work. The [Windows 0.1.15 MSI](../packaging/windows/README.md#0115-windows-package-verification) passed fresh installation and removal, Start launch, protected ticket checks and empty Inbox navigation. The shared client supports version-checked group runs, historical authors and newest-first mailbox recovery. The updated server commits run controls atomically and reconciles interrupted cancellations without repeating work. The dated sections below retain earlier results.
 

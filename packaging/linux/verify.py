@@ -189,6 +189,8 @@ def read_members(raw):
                         content = stream.read()
                         if b"./workspace-backup.js" in content:
                             required.add("dist/server/workspace-backup.js")
+                        if b"./identity-backup.js" in content:
+                            required.add("dist/server/identity-backup.js")
                         sha256 = hashlib.sha256(content).hexdigest()
                     elif name in JSON_FILES:
                         if member.size > MAX_JSON_BYTES:

@@ -6,6 +6,8 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 ## Private alpha checkpoint, 2026-12-15
 
+[Coordinated identity recovery](ALPHA_PROGRESS.md#coordinated-keycloak-and-agency-recovery-2026-12-15) passed on an isolated Windows cluster using separate source and restore databases. The next operations gate is a clean isolated Linux installation, supervisor restart and recovery to a separate cluster with offline key custody. Verify device denial and provider session invalidation before allowing any client traffic.
+
 The [Keycloak and Windows session test](ALPHA_PROGRESS.md#windows-native-session-with-keycloak-over-https-2026-12-15) now connects the E1 provider checks to the E2 Flutter client. The next Windows gate requires a trusted private issuer and a full installed application relaunch after system-browser MFA. Keep phone and isolated Linux acceptance open.
 
 The [loopback HTTPS rehearsal](../packaging/linux/README.md#automated-windows-exercise) covers two signed test grants, Dart process exit during work, server restart, matching task recovery, device revocation and issuer outage. The packaged proxy stays disabled by default. Repeat recovery across two independently installed devices before assessing cross-device acceptance.

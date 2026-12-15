@@ -1,6 +1,6 @@
 # Encrypted agency backups
 
-Choose the recovery point before capture. Use [the stopped-server procedure](#coordinate-workspace-files-with-the-database) to include the room files written by approved actions. Use the online procedure below for database-only snapshots. Both use the same key custody and independent receipt checks. Keep an appropriate release and operator guide with each archived recovery point.
+To include Keycloak on local PostgreSQL, use [the identity recovery procedure](#recover-the-agency-and-its-identity-database-together). Choose the recovery point before capture. Use [the stopped-server procedure](#coordinate-workspace-files-with-the-database) to include the room files written by approved actions. Use the online procedure below for database-only snapshots. Both use the same key custody and independent receipt checks. Keep an appropriate release and operator guide with each archived recovery point.
 
 The operator can capture a bound agency while its server is running. SQLite's online backup includes committed WAL transactions. The capture command encrypts the snapshot for an operator-selected RSA certificate using OpenSSL CMS with AES-256-GCM and RSA-OAEP with SHA-256. Keep the private decryption key offline. [SQLite online backup](https://www.sqlite.org/backup.html) · [OpenSSL CMS](https://docs.openssl.org/3.5/man1/openssl-cms/)
 
@@ -49,6 +49,51 @@ node dist/server/agency-backup.js restore-with-files NEW_BACKUP_DIR/agency-with-
 The encrypted container holds the SQLite snapshot and an ordered inventory of room directories and regular files. It preserves empty directories, zero-length files and binary contents. Each file has a byte count and SHA-256 digest. Reads and writes use chunks of up to 1 MiB. The inventory allows 100,000 entries including the workspace root and directories, with paths up to 240 UTF-16 code units beneath a room. A missing root, unknown room ID, link, conflicting name, unsupported path or changed source fails capture. Keep writers stopped even though the command checks for changes. Review refused entries before choosing another recovery point.
 
 This is a content backup. It excludes alternate streams, extended attributes, timestamps, original ownership and access lists. Restore creates private files and directories. Verify permissions before handing them to the service account. Custom storage outside the standard workspace tree needs its own backup.
+
+## Recover the agency and its identity database together
+
+Use this mode for a stopped, dedicated deployment. It places a PostgreSQL custom dump, `forum.sqlite` and the standard workspaces tree inside one encrypted file. An identity archive requires the identity restore command. A database-only or workspace-only archive cannot stand in for it. The other two backup modes remain available.
+
+**Keep the issuer and agency inaccessible until you have invalidated the restored sessions and verified replacement access.** A database restore can bring back usable provider sessions, signing keys, old passwords and earlier MFA state. In the Windows rehearsal Keycloak still recognized a copied token while the restored agency rejected its grant. The agency rotates the epoch and revokes the copied devices before publication. It cannot invalidate a separate provider's sessions by itself.
+
+### Prepare the stopped services
+
+1. Keep an offline copy of the server and Keycloak versions, service configuration, trust material, database role provisioning, enrollment custody and required secrets. The archive includes sensitive database contents for every realm in the selected database, including master. It excludes host configuration, cluster roles, grants, certificate private keys held outside the database and external credential stores. Never share a database with unrelated tenants for this workflow.
+2. Use only an operator-controlled PostgreSQL 18 cluster with the matching client tools on the same trusted machine. The helper connects to `127.0.0.1` with TLS disabled. Require SCRAM in the loopback access rules, prevent untrusted local listeners and use a private encrypted volume. No remote endpoint or user-supplied connection string is accepted. Provision a dedicated database owner with no cluster privileges or role memberships. Keep its [libpq password file](https://www.postgresql.org/docs/18/libpq-pgpass.html) private, with mode 0600 on Linux or an equivalent Windows ACL. Use a specific entry for the deployment, role, database and port. No database password belongs in the JSON or command line.
+3. Stop the scheduler, agency, all Keycloak nodes and any other database or workspace writers. Disable automatic restarts, drain other database sessions and keep PostgreSQL running. The agency ownership lock spans the capture. Session and prepared-transaction checks at the database boundaries are point observations. The operator must maintain quiescence throughout.
+4. Use the TLS issuer and owner UUID from the trusted agency binding. The provider check looks for the enabled realm, the enabled owner with an OTP credential and the enabled `polyloquy-api` client. The schema was exercised with Keycloak 26.8.2 and PostgreSQL 18.6. Use that combination for the rehearsal. The PostgreSQL tools use a [custom database archive](https://www.postgresql.org/docs/18/app-pgdump.html). A [realm export](https://www.keycloak.org/server/importExport) omits some persisted provider state.
+5. Keep the connection file, tool directory and password file outside the agency tree. Supply canonical absolute local paths. Also allow space for the private plaintext PostgreSQL dump in scratch and in the restore destination, its copy inside the plaintext container, ciphertext and PostgreSQL data and WAL growth. Use the key custody and trusted receipt procedures above.
+
+An example capture configuration follows. Replace the sample deployment values with the exact operator-controlled binding.
+
+```json
+{
+  "version": 1,
+  "action": "capture",
+  "bin": "/usr/lib/postgresql/18/bin",
+  "port": 5432,
+  "database": "polyloquy_identity",
+  "user": "polyloquy_identity",
+  "passfile": "/srv/private/pgpass",
+  "issuer": "https://id.example/realms/private",
+  "subject": "03030303-0303-4303-8303-030303030303"
+}
+```
+
+```text
+node dist/server/agency-backup.js capture-with-identity DATA_DIR SCRATCH_PARENT RECIPIENT_CERT NEW_BACKUP_DIR ABSOLUTE_CAPTURE_JSON
+node dist/server/agency-backup.js restore-with-identity NEW_BACKUP_DIR/agency-with-identity.cms EXPECTED_SHA256 RECIPIENT_CERT PRIVATE_KEY AGENCY_ID SOURCE_EPOCH NEW_DATA_DIR ABSOLUTE_RESTORE_JSON
+```
+
+### Restore into isolation
+
+1. Validate the independently retained ciphertext SHA-256, recipient fingerprint, agency ID, epoch and source provenance. [PostgreSQL restore](https://www.postgresql.org/docs/18/app-pgrestore.html) executes database definitions from the backup. Only restore trusted snapshots from trusted database operators. A matching digest supplied by an untrusted sender is insufficient.
+2. Provision a fresh, empty database from `template0` owned by the dedicated role. Restrict its access to the isolated recovery operator. Set `action` to `restore-to-empty` in a separate configuration with the new database name and matching password-file entry. Retain the original issuer and subject. Use a new agency directory. Never point this procedure at an existing operational database.
+3. The restore verifies the envelope and its inventory, checks the original agency binding and revokes the copied grants. It refuses common signs of a populated target and uses one PostgreSQL transaction with no clean, create-database, ownership or privilege replay. Only after a successful provider readback does it publish the restored SQLite file. **The PostgreSQL commit and filesystem publication are separate.** A failed or interrupted restore can leave PostgreSQL committed or plaintext in private staging. Keep both services isolated, record the failure, review both destinations and retry using fresh ones. The tool never drops a database to undo a failure.
+4. With normal ingress blocked, start only the recovered provider against the new database. Check the exact issuer, owner, MFA binding, client profiles and keys. Invalidate restored login sessions, disable or retire copied installation clients and reconcile any lost or retired credentials against the current incident record. Rotate credentials where required. If a factor may be compromised, complete trusted local owner recovery before allowing sign-in. Verify the previous refresh token fails and no retired installation can sign in.
+5. Check the new agency epoch, revoke or review old pending work and verify the workspace and history. Enroll a fresh installation and require fresh MFA. Check that stale cursors and previous approval decisions cannot execute, and that repeated requests resolve to the original result without another invocation. Allow only one scheduler owner at cutover. Keep the original deployment stopped. Record remaining test gaps before any activation.
+
+The Windows exercise used a stopped API and forced stops of owned Keycloak processes, a synthetic owner and a temporary decryption key in a protected test directory. It restored to a second database in the same new cluster. It verified local grant denial before operator logout and rejection of an earlier refresh afterward. A separate lab tests provider client retirement. Linux service operation, host loss, production custody and signed installed clients remain open.
 
 ## Rehearse with disposable data
 

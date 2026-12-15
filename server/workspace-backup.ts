@@ -10,12 +10,13 @@ import { z } from 'zod';
 const chunkBytes = 1024 * 1024;
 const maxEntries = 100_000;
 const databaseName = 'forum.sqlite';
+const identityName = 'keycloak.dump';
 const workspace = 'workspaces';
 const uuid = z.uuid();
 const invalid = () => Error('Invalid workspace backup entry or changed source');
 type Kind = 'directory' | 'file';
 type Entry = { path: string; kind: Kind; stamp: string };
-export interface WorkspaceCounts { workspaceFiles: number; workspaceBytes: number }
+export interface WorkspaceCounts { workspaceFiles: number; workspaceBytes: number; identityBytes?: number }
 
 // The sealed SQLite container has its own format. It cannot be mistaken for
 // a standalone agency database by a database-only restore.
@@ -24,6 +25,7 @@ const schema = [
   'CREATE TABLE chunks (entry INTEGER NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (entry, part)) STRICT, WITHOUT ROWID',
 ];
 const format = 0x50515731; // PQW1
+const withIdentity = 0x50515732; // PQW2, mandatory private PostgreSQL member
 
 function validateComponent(name: string) {
   // The same archive must not acquire a different meaning after a change of OS.
@@ -91,16 +93,16 @@ function count(total: WorkspaceCounts, bytes: number) {
   if (!Number.isSafeInteger(total.workspaceBytes)) throw invalid();
 }
 
-export function packWorkspace(container: string, snapshot: string, source: string): WorkspaceCounts {
+export function packWorkspace(container: string, snapshot: string, source: string, identity?: string): WorkspaceCounts {
   const db = new DatabaseSync(container);
   try {
-    db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA application_id=' + format);
+    db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA application_id=' + (identity ? withIdentity : format));
     db.exec('BEGIN IMMEDIATE');
     for (const statement of schema) db.exec(statement);
     const addEntry = db.prepare('INSERT INTO entries VALUES (?,?,?,?,?)');
     const addChunk = db.prepare('INSERT INTO chunks VALUES (?,?,?)');
     const buffer = Buffer.allocUnsafe(chunkBytes);
-    const total = { workspaceFiles: 0, workspaceBytes: 0 };
+    const total: WorkspaceCounts = { workspaceFiles: 0, workspaceBytes: 0 };
     let seq = 0;
     function append(file: string, path: string, expected: string) {
       const digest = createHash('sha256');
@@ -120,12 +122,16 @@ export function packWorkspace(container: string, snapshot: string, source: strin
         if (stamp(fstatSync(fd, { bigint: true })) !== expected || stamp(fileInfo(file)) !== expected) throw invalid();
       } finally { closeSync(fd); }
       addEntry.run(seq++, path, 'file', size, digest.digest('hex'));
-      if (path !== databaseName) count(total, size);
+      if (path === identityName) {
+        if (!size) throw invalid();
+        total.identityBytes = size;
+      } else if (path !== databaseName) count(total, size);
     }
     const agency = new DatabaseSync(snapshot, { readOnly: true });
     try {
       const entries = inventory(source, agency);
       append(snapshot, databaseName, stamp(fileInfo(snapshot)));
+      if (identity) append(identity, identityName, stamp(fileInfo(identity)));
       for (const item of entries) {
         if (item.kind === 'directory') addEntry.run(seq++, item.path, item.kind, 0, '');
         else append(join(source, item.path), item.path, item.stamp);
@@ -198,17 +204,17 @@ export class WorkspaceStage {
 }
 
 export function unpackWorkspace(container: string, snapshot: string, stage: WorkspaceStage,
-  inspect: (db: DatabaseSync) => void): WorkspaceCounts {
+  inspect: (db: DatabaseSync) => void, identity?: string): WorkspaceCounts {
   const db = new DatabaseSync(container, { readOnly: true });
   try {
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
     const objects = db.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid LIMIT 3").all();
-    if (db.prepare('PRAGMA application_id').get()?.application_id !== format ||
+    if (db.prepare('PRAGMA application_id').get()?.application_id !== (identity ? withIdentity : format) ||
         objects.length !== schema.length || objects.some((r, i) => r.sql !== schema[i]) ||
         db.prepare('PRAGMA integrity_check(1)').get()?.integrity_check !== 'ok') throw invalid();
     const chunks = db.prepare('SELECT part, length(data) AS n, substr(data,1,?) AS data FROM chunks WHERE entry=? ORDER BY part');
     let consumed = 0;
-    const total = { workspaceFiles: 0, workspaceBytes: 0 };
+    const total: WorkspaceCounts = { workspaceFiles: 0, workspaceBytes: 0 };
     function extract(seq: number, fd: number, bytes: number, expected: string) {
       const hash = createHash('sha256');
       let size = 0, part = 0;
@@ -250,6 +256,14 @@ export function unpackWorkspace(container: string, snapshot: string, stage: Work
         const { path, kind, bytes, digest } = row;
         if (row.seq !== seq || typeof path !== 'string' || (kind !== 'file' && kind !== 'directory') ||
             typeof bytes !== 'number' || bytes < 0 || typeof digest !== 'string') throw invalid();
+        if (identity && seq === 1) {
+          if (path !== identityName || kind !== 'file' || !bytes) throw invalid();
+          const output = openSync(identity, 'r+');
+          try { extract(seq, output, bytes, digest); } finally { closeSync(output); }
+          total.identityBytes = bytes;
+          seq++;
+          continue;
+        }
         validate(path, kind);
         if (kind === 'file') {
           stage.add(path, fd => extract(seq, fd, bytes, digest));
@@ -260,7 +274,7 @@ export function unpackWorkspace(container: string, snapshot: string, stage: Work
         }
         seq++;
       }
-      if (seq < 2 || db.prepare('SELECT count(*) AS n FROM chunks').get()?.n !== consumed) throw invalid();
+      if (seq < (identity ? 3 : 2) || db.prepare('SELECT count(*) AS n FROM chunks').get()?.n !== consumed) throw invalid();
     } finally { agency.close(); }
     return total;
   } finally { db.close(); }

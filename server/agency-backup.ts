@@ -11,6 +11,7 @@ import { protectNewOperatorDirectory } from './enrollment-vault.js';
 import { inspectBoundSnapshot, inspectEpochResetTarget, resetSecurityEpoch } from './security.js';
 import { Store } from './storage.js';
 import { packWorkspace, unpackWorkspace, WorkspaceStage } from './workspace-backup.js';
+import { captureIdentity, identityConfig, restoreIdentity } from './identity-backup.js';
 
 function localPath(path: string) {
   const absolute = resolve(path);
@@ -167,8 +168,10 @@ function inspectSnapshot(path: string) {
 }
 
 export async function captureAgency(sourceDir: string, scratchParent: string, certificate: string, output: string,
-  withFiles = false) {
+  withFiles = false, identityPath?: string) {
   const source = canonical(join(sourceDir, 'forum.sqlite'), 'file');
+  if (identityPath !== undefined && !withFiles) throw Error('Identity capture requires workspace capture');
+  const identity = identityPath === undefined ? undefined : identityConfig(identityPath, 'capture', dirname(source));
   if (withFiles) {
     // Scratch plaintext, the recipient and the output must stay outside the
     // agency tree. In particular, do not capture the backup itself.
@@ -185,7 +188,7 @@ export async function captureAgency(sourceDir: string, scratchParent: string, ce
     const recipient = stageRecipient(certificate, work);
     destination = new BackupStage(createDestination(output), 'NEW_BACKUP_DIR');
     await protectNewOperatorDirectory(destination.directory);
-    const name = withFiles ? 'agency-with-files.cms' : 'agency.cms';
+    const name = identity ? 'agency-with-identity.cms' : withFiles ? 'agency-with-files.cms' : 'agency.cms';
     const partial = destination.createFile(name + '.partial');
     const snapshot = work.createFile('snapshot.sqlite', true);
     const payload = withFiles ? work.createFile('bundle.sqlite', true) : snapshot;
@@ -197,7 +200,9 @@ export async function captureAgency(sourceDir: string, scratchParent: string, ce
     try {
       await backup(db, snapshot);
       binding = inspectSnapshot(snapshot);
-      if (withFiles) counts = packWorkspace(payload, snapshot, dirname(source));
+      const dump = identity ? work.createFile('keycloak.dump') : undefined;
+      if (identity && dump) captureIdentity(identity, binding, dump);
+      if (withFiles) counts = packWorkspace(payload, snapshot, dirname(source), dump);
     } finally {
       if (owner) owner.close();
       else db.close();
@@ -216,10 +221,12 @@ export async function captureAgency(sourceDir: string, scratchParent: string, ce
 }
 
 export async function restoreAgency(archive: string, digest: string, certificate: string, privateKey: string,
-  agencyId: string, epoch: string, output: string, withFiles = false) {
+  agencyId: string, epoch: string, output: string, withFiles = false, identityPath?: string) {
   if (!/^[0-9a-f]{64}$/.test(digest)) throw Error('Supply the independently retained archive SHA-256');
   const source = canonical(archive, 'file');
   const key = canonical(privateKey, 'file');
+  if (identityPath !== undefined && !withFiles) throw Error('Identity restore requires workspace restore');
+  const identity = identityPath === undefined ? undefined : identityConfig(identityPath, 'restore-to-empty', resolve(output));
   const destination = new BackupStage(createDestination(output), 'NEW_DATA_DIR');
   try {
     await protectNewOperatorDirectory(destination.directory);
@@ -234,10 +241,11 @@ export async function restoreAgency(archive: string, digest: string, certificate
       '-inkey', key, '-in', encrypted, '-out', payload], true);
     if (process.platform !== 'win32') chmodSync(payload, 0o600);
     const guard = { expectedAgencyId: agencyId, expectedEpoch: epoch, confirmRevokeAll: true as const };
+    const dump = identity ? destination.createFile('keycloak.dump') : undefined;
     let counts;
     if (withFiles) {
       destination.workspace = new WorkspaceStage(destination.directory);
-      counts = unpackWorkspace(payload, snapshot, destination.workspace, db => inspectEpochResetTarget(db, guard));
+      counts = unpackWorkspace(payload, snapshot, destination.workspace, db => inspectEpochResetTarget(db, guard), dump);
     }
     inspectSnapshot(snapshot);
     const store = new Store(snapshot, true, db => { inspectEpochResetTarget(db, guard); });
@@ -250,6 +258,12 @@ export async function restoreAgency(archive: string, digest: string, certificate
     const binding = inspectSnapshot(snapshot);
     if (binding.id !== agencyId || binding.epoch !== next.epoch || binding.epoch === epoch) throw Error('Restored binding mismatch');
     syncFile(snapshot);
+    // No database restore until all archive, workspace and epoch checks pass.
+    // A committed PostgreSQL restore cannot be rolled back by SQLite publication.
+    if (identity && dump) {
+      destination.workspace!.finish();
+      restoreIdentity(identity, binding, dump);
+    }
     return destination.publish(snapshot, 'forum.sqlite', { agencyId, previousEpoch: epoch, epoch: next.epoch, ...counts });
   } catch (error) { return abortStages(error, destination); }
 }
@@ -258,19 +272,24 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   try {
     const [mode, ...args] = process.argv.slice(2);
     let receipt;
-    if ((mode === 'capture' || mode === 'capture-with-files') && args.length === 4)
+    if (mode === 'capture-with-identity' && args.length === 5)
+      receipt = await captureAgency(args[0]!, args[1]!, args[2]!, args[3]!, true, args[4]!);
+    else if (mode === 'restore-with-identity' && args.length === 8)
+      receipt = await restoreAgency(args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!, true, args[7]!);
+    else if ((mode === 'capture' || mode === 'capture-with-files') && args.length === 4)
       receipt = await captureAgency(args[0]!, args[1]!, args[2]!, args[3]!, mode === 'capture-with-files');
     else if ((mode === 'restore' || mode === 'restore-with-files') && args.length === 7)
       receipt = await restoreAgency(args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!, mode === 'restore-with-files');
-    else throw Error('Usage: agency-backup capture[-with-files] DATA_DIR SCRATCH_PARENT RECIPIENT_CERT NEW_BACKUP_DIR | restore[-with-files] ARCHIVE SHA256 RECIPIENT_CERT PRIVATE_KEY AGENCY_ID EPOCH NEW_DATA_DIR');
+    else throw Error('Usage: agency-backup capture[-with-files|-with-identity] DATA_DIR SCRATCH_PARENT RECIPIENT_CERT NEW_BACKUP_DIR [IDENTITY_JSON] | restore[-with-files|-with-identity] ARCHIVE SHA256 RECIPIENT_CERT PRIVATE_KEY AGENCY_ID EPOCH NEW_DATA_DIR [IDENTITY_JSON]');
     console.log(JSON.stringify(receipt));
   } catch (error) {
     // Filesystem/SQLite errors can contain local paths or values. Keep diagnostics bounded.
     if (error instanceof PublishedFileError) console.error(JSON.stringify({
       status: error.status, message: error.message, ...error.receipt,
     }));
-    else console.error(error instanceof Error && /^(Usage:|Cleanup incomplete in |Backup digest mismatch$|CMS operation failed$|Staged agency or epoch differs|Supply the independently retained)/.test(error.message)
+    else console.error(error instanceof Error && /^(Usage:|Cleanup incomplete in |Backup digest mismatch$|CMS operation failed$|Staged agency or epoch differs|Supply the independently retained|Identity database precondition)/.test(error.message)
       ? error.message : 'Agency backup operation failed. Check paths, private staging, database binding, recipient and OpenSSL.');
+    if (process.argv[2] === 'restore-with-identity') console.error('Keep both services offline. PostgreSQL may have committed. Inspect staging and use fresh destinations for another attempt.');
     process.exitCode = 1;
   }
 }

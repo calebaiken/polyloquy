@@ -88,3 +88,34 @@ Check each ignored `docs/local/keycloak-lab-*/report.json` for a passing result 
 Stop only the Java process belonging to this lab. Wait for the foreground launcher to finish, check `process.json` for a successful PostgreSQL stop and `postgres-status-after-stop.json` for exit 3. Check the listeners again. Record any forced Java stop separately. Keep test reports and private runtime data outside Git.
 
 Offline checks after building the server run with `python -I -S -B tests/windows_identity_staging_test.py` and `node --test tests/native-identity-lab.test.mjs`. The Flutter test is deliberately outside automatic test discovery. It drives the provider forms in a test process. It cannot establish installed browser handoff, real owner MFA, deployed certificate trust, iPhone use or Linux operations.
+
+## Coordinated PostgreSQL and agency recovery rehearsal
+
+Use only the protected disposable Windows fixture from the preceding HTTPS procedure. This additional test requires that the original lab has finished, PostgreSQL stopped successfully and the temporary issuer certificate is still valid. It requires the compact runtime manifest, a verified optimized Keycloak build from this lab, and the compiled agency. Use a new lab if provenance or the private ACL is uncertain. The script never starts the prior cluster.
+
+The generated Quarkus files change during the first Keycloak build. Immediately after the trusted original run, measure those four generated files and keep their digest separately. All other runtime files are checked against the detached compact inventory. A local measurement alone cannot establish vendor authenticity. Use an independently retained build digest on subsequent runs.
+
+```powershell
+$lab = '<absolute stopped fixture directory>'
+$env:POLYLOQUY_RUNTIME_SHA256 = '<original compact receipt digest>'
+node scripts/support/identity-cluster.mjs --measure $lab
+```
+
+Confirm that the private directory still has only the original user and SYSTEM with inheritable full control. Keep both ports free, require 1,536 MiB available commit, 1,024 MiB physical headroom and 420 MiB free disk, then use a dedicated PowerShell process at the project root.
+
+```powershell
+$env:POLYLOQUY_KEYCLOAK_BUILD_SHA256 = '<separately retained generated build digest>'
+$env:NODE_EXTRA_CA_CERTS = Join-Path $lab 'issuer.crt'
+$os = Get-CimInstance Win32_OperatingSystem -Property FreeVirtualMemory,FreePhysicalMemory
+if ($os.FreeVirtualMemory -lt 1572864 -or $os.FreePhysicalMemory -lt 1048576) { throw 'Insufficient headroom' }
+node --max-old-space-size=128 --v8-pool-size=1 scripts/verify-keycloak.mjs --postgres-https-recovery (Join-Path $lab 'bootstrap.json')
+if ($LASTEXITCODE) { throw 'Review the private cluster and redacted report before retrying' }
+```
+
+The launcher uses only the fixture's synthetic credentials and temporary TLS material. It creates a separate private `dr-*` directory, a fresh cluster with two databases, a temporary backup recipient and a paired archive. Generated test keys remain with the lab and provide no offline custody assurance. The active issuer moves from source to restored database and back for fixture cleanup. Each transition forcibly stops the owned Java child. Check the HTTP and SQL realm removal results, PostgreSQL fast stop 0 and final status 3, and confirm no remaining owned processes or listeners. The [operator procedure](ENCRYPTED_AGENCY_BACKUP.md#recover-the-agency-and-its-identity-database-together) describes required manual isolation and retirement work. No external ingress, real administrator account or production service is needed.
+
+Run the independent Windows verifier against the original, trusted, small test fixture after shutdown. Retain the archive digest from the capture step separately. The verifier reads the CMS payload into memory, checks the PostgreSQL table inventory with the pinned `pg_restore`, and compares agency tables, device grants, epoch and approved file bytes without activating either service. It refuses larger files and is specific to this synthetic test.
+
+```powershell
+python -I -S -B scripts/inspect-identity-recovery.py $lab '<absolute path to this rehearsal report.json>' $env:POLYLOQUY_RUNTIME_SHA256 '<retained CMS SHA-256>'
+```
