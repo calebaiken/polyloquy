@@ -3,7 +3,7 @@ import { mkdirSync, openSync, closeSync, lstatSync, readFileSync, realpathSync, 
 import { dirname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
-import type { AuditEvent, Job, Run } from '../shared/types.js';
+import type { Approval, AuditEvent, Job, Run } from '../shared/types.js';
 
 export type Table = 'rooms' | 'threads' | 'messages' | 'runs' | 'jobs' | 'snapshots' | 'usage' | 'artifacts' | 'approvals' | 'models' | 'requests' | 'settings' | 'agents' | 'communications' | 'deliveries' | 'agent_tasks';
 const tables: Table[] = ['rooms','threads','runs','messages','jobs','snapshots','usage','artifacts','approvals','models','requests','settings'];
@@ -137,6 +137,38 @@ export class Store {
   schedulableRuns(): Run[] {
     return this.readRows<Run>(`SELECT data FROM runs
       WHERE json_extract(data,'$.state') IN ('queued','running','waiting_approval') ORDER BY rowid`);
+  }
+  approvalsInFlight(): Approval[] {
+    return this.readRows<Approval>(`SELECT data FROM approvals
+      WHERE json_extract(data,'$.state')='approved' ORDER BY rowid`);
+  }
+  jobsNeedingRecovery(): Job[] {
+    // Cancellation can commit just before the aborted provider settles. A
+    // zero-price invocation still needs a usage record. Older jobs may lack
+    // the attempt marker even though their usage rows were already written.
+    return this.readRows<Job>(`SELECT data FROM jobs j
+      WHERE json_extract(data,'$.state')='running' OR (
+        json_extract(data,'$.state')='cancelled'
+        AND json_extract(data,'$.attempts') > 0
+        AND json_extract(data,'$.accountedAttempt') IS NOT json_extract(data,'$.attempts')
+        AND json_extract(data,'$.attempts') > (
+          SELECT count(*) FROM usage u
+          WHERE u.run_id=j.run_id AND json_extract(u.data,'$.jobId')=j.id
+        )
+      ) ORDER BY rowid`);
+  }
+  runsNeedingRecovery(): Run[] {
+    // Scan the child tables once, instead of fetching all jobs and approvals
+    // for each historical failure. Keep insertion order for replay.
+    return this.readRows<Run>(`SELECT data FROM runs
+      WHERE json_extract(data,'$.state') IN ('queued','running') OR (
+        json_extract(data,'$.state') IN ('blocked','failed','cancelled')
+        AND id IN (
+          SELECT run_id FROM jobs WHERE json_extract(data,'$.state') IN ('queued','waiting_approval','interrupted')
+          UNION ALL
+          SELECT run_id FROM approvals WHERE json_extract(data,'$.state')='pending'
+        )
+      ) ORDER BY rowid`);
   }
   put<T extends Entity>(table: Table, entity: T): T {
     if (table === 'snapshots' && this.get(table, entity.id)) throw new Error('Context snapshots are immutable');

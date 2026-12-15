@@ -56,3 +56,122 @@ test('recovery after usage settlement preserves the existing attempt record with
     await new Promise(r=>setTimeout(r,100));assert.equal(calls,0);
   }finally{await recovery?.stop();if(reopened)reopened.close();else{await engine.stop();try{f.store.close();}catch{/* Already closed for restart. */}}f.clean();}
 });
+
+function controlFixture() {
+  const f = createStore();
+  const broker = new ToolBroker(f.store, join(f.root, 'tools'));
+  const engine = new Engine(f.store, f.registry, broker);
+  const run = engine.create(f.thread.id, {
+    mode: 'panel', requestKey: randomUUID(), prompt: 'A local test request',
+    participants: [{ id: 'author', label: 'Author', role: 'Writer', modelId: 'mock-alpha' }],
+  }, false);
+  const job = f.store.list<Job>('jobs', { runId: run.id })[0]!;
+  return { ...f, engine, broker, run, job, close() { f.store.close(); f.clean(); } };
+}
+
+test('failed cancellation rolls back work, approval, run and events before aborting a provider', () => {
+  const f = controlFixture();
+  try {
+    const approval = f.broker.request(f.run, 'artifact.create', { name: 'test', content: 'passive' });
+    const controller = new AbortController();
+    f.engine.active.set(f.job.id, controller);
+    const cursor = f.store.cursor();
+    const published: string[] = [];
+    f.store.events.on('event', event => published.push(event.type));
+    f.store.db.exec("CREATE TEMP TRIGGER abort_cancel BEFORE UPDATE ON approvals BEGIN SELECT RAISE(ABORT, 'cancel fault'); END");
+    assert.throws(() => f.engine.control(f.run.id, 'cancel'), /cancel fault/);
+    assert.deepEqual(f.store.get('runs', f.run.id), f.run);
+    assert.deepEqual(f.store.get('jobs', f.job.id), f.job);
+    assert.deepEqual(f.store.get('approvals', approval.id), approval);
+    assert.equal(f.store.cursor(), cursor);
+    assert.deepEqual(published, []);
+    assert.equal(controller.signal.aborted, false);
+    f.store.db.exec('DROP TRIGGER abort_cancel');
+    const observed: string[] = [];
+    f.store.events.on('event', event => {
+      if (event.type === 'run.updated') observed.push(f.store.require<Job>('jobs', f.job.id).state);
+    });
+    assert.equal(f.engine.control(f.run.id, 'cancel').state, 'cancelled');
+    assert.deepEqual(observed, ['cancelled']);
+    assert.equal(controller.signal.aborted, true);
+  } finally { f.close(); }
+});
+
+test('failed resume keeps interrupted jobs frozen until the owner can retry', () => {
+  const f = controlFixture();
+  try {
+    f.store.put('jobs', { ...f.job, state: 'interrupted' });
+    f.store.put('runs', { ...f.run, state: 'interrupted' });
+    const cursor = f.store.cursor();
+    f.store.db.exec("CREATE TEMP TRIGGER abort_resume BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT, 'resume fault'); END");
+    assert.throws(() => f.engine.control(f.run.id, 'resume'), /resume fault/);
+    assert.equal(f.store.require<Job>('jobs', f.job.id).state, 'interrupted');
+    assert.equal(f.store.require<Run>('runs', f.run.id).state, 'interrupted');
+    assert.equal(f.store.cursor(), cursor);
+    assert.equal(f.engine.active.size, 0);
+  } finally { f.close(); }
+});
+
+test('startup settles an invocation cancelled just before process loss exactly once, including zero cost', () => {
+  for (const reservedUsd of [0, 0.012]) {
+    const f = controlFixture();
+    try {
+      f.store.put('runs', { ...f.run, state: 'cancelled', invocations: 1, reservedUsd });
+      f.store.put('jobs', { ...f.job, state: 'cancelled', attempts: 1, reservedUsd });
+      f.engine.recover();
+      const cursor = f.store.cursor();
+      f.engine.recover();
+      const saved = f.store.require<Run>('runs', f.run.id);
+      assert.equal(saved.state, 'cancelled');
+      assert.equal(saved.spentUsd, reservedUsd);
+      assert.equal(saved.reservedUsd, 0);
+      assert.equal(saved.invocations, 1);
+      const usage = f.store.list<UsageRecord>('usage', {runId: f.run.id});
+      assert.equal(usage.length, 1);
+      assert.equal(usage[0]?.estimated, true);
+      assert.equal(usage[0]?.costUsd, reservedUsd);
+      assert.equal(f.store.require<Job>('jobs', f.job.id).state, 'cancelled');
+      assert.equal(f.store.cursor(), cursor);
+    } finally { f.close(); }
+  }
+});
+
+test('an older cancelled job with existing usage and no attempt marker is not charged again', () => {
+  const f = controlFixture();
+  try {
+    f.store.put('runs', { ...f.run, state: 'cancelled', invocations: 1, spentUsd: 0.012 });
+    f.store.put('jobs', { ...f.job, state: 'cancelled', attempts: 1 });
+    const usage: UsageRecord = {
+      id: randomUUID(), runId: f.run.id, jobId: f.job.id, modelId: 'mock-alpha',
+      inputTokens: 10000, outputTokens: 2000, costUsd: 0.012, estimated: false,
+      createdAt: new Date().toISOString(),
+    };
+    f.store.put('usage', usage);
+    const cursor = f.store.cursor();
+    f.engine.recover();
+    assert.deepEqual(f.store.list('usage'), [usage]);
+    assert.equal(f.store.require<Run>('runs', f.run.id).spentUsd, 0.012);
+    assert.equal(f.store.cursor(), cursor);
+  } finally { f.close(); }
+});
+
+test('startup skips settled history and still repairs an orphan pending approval', t => {
+  const f = controlFixture();
+  try {
+    const approval = f.broker.request(f.run, 'artifact.create', { name: 'test', content: 'passive' });
+    f.store.put('jobs', { ...f.job, state: 'cancelled' });
+    f.store.put('runs', { ...f.run, state: 'cancelled' });
+    for (let i = 0; i < 40; i++) {
+      const id = randomUUID();
+      f.store.put('runs', { ...f.run, id, state: 'failed' });
+      f.store.put('jobs', { ...f.job, id: randomUUID(), runId: id, state: 'failed' });
+    }
+    const reads = t.mock.method(f.store, 'list');
+    f.engine.recover();
+    assert.equal(f.store.require<{state:string}>('approvals', approval.id).state, 'denied');
+    assert.ok(reads.mock.callCount() <= 2, 'only the damaged run needs scoped job and approval reads');
+    reads.mock.resetCalls();
+    f.engine.recover();
+    assert.equal(reads.mock.callCount(), 0);
+  } finally { f.close(); }
+});

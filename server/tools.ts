@@ -92,7 +92,7 @@ export class ToolBroker {
     this.store.put('approvals',approval); this.store.event('approval.updated',approval,scope); return approval;
   }
   recover() {
-    for (const a of this.store.list<Approval>('approvals')) if (a.state==='approved') {
+    for (const a of this.store.approvalsInFlight()) {
       a.state='denied';a.result='Server interrupted during approved action; outcome uncertain. Inspect filesystem before creating a new request.';this.store.put('approvals',a);
       this.store.event('approval.updated',a,{roomId:a.roomId,runId:a.runId});
     }

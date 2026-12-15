@@ -43,14 +43,15 @@ export class Engine {
   recover() {
     this.broker.recover();
     this.store.tx(()=>{
-      for (const job of this.store.list<Job>('jobs')) if (job.state==='running') {
+      for (const job of this.store.jobsNeedingRecovery()) {
         const run=this.store.require<Run>('runs',job.runId);
         const model=run.models.find(m=>m.id===run.participants.find(p=>p.id===job.participantId)?.modelId)!;
         // Preserve uncertain crash cost as an attributed estimate before a new attempt can reserve again.
         if(job.accountedAttempt!==job.attempts)this.account(run,job,model,undefined,0,0);
+        if (job.state === 'cancelled') continue;
         job.state='interrupted';job.error='Server stopped during provider invocation; outcome and usage may be uncertain.';this.putJob(run, job); if(job.messageId){const m=this.store.require<Message>('messages',job.messageId);m.status='interrupted';this.putMessage(m);}
       }
-      for (const run of this.store.list<Run>('runs')) {
+      for (const run of this.store.runsNeedingRecovery()) {
         if (['running','queued'].includes(run.state)) { run.state='interrupted';run.blocker='Restart detected. Review partial results and reserved usage before explicitly resuming.'; this.putRun(run); }
         else if (['blocked','failed','cancelled'].includes(run.state)) this.closePendingWork(run,run.blocker??`Run ${run.state}`,run.state);
       }
@@ -152,21 +153,51 @@ export class Engine {
     }
     if(run.mode==='debate')this.job(run,run.participants.at(-1)!,'verdict',rounds,'Conclude the debate using cited evidence from the discussion. State agreement, unresolved disagreements, and verification needs.',previous);
   }
-  control(id:string,action:'pause'|'resume'|'cancel'):Run {
-    const run=this.store.require<Run>('runs',id);
-    if(action==='cancel'){
-      if(terminal.has(run.state)&&run.state!=='interrupted')throw new DomainError(409,'Run is already terminal');
-      run.state='cancelled';run.blocker='Cancelled by user';this.putRun(run);
-      for(const job of this.jobs(run.id))if(!['completed','failed','cancelled'].includes(job.state)){job.state='cancelled';this.putJob(run, job);this.active.get(job.id)?.abort();if(job.messageId){const m=this.store.require<Message>('messages',job.messageId);if(m.status==='streaming'){m.status='interrupted';this.putMessage(m);}}}
-      for(const a of this.store.list<Approval>('approvals',{runId:run.id}))if(a.state==='pending'){a.state='denied';a.result='Run cancelled';this.store.put('approvals',a);this.store.event('approval.updated',a,{roomId:run.roomId,runId:run.id});}
-    } else if(action==='pause'){
-      if(!['queued','running','waiting_approval'].includes(run.state))throw new DomainError(409,'Run cannot be paused');run.state='paused';this.putRun(run);
-    } else {
-      if(!['paused','interrupted','waiting_approval'].includes(run.state))throw new DomainError(409,'Run cannot be resumed');
-      for(const job of this.jobs(id))if(job.state==='interrupted'){job.state='queued';job.messageId=undefined;job.error=undefined;this.putJob(run, job);}
-      run.state='queued';run.blocker=undefined;this.putRun(run);this.tick();
-    }
-    return this.store.require('runs',id);
+  control(id: string, action: 'pause' | 'resume' | 'cancel'): Run {
+    const abortAfterCommit: AbortController[] = [];
+    this.store.tx(() => {
+      const run = this.store.require<Run>('runs', id);
+      if (action === 'cancel') {
+        if (terminal.has(run.state) && run.state !== 'interrupted') throw new DomainError(409, 'Run is already terminal');
+        run.state = 'cancelled';
+        run.blocker = 'Cancelled by user';
+        this.putRun(run);
+        for (const job of this.jobs(id)) {
+          if (['completed', 'failed', 'cancelled'].includes(job.state)) continue;
+          job.state = 'cancelled';
+          this.putJob(run, job);
+          const controller = this.active.get(job.id);
+          if (controller) abortAfterCommit.push(controller);
+          if (!job.messageId) continue;
+          const message = this.store.require<Message>('messages', job.messageId);
+          if (message.status === 'streaming') {
+            message.status = 'interrupted';
+            this.putMessage(message);
+          }
+        }
+        this.denyPendingApprovals(run, 'Run cancelled');
+      } else if (action === 'pause') {
+        if (!['queued', 'running', 'waiting_approval'].includes(run.state)) throw new DomainError(409, 'Run cannot be paused');
+        run.state = 'paused';
+        this.putRun(run);
+      } else {
+        if (!['paused', 'interrupted', 'waiting_approval'].includes(run.state)) throw new DomainError(409, 'Run cannot be resumed');
+        for (const job of this.jobs(id)) {
+          if (job.state !== 'interrupted') continue;
+          job.state = 'queued';
+          job.messageId = undefined;
+          job.error = undefined;
+          this.putJob(run, job);
+        }
+        run.state = 'queued';
+        run.blocker = undefined;
+        this.putRun(run);
+      }
+    });
+    // A failed storage write must never cancel or start an external invocation.
+    for (const controller of abortAfterCommit) controller.abort();
+    if (action === 'resume') this.tick();
+    return this.store.require('runs', id);
   }
   private jobs(id:string){return this.store.list<Job>('jobs',{runId:id});}
   tick() {
@@ -232,8 +263,11 @@ export class Engine {
     for(const job of this.jobs(run.id))if(closeStates.includes(job.state)){
       job.state=interrupted?'interrupted':'cancelled';job.error=reason;this.putJob(run, job);
     }
-    if(!interrupted)for(const approval of this.store.list<Approval>('approvals',{runId:run.id}))if(approval.state==='pending'){
-      approval.state='denied';approval.result=`Run ${state}: ${reason}. This pending action was not executed.`;
+    if (!interrupted) this.denyPendingApprovals(run, `Run ${state}: ${reason}. This pending action was not executed.`);
+  }
+  private denyPendingApprovals(run: Run, reason: string) {
+    for(const approval of this.store.list<Approval>('approvals',{runId:run.id}))if(approval.state==='pending'){
+      approval.state='denied';approval.result=reason;
       this.store.put('approvals',approval);this.store.event('approval.updated',approval,{roomId:run.roomId,runId:run.id});
     }
   }
