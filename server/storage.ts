@@ -138,6 +138,25 @@ export class Store {
     return this.readRows<Run>(`SELECT data FROM runs
       WHERE json_extract(data,'$.state') IN ('queued','running','waiting_approval') ORDER BY rowid`);
   }
+  putRun(run: Run) {
+    this.tx(() => {
+      run.updatedAt = new Date().toISOString();
+      this.put('runs', run);
+      this.event('run.updated', run, {roomId: run.roomId, runId: run.id});
+    });
+  }
+  interruptRestoredRuns() {
+    // A backup may precede a later decision, tool effect or billed continuation.
+    // Paused runs also accept tool decisions. Keep all jobs and exact actions
+    // intact for restart accounting and explicit owner review.
+    const runs = this.readRows<Run>(`SELECT data FROM runs
+      WHERE json_extract(data,'$.state') IN ('queued','running','waiting_approval','paused') ORDER BY rowid`);
+    for (const run of runs) {
+      run.state = 'interrupted';
+      run.blocker = 'Restored from backup. Check later usage and tool effects before resuming.';
+      this.putRun(run);
+    }
+  }
   approvalsInFlight(): Approval[] {
     return this.readRows<Approval>(`SELECT data FROM approvals
       WHERE json_extract(data,'$.state')='approved' ORDER BY rowid`);

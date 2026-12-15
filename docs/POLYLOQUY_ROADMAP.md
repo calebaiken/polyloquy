@@ -6,6 +6,8 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 ## Private alpha checkpoint, 2026-12-15
 
+[Guarded recovery](ENCRYPTED_AGENCY_BACKUP.md#review-unfinished-work-after-restore) now requires owner review of interrupted work before any continuation. The Windows rehearsals covered a pending inbox write, two completed tool decisions and a response in progress. Repeat the cutover against an isolated Linux supervisor and verify both restored clients converge before resuming work.
+
 [Coordinated identity recovery](ALPHA_PROGRESS.md#coordinated-keycloak-and-agency-recovery-2026-12-15) passed on an isolated Windows cluster using separate source and restore databases. The next operations gate is a clean isolated Linux installation, supervisor restart and recovery to a separate cluster with offline key custody. Verify device denial and provider session invalidation before allowing any client traffic.
 
 The [Keycloak and Windows session test](ALPHA_PROGRESS.md#windows-native-session-with-keycloak-over-https-2026-12-15) now connects the E1 provider checks to the E2 Flutter client. The next Windows gate requires a trusted private issuer and a full installed application relaunch after system-browser MFA. Keep phone and isolated Linux acceptance open.

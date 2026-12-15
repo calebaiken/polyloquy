@@ -12,6 +12,18 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Unfinished work after restore, 2026-12-15
+
+A snapshot taken between a committed tool decision and the next scheduler tick could start a second model call on restore. With one accepted and one declined tool action, the original completed both continuations after capture. The restored process made two more calls in the failing test. All providers in this rehearsal were deterministic mocks.
+
+Guarded restores now interrupt runnable, paused and approval-waiting work in the epoch transaction. A single store operation commits each run update with its replay event. A forced failure in the final epoch audit left the original grants, runs and cursor intact and published no events. Ordinary grant rotation retains current work.
+
+- The regression now measures zero calls on restore or request replay. Explicitly resuming one decided run made one call. A pending action required a fresh decision. The Windows production build, 21 focused tests and all 296 Node tests passed with no skips.
+- The [sealed recovery rehearsal](../scripts/verify-sealed-recovery.mjs) ran separate compiled server processes with a synthetic HTTPS issuer. A replacement device saw the same interrupted task after replaying delivery and activation. Approval before resume returned 409. Cancellation retained one invocation and no file write. The completed room kept its exact file, history and usage.
+- The [interruption rehearsal](../scripts/verify-restore-interruption.mjs) used the compiled guarded operator on a separate SQLite snapshot. The original finished both jobs and wrote one file after capture. Two restored scheduler starts and four resubmissions produced zero calls and zero writes. The partial response and one estimated charge survived both starts.
+
+Repeat these checks under the isolated Linux supervisor with a separately provisioned provider. Inspect external usage before a manual resume. The snapshot cannot establish the fate of work after capture. Full installed Windows browser MFA, physical iPhone and Linux acceptance remain open.
+
 ### Coordinated Keycloak and agency recovery, 2026-12-15
 
 The [backup operator](ENCRYPTED_AGENCY_BACKUP.md#recover-the-agency-and-its-identity-database-together) now supports a single sealed recovery point for the stopped SQLite agency, its room files and the dedicated PostgreSQL identity database. The identity format requires a matching restore command. The CLI checks offline status, restricted database ownership, the TLS issuer, owner UUID, OTP credential and API client. Restore requires a separate empty database, rotates the epoch and revokes copied grants. Keep both services isolated until a trusted operator invalidates restored provider sessions and reconciles clients. PostgreSQL commit and final filesystem publication remain separate failure boundaries.

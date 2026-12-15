@@ -2,6 +2,8 @@
 
 Updated 2026-12-15 (America/New_York).
 
+The [restore regression](ALPHA_PROGRESS.md#unfinished-work-after-restore-2026-12-15) reproduced two extra model calls after a backup captured tool decisions. Guarded restores now interrupt unfinished work until review. The Windows build and all 296 Node tests passed. Compiled recovery checks verified pending inbox tasks, partial replies, uncertain usage and replay without another mock call. Keep the original scheduler stopped at cutover.
+
 The [coordinated identity recovery test](ALPHA_PROGRESS.md#coordinated-keycloak-and-agency-recovery-2026-12-15) restored a dedicated Keycloak database, agency and approved room file from one sealed archive in a Windows lab. A copied token was still active at the restored issuer. Polyloquy denied its old grant immediately. Operator logout invalidated the prior refresh and a fresh installation recovered the same history. Keep the issuer isolated during recovery. Linux deployment, host loss and installed cross-device recovery remain open.
 
 The [Windows native session rehearsal](ALPHA_PROGRESS.md#windows-native-session-with-keycloak-over-https-2026-12-15) verified HTTPS sign-in with Keycloak and PostgreSQL, Windows Credential Manager persistence, draft recovery, token rotation and immediate revocation. The server retired the disposable provider client after reopening its database. Synthetic factors were entered by a test driver. Installed system-browser authentication and production certificate trust remain open.

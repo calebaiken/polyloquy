@@ -117,6 +117,9 @@ export function resetSecurityEpoch(store:Store, guard?: EpochResetGuard):AgencyI
       store.db.prepare('UPDATE security_devices SET data=? WHERE id=?').run(JSON.stringify(device),device.id);
       enqueueDeviceCleanup(store,device,identity);
     }
+    // Only a guarded restore rewinds the agency. Ordinary grant rotation and
+    // owner MFA recovery operate on the current state.
+    if (guard !== undefined) store.interruptRestoredRuns();
     store.event('security.epoch_reset',{agencyId:identity.id,epoch:next.epoch});return next;
   });
 }

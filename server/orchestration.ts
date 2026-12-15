@@ -52,13 +52,12 @@ export class Engine {
         job.state='interrupted';job.error='Server stopped during provider invocation; outcome and usage may be uncertain.';this.putJob(run, job); if(job.messageId){const m=this.store.require<Message>('messages',job.messageId);m.status='interrupted';this.putMessage(m);}
       }
       for (const run of this.store.runsNeedingRecovery()) {
-        if (['running','queued'].includes(run.state)) { run.state='interrupted';run.blocker='Restart detected. Review partial results and reserved usage before explicitly resuming.'; this.putRun(run); }
+        if (['running','queued'].includes(run.state)) { run.state='interrupted';run.blocker='Restart detected. Review partial results and reserved usage before explicitly resuming.'; this.store.putRun(run); }
         else if (['blocked','failed','cancelled'].includes(run.state)) this.closePendingWork(run,run.blocker??`Run ${run.state}`,run.state);
       }
     });
   }
   async stop() { this.stopping=true; if(this.timer)clearInterval(this.timer); for(const ac of this.active.values())ac.abort(); for(let n=0;this.active.size&&n<200;n++)await new Promise(r=>setTimeout(r,10)); }
-  private putRun(run:Run) { run.updatedAt=now();this.store.put('runs',run);this.store.event('run.updated',run,{roomId:run.roomId,runId:run.id}); }
   private putJob(run: Run, job: Job) {
     if (job.runId !== run.id) throw new Error('Job does not belong to run');
     this.store.put('jobs', job);
@@ -98,7 +97,7 @@ export class Engine {
       this.store.put('runs',run);
       const prompt:Message={id:run.promptMessageId,roomId:thread.roomId,threadId,origin:'user',kind:'message',content:input.prompt,references:[],status:'complete',createdAt:now(),...(input.images?.length?{images:input.images}:{})};this.putMessage(prompt);
       this.store.put('requests',{id:input.requestKey,fingerprint,runId:run.id});
-      this.plan(run); this.putRun(run);
+      this.plan(run); this.store.putRun(run);
     }); if(schedule)this.tick(); return this.store.require('runs',run.id);
   }
   private job(run:Run,p:Participant,phase:Job['phase'],round:number,instruction:string,dependsOn:string[]=[],depth=0,replyTo=run.promptMessageId,ancestors:string[]=[]):Job {
@@ -161,7 +160,7 @@ export class Engine {
         if (terminal.has(run.state) && run.state !== 'interrupted') throw new DomainError(409, 'Run is already terminal');
         run.state = 'cancelled';
         run.blocker = 'Cancelled by user';
-        this.putRun(run);
+        this.store.putRun(run);
         for (const job of this.jobs(id)) {
           if (['completed', 'failed', 'cancelled'].includes(job.state)) continue;
           job.state = 'cancelled';
@@ -179,7 +178,7 @@ export class Engine {
       } else if (action === 'pause') {
         if (!['queued', 'running', 'waiting_approval'].includes(run.state)) throw new DomainError(409, 'Run cannot be paused');
         run.state = 'paused';
-        this.putRun(run);
+        this.store.putRun(run);
       } else {
         if (!['paused', 'interrupted', 'waiting_approval'].includes(run.state)) throw new DomainError(409, 'Run cannot be resumed');
         for (const job of this.jobs(id)) {
@@ -191,7 +190,7 @@ export class Engine {
         }
         run.state = 'queued';
         run.blocker = undefined;
-        this.putRun(run);
+        this.store.putRun(run);
       }
     });
     // A failed storage write must never cancel or start an external invocation.
@@ -215,7 +214,7 @@ export class Engine {
       if(jobs.every(j=>j.state==='completed')){
         const pending=this.store.list<Approval>('approvals',{runId:run.id}).some(a=>a.state==='pending');
         const state=pending?'waiting_approval':'completed';
-        if(run.state!==state){run.state=state;run.blocker=undefined;this.putRun(run);}continue;
+        if(run.state!==state){run.state=state;run.blocker=undefined;this.store.putRun(run);}continue;
       }
       if(jobs.some(j=>j.state==='failed')){this.block(run,'A required job failed. Inspect its sanitized error and evidence.','failed');continue;}
       if(jobs.some(j=>j.state==='interrupted')){this.block(run,'Interrupted invocation requires explicit resume.','interrupted');continue;}
@@ -246,13 +245,13 @@ export class Engine {
         const waiting = latest.some(j => j.state === 'waiting_approval') &&
           !latest.some(j => j.state === 'running' || j.state === 'queued');
         const state = waiting ? 'waiting_approval' : runActive ? 'running' : 'queued';
-        if(current.state!==state){current.state=state;this.putRun(current);}
+        if(current.state!==state){current.state=state;this.store.putRun(current);}
       }
     }
   }
   private block(run:Run,reason:string,state:Run['state']='blocked') {
     this.store.tx(()=>{
-      run.state=state;run.blocker=reason;this.putRun(run);
+      run.state=state;run.blocker=reason;this.store.putRun(run);
       this.closePendingWork(run,reason,state);
     });
   }
@@ -321,7 +320,7 @@ export class Engine {
     job.state='running';job.attempts++;job.reservedUsd=estimate;
     run.invocations++;run.reservedUsd+=estimate;run.state='running';
     const message:Message={id:uid(),roomId:run.roomId,threadId:run.threadId,runId:run.id,jobId:job.id,origin:'agent',participantId:p.id,modelId:model.id,...(p.agentId?{agentId:p.agentId,agentVersion:p.agentVersion}:{}),kind:job.phase==='worker'?'task_result':job.phase==='plan'?'task_request':['synthesis','verdict'].includes(job.phase)?'synthesis':'message',content:'',replyTo:job.replyTo,references:snapshot.messageIds,status:'streaming',createdAt:now()};job.messageId=message.id;
-    this.store.tx(()=>{this.putRun(run);this.putJob(run, job);this.putMessage(message);});
+    this.store.tx(()=>{this.store.putRun(run);this.putJob(run, job);this.putMessage(message);});
     const timeout=setTimeout(()=>ac.abort(new Error('Invocation timeout')),run.limits.timeoutMs);timeout.unref();
     let accounted=false;let removeAbort=()=>{};let lastStreamWrite=0;
     try {
@@ -361,7 +360,7 @@ export class Engine {
       if(!accounted)this.account(run,job,model,undefined,inputEstimate,message.content.length);
       message.status='interrupted';this.putMessage(message);
       if(run.state==='cancelled'){job.state='cancelled';}
-      else if(this.stopping && (run.state === 'interrupted' || !terminal.has(run.state))){job.state='interrupted';job.error='Server stopped during invocation';run.state='interrupted';run.blocker=job.error;this.putRun(run);}
+      else if(this.stopping && (run.state === 'interrupted' || !terminal.has(run.state))){job.state='interrupted';job.error='Server stopped during invocation';run.state='interrupted';run.blocker=job.error;this.store.putRun(run);}
       else {
         const failure=error as {retryable?:boolean;code?:string};
         const retryable=failure.retryable===true&&!ac.signal.aborted&&!terminal.has(run.state);
@@ -377,6 +376,6 @@ export class Engine {
     const costUsd=usage&&model.pricing?(inputTokens*model.pricing.inputPerMillion+outputTokens*model.pricing.outputPerMillion)/1e6:job.reservedUsd;
     const record:UsageRecord={id:uid(),runId:run.id,jobId:job.id,modelId:model.id,inputTokens,outputTokens,costUsd,estimated:!usage,createdAt:now()};
     run.reservedUsd=Math.max(0,run.reservedUsd-job.reservedUsd);run.spentUsd+=costUsd;job.reservedUsd=0;job.accountedAttempt=job.attempts;
-    this.store.tx(()=>{this.store.put('usage',{...record,roomId:run.roomId});this.putRun(run);this.putJob(run, job);this.store.event('usage.recorded',record,{roomId:run.roomId,runId:run.id});});
+    this.store.tx(()=>{this.store.put('usage',{...record,roomId:run.roomId});this.store.putRun(run);this.putJob(run, job);this.store.event('usage.recorded',record,{roomId:run.roomId,runId:run.id});});
   }
 }

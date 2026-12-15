@@ -63,6 +63,7 @@ async function rehearse({ root, source, owner, enroll, start, stop, active, intr
   assert.equal((await api(first, '/health')).scheduler, true);
   assert.equal((await api(first, '/session')).deviceId, first.id);
   const room = await api(first, '/rooms', { name: 'Synthetic recovery' }, 201);
+  const inbox = await api(first, '/rooms', { name: 'Pending tool action' }, 201);
   const base = '/rooms/' + room.id;
   const thread = await api(first, base + '/threads', { title: 'Preserve one result' }, 201);
   const agent = await api(first, base + '/agents', { modelId: 'mock-alpha', label: 'Reviewer' }, 201);
@@ -86,6 +87,26 @@ async function rehearse({ root, source, owner, enroll, start, stop, active, intr
   assert.equal(before.usage.length, 2);
   assert.equal(before.artifacts.length, 1);
   assert.equal(readFileSync(join(source, path), 'utf8'), content);
+
+  // Leave a separate agent task waiting for a decision across a real process boundary.
+  const mailbox = '/rooms/' + inbox.id;
+  const discussion = await api(first, mailbox + '/threads', { title: 'Pending' }, 201);
+  const writer = await api(first, mailbox + '/agents', { modelId: 'mock-alpha', label: 'Writer' }, 201);
+  const envelope = { threadId: discussion.id, requestKey: randomUUID(), kind: 'work_request',
+    mentions: [{ kind: 'agent', agentId: writer.id }], body: 'Request a file [tool:write]' };
+  const sent = await api(first, mailbox + '/communications', envelope, 201);
+  const inboxPath = mailbox + '/communications?agentId=' + writer.id;
+  const delivery = (await api(first, inboxPath)).items[0].deliveries[0];
+  const activate = mailbox + '/deliveries/' + delivery.id + '/activate';
+  const version = { expectedAgentVersion: writer.version };
+  const task = await api(first, activate, version);
+  const taskState = '/state?roomId=' + inbox.id + '&threadId=' + discussion.id;
+  const held = await until(first, taskState, s => s.runs[0]?.state === 'waiting_approval');
+  assert.equal(held.runs[0].id, task.runId);
+  assert.equal(held.usage.length, 1);
+  const outstanding = held.approvals[0];
+  assert.equal(outstanding.state, 'pending');
+  assert.equal(outstanding.tool, 'workspace.write_file');
   await stop();
 
   const capture = backup('capture-with-files', source, scratch, recipient.cert, archive);
@@ -138,13 +159,38 @@ async function rehearse({ root, source, owner, enroll, start, stop, active, intr
   await api(second, review, decision, 409);
   await delay(500);
   await verify();
+  const projected = (await api(second, inboxPath)).items[0].tasks[0];
+  assert.equal(projected.id, task.id);
+  assert.equal(projected.state, 'interrupted');
+  assert.equal((await api(second, mailbox + '/communications', envelope, 201)).id, sent.id);
+  assert.deepEqual(await api(second, activate, version), projected);
+  const taskReview = '/approvals/' + outstanding.id;
+  const accept = { decision: 'approve', digest: outstanding.digest };
+  await api(second, taskReview, accept, 409);
+  const restoredTask = await api(second, taskState);
+  assert.equal(restoredTask.runs[0].state, 'interrupted');
+  assert.equal(restoredTask.runs[0].invocations, 1);
+  for (const field of ['jobs', 'approvals', 'usage', 'messages', 'artifacts']) {
+    assert.deepEqual(restoredTask[field], held[field], field);
+  }
+  const control = mailbox + '/tasks/' + task.id + '/control';
+  assert.equal((await api(second, control, { action: 'resume' })).state, 'waiting_approval');
+  assert.equal((await api(second, taskState)).approvals[0].state, 'pending');
+  assert.equal((await api(second, control, { action: 'cancel' })).state, 'cancelled');
+  await api(second, taskReview, accept, 409);
+  const cancelled = await api(second, taskState);
+  assert.equal(cancelled.approvals[0].state, 'denied');
+  assert.deepEqual(cancelled.usage, held.usage);
+  assert.equal(existsSync(join(target, 'workspaces', inbox.id, 'mock-result.txt')), false);
   assert.ok(introspections() > initialCalls);
   await stop();
   return { platform: process.platform, node: process.version, scope: 'loopback OIDC server, synthetic HTTPS issuer, mock model',
     anonymousStatus: 401, oldDeviceStatus: 401, staleEpochStatus: 409, replayedApprovalStatus: 409,
     epochRotated: true, replacementGrantVerified: true, independentInventoryCheck: true, introspections: introspections(),
     workspaceFiles: capture.workspaceFiles, workspaceBytes: capture.workspaceBytes, ciphertextSha256: capture.sha256,
-    historyPreserved: true, unchangedFile: true, originalInvocations: before.runs[0].invocations, extraInvocations: 0 };
+    historyPreserved: true, unchangedFile: true, originalInvocations: before.runs[0].invocations, extraInvocations: 0,
+    pendingTask: { restored: projected.state, replayedActivation: 'same task', preResumeApprovalStatus: 409,
+      final: cancelled.runs[0].state, recordedInvocations: cancelled.runs[0].invocations, wroteFile: false } };
 }
 
 console.log(JSON.stringify(await withTestAgency(rehearse)));

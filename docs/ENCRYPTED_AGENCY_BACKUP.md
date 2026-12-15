@@ -28,7 +28,15 @@ The restore command verifies a private copy of the encrypted archive, decrypts i
 
 The archive covers the agency SQLite database. Keep separately protected backups of PostgreSQL, Keycloak configuration, enrollment custody, server secrets and workspace files. For a recovery cutover, stop the original runtime, coordinate the provider and filesystem recovery, review pending work and enroll a new installation before activating the restored service. [Guarded epoch recovery](E1_BOUNDARY.md#rotate-the-epoch-on-a-restored-agency-copy)
 
-If a model was answering when the snapshot was taken, open the interrupted run and inspect its partial output and estimated usage before choosing **Resume run**. In a Windows rehearsal with the compiled scheduler and a mock provider, the restored agency retained both. Resubmitting the original request returned the same interrupted run and made zero provider calls. Choosing **Resume run** started one new invocation. Check the provider's own usage records if the original invocation may have completed after the snapshot.
+### Review unfinished work after restore
+
+Every encrypted restore mode and the guarded `reset-epoch` procedure mark queued, running, paused and approval-waiting runs as interrupted. This happens in the same SQLite transaction that revokes copied installations. The scheduler keeps completed history and the original job and tool records. It reconciles agent inbox tasks with their runs at startup. Repeating a submission or activation with its original inputs returns the existing work.
+
+1. Keep the source scheduler stopped. Compare each interrupted run with the source history, provider records and workspace. The original may have finished after capture. A restored snapshot cannot tell you which later calls were billed or which writes happened elsewhere.
+2. Check partial replies and estimated usage. A call in progress at capture retains an estimate on recovery. If a tool decision committed but its outcome was absent, the broker closes the request as denied with an uncertain outcome. Inspect the actual destination before requesting another action.
+3. Cancel obsolete work. Choose **Resume run** only if another invocation is appropriate. An already recorded result can feed the next model call. An undecided request still requires a separate exact-action review after resuming. Resume alone grants no tool approval.
+
+Routine restarts, owner MFA recovery and device rotation without a restored snapshot keep their existing behavior.
 
 ## Coordinate workspace files with the database
 
@@ -96,5 +104,9 @@ node dist/server/agency-backup.js restore-with-identity NEW_BACKUP_DIR/agency-wi
 The Windows exercise used a stopped API and forced stops of owned Keycloak processes, a synthetic owner and a temporary decryption key in a protected test directory. It restored to a second database in the same new cluster. It verified local grant denial before operator logout and rejection of an earlier refresh afterward. A separate lab tests provider client retirement. Linux service operation, host loss, production custody and signed installed clients remain open.
 
 ## Rehearse with disposable data
+
+Run `node scripts/verify-restore-interruption.mjs` from a built checkout. The script captures a SQLite copy during a synthetic model response, just after another job's approval commits and before its file write. It invokes the guarded operator and starts the restored scheduler twice. It checks for one usage estimate, preserved partial text, no repeated write and zero new invocations across four resubmissions.
+
+The sealed rehearsal below also restores an inbox task with a pending file action. It retries the same delivery, checks that an approval before resume returns HTTP 409, resumes the task, verifies that the action still needs review and cancels it. Both scripts support running by absolute path from the trusted checkout with the working directory set to an extracted release.
 
 From a built checkout run `node scripts/verify-sealed-recovery.mjs`. For an extracted release with locked production dependencies installed, change to its root and run the script by absolute path from the trusted checkout. The script uses fresh local credentials and a synthetic HTTPS issuer. It starts the compiled loopback server with OIDC, approves a mock file write, stops the process, captures the agency, independently reads the encrypted inventory and restores into a second directory. It checks device revocation, stale binding refusal, replacement access, exact history and rejection of a repeated approval. This Windows exercise leaves live provider, production custody and Linux service verification open.

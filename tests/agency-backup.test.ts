@@ -8,9 +8,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Approval, Room, Run, Thread } from '../shared/types.js';
 import { captureAgency, openSslExecutable, restoreAgency } from '../server/agency-backup.js';
+import { Engine } from '../server/orchestration.js';
+import { mock } from '../server/providers/mock.js';
+import { Registry } from '../server/registry.js';
 import { bootstrapOwner, enrollOperatorDevice } from '../server/security.js';
 import { Store } from '../server/storage.js';
+import { ToolBroker } from '../server/tools.js';
 
 function operator(args: string[]) {
   const result = spawnSync(process.execPath, ['--import', 'tsx', 'server/agency-backup.ts', ...args], {
@@ -18,6 +24,14 @@ function operator(args: string[]) {
   });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
+}
+
+async function settle(engine: Engine) {
+  const deadline = Date.now() + 5000;
+  while (engine.active.size) {
+    assert.ok(Date.now() < deadline, 'Mock scheduler did not settle');
+    await delay(10);
+  }
 }
 
 test('encrypted online backup restores WAL data and retires copied installation grants before publication', async t => {
@@ -87,6 +101,78 @@ test('encrypted online backup restores WAL data and retires copied installation 
         assert.equal(JSON.parse(String(row?.data)).epoch, audit.epoch);
         assert.throws(() => db.prepare('DELETE FROM events WHERE id=?').run(audit.auditEventId), /append-only/);
       } finally { db.close(); }
+    });
+    await t.test('restoring between a tool decision and the next tick never repeats the continuation on startup', async () => {
+      const room: Room = {id: randomUUID(), name: 'Recovery', context: '', createdAt: new Date().toISOString()};
+      const thread: Thread = {id: randomUUID(), roomId: room.id, title: 'Continuation', createdAt: room.createdAt};
+      live.put('rooms', room);
+      live.put('threads', thread);
+      // Drive ticks ourselves to snapshot exactly between broker.decide and engine.tick.
+      const origin = new Engine(live, new Registry(live), new ToolBroker(live, join(root, 'source-tools')));
+      const input = {requestKey: randomUUID(), prompt: '[tool:artifact]', mode: 'manual',
+        participants: [{modelId: 'mock-alpha', label: 'Writer', role: 'Worker'}]};
+      const accepted = origin.create(thread.id, input, false);
+      const declined = origin.create(thread.id, {...input, requestKey: randomUUID()}, false);
+      const pending = origin.create(thread.id, {...input, requestKey: randomUUID()}, false);
+      const paused = origin.create(thread.id, {...input, requestKey: randomUUID()}, false);
+      const runs = [accepted, declined, pending, paused];
+      origin.tick();
+      await settle(origin);
+      for (const run of runs) assert.equal(live.require<Run>('runs', run.id).state, 'waiting_approval');
+      const action = (run: Run) => live.list<Approval>('approvals', {runId: run.id})[0]!;
+      origin.control(paused.id, 'pause');
+      assert.equal(origin.broker.decide(action(accepted).id, 'approve').state, 'executed');
+      origin.broker.decide(action(declined).id, 'deny');
+      const cursor = live.cursor();
+      const archiveDir = join(root, 'between-ticks');
+      const receipt = await captureAgency(source, scratch, certificate, archiveDir);
+      origin.tick();
+      await settle(origin);
+      await origin.stop();
+      for (const run of [accepted, declined]) {
+        assert.equal(live.require<Run>('runs', run.id).state, 'completed');
+        assert.equal(live.list('usage', {runId: run.id}).length, 2);
+      }
+
+      const target = join(root, 'restored-between-ticks');
+      await restoreAgency(join(archiveDir, 'agency.cms'), receipt.sha256, certificate, key, owner.id, owner.epoch, target);
+      const copy = new Store(join(target, 'forum.sqlite'));
+      let calls = 0;
+      const engine = new Engine(copy, new Registry(copy), new ToolBroker(copy, join(target, 'workspaces')),
+        () => ({id: 'mock', invoke(request) { calls++; return mock.invoke(request); }}));
+      try {
+        engine.start();
+        await settle(engine);
+        assert.equal(calls, 0, 'The original already continued after capture');
+        assert.equal(engine.create(thread.id, input).id, accepted.id);
+        engine.tick();
+        assert.equal(calls, 0);
+        const updates = copy.replay(room.id, cursor).filter(event => event.type === 'run.updated');
+        assert.deepEqual(updates.map(event => event.runId), runs.map(run => run.id));
+        for (const run of runs) {
+          assert.equal(copy.require<Run>('runs', run.id).state, 'interrupted');
+          assert.equal(copy.list('usage', {runId: run.id}).length, 1);
+          assert.deepEqual(copy.require('approvals', action(run).id), action(run));
+        }
+        for (const run of [pending, paused]) {
+          assert.throws(() => engine.broker.decide(action(run).id, 'approve'), /no longer accepts/);
+          assert.equal(copy.list('artifacts', {runId: run.id}).length, 0);
+        }
+        engine.control(accepted.id, 'resume');
+        await settle(engine);
+        assert.equal(calls, 1);
+        assert.equal(copy.require<Run>('runs', accepted.id).state, 'completed');
+        assert.deepEqual(copy.list('artifacts', {runId: accepted.id})[0], live.list('artifacts', {runId: accepted.id})[0]);
+        assert.equal(copy.list('artifacts', {runId: accepted.id}).length, 2);
+        engine.control(pending.id, 'resume');
+        assert.equal(calls, 1);
+        assert.equal(copy.require<Approval>('approvals', action(pending).id).state, 'pending');
+        engine.broker.decide(action(pending).id, 'deny');
+        engine.tick();
+        await settle(engine);
+        assert.equal(calls, 2);
+        assert.equal(copy.require<Run>('runs', pending.id).state, 'completed');
+      } finally { await engine.stop(); copy.close(); }
     });
     const refused = join(root, 'refused');
     await t.test('requires the independently retained ciphertext digest and exact binding', async () => {

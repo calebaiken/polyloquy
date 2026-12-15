@@ -7,6 +7,7 @@ import test from 'node:test';
 import type { Approval, Job, ProviderAdapter, ProviderRequest, ProviderResult, Room, Run, Thread } from '../shared/types.js';
 import { Engine } from '../server/orchestration.js';
 import { Registry } from '../server/registry.js';
+import { agencyIdentity, bootstrapOwner, enrollOperatorDevice, resetSecurityEpoch } from '../server/security.js';
 import { Store } from '../server/storage.js';
 import { ToolBroker } from '../server/tools.js';
 
@@ -165,6 +166,48 @@ test('startup reconciles legacy blocked, failed, and cancelled approval/work sta
       await recovery.stop(); recovery = undefined; recovered.close(); recovered = undefined;
     } finally { await recovery?.stop(); recovered?.close(); await h.close(); }
   }
+});
+
+test('guarded restore commits run interruptions, device revocation and their events together', async () => {
+  const h = fixture();
+  try {
+    const owner = bootstrapOwner(h.store, {issuer: 'https://identity.example/realms/test', subject: randomUUID()});
+    const device = enrollOperatorDevice(h.store, {clientId: 'polyloquy-device-restore_rollback_001', label: 'Test'});
+    const guard = {expectedAgencyId: owner.id, expectedEpoch: owner.epoch, confirmRevokeAll: true as const};
+    const waiting = h.create({participants: [{modelId: 'mock-alpha', label: 'Writer', role: 'Worker'}]});
+    await until(() => h.store.require<Run>('runs', waiting.id).state === 'waiting_approval', 'approval');
+    await h.engine.stop();
+    const queued = h.create();
+    const cancelled = h.engine.control(h.create().id, 'cancel');
+    const before = h.store.list('runs');
+    const cursor = h.store.cursor();
+    const published: string[] = [];
+    h.store.events.on('event', event => published.push(event.type));
+    h.store.db.exec(`CREATE TEMP TRIGGER fail_epoch BEFORE INSERT ON events
+      WHEN NEW.type='security.epoch_reset' BEGIN SELECT RAISE(ABORT, 'epoch audit fault'); END`);
+    assert.throws(() => resetSecurityEpoch(h.store, guard), /epoch audit fault/);
+    assert.deepEqual(agencyIdentity(h.store), owner);
+    assert.deepEqual(h.store.list('runs'), before);
+    assert.equal(h.store.cursor(), cursor);
+    assert.deepEqual(published, []);
+    const grantState = () => h.store.db.prepare("SELECT json_extract(data,'$.state') AS state FROM security_devices WHERE id=?").get(device.id)?.state;
+    assert.equal(grantState(), 'active');
+    h.store.db.exec('DROP TRIGGER fail_epoch');
+    const next = resetSecurityEpoch(h.store, guard);
+    assert.notEqual(next.epoch, owner.epoch);
+    assert.equal(grantState(), 'revoked');
+    for (const run of [waiting, queued]) {
+      const updated = h.store.require<Run>('runs', run.id);
+      assert.equal(updated.state, 'interrupted');
+      assert.match(updated.blocker!, /backup/);
+    }
+    assert.deepEqual(h.store.require('runs', cancelled.id), cancelled);
+    assert.equal(published.filter(type => type === 'run.updated').length, 2);
+    assert.throws(() => resetSecurityEpoch(h.store, guard), /differs/);
+    const fresh = h.create();
+    resetSecurityEpoch(h.store);
+    assert.deepEqual(h.store.require('runs', fresh.id), fresh, 'ordinary rotation must not rewind the scheduler');
+  } finally { await h.close(); }
 });
 
 test('interrupted recovery preserves pending approval continuation until explicit resume and human denial', async () => {

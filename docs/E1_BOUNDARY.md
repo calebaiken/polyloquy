@@ -67,6 +67,8 @@ The guarded form requires the current agency schema and a regular, singly linked
 
 Register a fresh installation client in the trusted identity provider, enroll it using the stopped-server operator, and export its new setup. After starting the restored agency in OIDC mode, confirm the new epoch through `GET /api/session` and check a known conversation from the snapshot. Provider session retirement, external workspace files and registration credentials each require their own recovery checks.
 
+Guarded restore also interrupts active, queued, paused and approval-waiting runs before the epoch change commits. [Review unfinished work](ENCRYPTED_AGENCY_BACKUP.md#review-unfinished-work-after-restore) before deliberately resuming any run. The unguarded `--confirm-revoke-all` command rotates grants on the current agency and does not perform this restore step.
+
 The Windows recovery test took an online backup while committed discussion data was still in SQLite's write-ahead log. The restored API returned the original human message, recipient, delivery and event history to the newly enrolled installation. It refused both prior device grants. The source still served a later change, and the backup's hash stayed unchanged. The identity service in this test used synthetic signed tokens. [Executable recovery test](../tests/agency-recovery.test.ts).
 
 An independent run of the compiled operator passed 27 checks, including live-store ownership, missing and unrelated targets, the legacy reset command, a successful guarded reset and refusal of the repeated request. The local receipt is `docs/local/guarded-restore-review/compiled-operator-1.json`, SHA-256 `ecdf1e0f3ba2a9dff97b1507b20cd9650eac452b53be4dc183b2ea0bcd69ac6a`.
