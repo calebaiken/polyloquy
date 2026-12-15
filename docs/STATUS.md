@@ -2,6 +2,8 @@
 
 Updated 2026-12-15 (America/New_York).
 
+[Provider reply recovery](ALPHA_PROGRESS.md#atomic-provider-replies-and-restart-recovery-2026-12-15) now keeps incomplete tool batches and failed artifacts out of completed reply events. An interrupted write left one charge and zero approval events in the compiled inbox rehearsal. Startup retires orphaned tool requests from earlier versions while preserving valid reviews. No client design or tool capabilities changed.
+
 [Protected draft recovery](ALPHA_PROGRESS.md#windows-draft-recovery-after-a-lost-receipt-2026-12-15) passed twice across separate Windows Flutter processes with synthetic sign-in. A lost receipt and forced exit produced one mock invocation per run. A confirmed revocation purged the cache. The client now reserves space for drafts before history. Strict analysis and the standard 165-test Flutter suite passed. The [0.1.16 installer](ALPHA_PROGRESS.md#windows-0116-installation-and-upgrade-2026-12-15) includes the fix and passed both fresh installation and the upgrade from 0.1.15.
 
 The [installed Windows client](ALPHA_PROGRESS.md#installed-windows-discussion-and-profile-history-2026-12-15) submitted a mock roundtable, exited before completion and recovered the same four answers and artifacts on relaunch in two fresh installations. Editing the Analyst profile preserved its original ID and historical credit. This used local development mode. Full installed browser authentication, protected draft recovery, physical iPhone and isolated Linux verification remain open.

@@ -9,7 +9,7 @@ import { Registry } from '../server/registry.js';
 import { Store } from '../server/storage.js';
 import type { Entity, Table } from '../server/storage.js';
 import { ToolBroker } from '../server/tools.js';
-import type { Job, Message, ProviderAdapter, Room, Run, Thread, UsageRecord } from '../shared/types.js';
+import type { Approval, AuditEvent, Job, Message, ProviderAdapter, Room, Run, Thread, UsageRecord } from '../shared/types.js';
 
 const wait=async(check:()=>boolean)=>{const end=Date.now()+4000;while(!check()){assert.ok(Date.now()<end,'Execution did not settle');await new Promise(r=>setTimeout(r,10));}};
 function createStore(){
@@ -57,16 +57,73 @@ test('recovery after usage settlement preserves the existing attempt record with
   }finally{await recovery?.stop();if(reopened)reopened.close();else{await engine.stop();try{f.store.close();}catch{/* Already closed for restart. */}}f.clean();}
 });
 
-function controlFixture() {
+function controlFixture(invoke?: ProviderAdapter['invoke']) {
   const f = createStore();
   const broker = new ToolBroker(f.store, join(f.root, 'tools'));
-  const engine = new Engine(f.store, f.registry, broker);
+  const engine = new Engine(f.store, f.registry, broker, invoke ? () => ({ id: 'mock', invoke }) : undefined);
   const run = engine.create(f.thread.id, {
     mode: 'panel', requestKey: randomUUID(), prompt: 'A local test request',
     participants: [{ id: 'author', label: 'Author', role: 'Writer', modelId: 'mock-alpha' }],
   }, false);
   const job = f.store.list<Job>('jobs', { runId: run.id })[0]!;
   return { ...f, engine, broker, run, job, close() { f.store.close(); f.clean(); } };
+}
+
+for (const fault of ['second action', 'job mapping', 'artifact', 'none']) {
+  test(`provider reply and its dependent writes publish together, fault = ${fault}`, async () => {
+    const tools = fault !== 'artifact';
+    const f = controlFixture(async request => {
+      request.onDelta('Partial answer');
+      return {
+        text: 'Finished answer', usage: { inputTokens: 100, outputTokens: 10 },
+        toolCalls: tools ? ['first', 'second'].map(id => ({
+          id, name: 'artifact.create', arguments: { name: id, content: 'Test only' },
+        })) : [],
+      };
+    });
+    try {
+      if (fault === 'second action') f.store.db.exec(`CREATE TEMP TRIGGER fail_second AFTER INSERT ON approvals
+        WHEN (SELECT COUNT(*) FROM approvals)=2 BEGIN SELECT RAISE(ABORT, 'second action'); END`);
+      if (fault === 'job mapping') f.store.db.exec(`CREATE TEMP TRIGGER fail_mapping AFTER UPDATE ON jobs
+        WHEN json_extract(NEW.data,'$.state')='waiting_approval' BEGIN SELECT RAISE(ABORT, 'job mapping'); END`);
+      if (fault === 'artifact') f.store.db.exec(`CREATE TEMP TRIGGER fail_result AFTER INSERT ON artifacts
+        BEGIN SELECT RAISE(ABORT, 'artifact'); END`);
+      const scope = { runId: f.run.id };
+      const cursor = f.store.cursor();
+      const seen: AuditEvent[] = [];
+      const mappings: string[][] = [];
+      f.store.events.on('event', (event: AuditEvent) => {
+        seen.push(event);
+        if (event.type === 'approval.updated') {
+          mappings.push(f.store.require<Job>('jobs', f.job.id).pendingApprovalIds ?? []);
+        }
+      });
+      f.engine.tick();
+      // Pausing leaves the current invocation in flight, without a later tick
+      // to mask a partial batch by denying its orphan requests.
+      f.engine.control(f.run.id, 'pause');
+      await wait(() => f.engine.active.size === 0);
+      const job = f.store.require<Job>('jobs', f.job.id);
+      const approvals = f.store.list<Approval>('approvals', scope);
+      const successful = fault === 'none';
+      assert.equal(job.state, successful ? 'waiting_approval' : 'failed');
+      assert.equal(approvals.length, successful ? 2 : 0);
+      const ids = approvals.map(a => a.id);
+      assert.deepEqual(job.pendingApprovalIds ?? [], ids);
+      assert.deepEqual(mappings, successful ? [ids, ids] : []);
+      assert.equal(f.store.list('artifacts', scope).length, 0);
+      const usage = f.store.list<UsageRecord>('usage', scope);
+      assert.equal(usage.length, 1);
+      assert.equal(usage[0]?.estimated, false);
+      assert.equal(usage[0]?.costUsd, 0.00011);
+      const replay = f.store.replay(f.room.id, cursor);
+      assert.deepEqual(seen, replay);
+      const replies = replay.filter(e => e.type === 'message.updated').map(e => e.data as Message);
+      assert.equal(replies.at(-1)?.status, successful ? 'complete' : 'interrupted');
+      assert.equal(replies.filter(m => m.status === 'complete').length, successful ? 1 : 0);
+      assert.equal(replay.filter(e => e.type === 'artifact.created').length, 0);
+    } finally { await f.engine.stop(); f.close(); }
+  });
 }
 
 test('failed cancellation rolls back work, approval, run and events before aborting a provider', () => {
@@ -152,6 +209,34 @@ test('an older cancelled job with existing usage and no attempt marker is not ch
     assert.deepEqual(f.store.list('usage'), [usage]);
     assert.equal(f.store.require<Run>('runs', f.run.id).spentUsd, 0.012);
     assert.equal(f.store.cursor(), cursor);
+  } finally { f.close(); }
+});
+
+test('restart retires incomplete provider batches while retaining owner requests and committed job mappings', () => {
+  const f = controlFixture();
+  try {
+    f.engine.control(f.run.id, 'pause');
+    const request = (name: string, jobId?: string) =>
+      f.broker.request(f.run, 'artifact.create', { name, content: 'Review required' }, jobId);
+    const manual = request('Manual');
+    const linked = request('Linked', f.job.id);
+    const detached = request('Never linked', f.job.id);
+    const failedJob = { ...f.job, id: randomUUID(), state: 'failed' as const };
+    const failed = request('Failed batch', failedJob.id);
+    f.store.put('jobs', failedJob);
+    f.store.put('jobs', { ...f.job, state: 'waiting_approval', pendingApprovalIds: [linked.id] });
+    const cursor = f.store.cursor();
+    const state = (approval: Approval) => f.store.require<Approval>('approvals', approval.id).state;
+    f.engine.recover();
+    assert.deepEqual([manual, linked, detached, failed].map(state), ['pending', 'pending', 'denied', 'denied']);
+    assert.throws(() => f.broker.decide(failed.id, 'approve'), /already decided/);
+    assert.equal(f.store.list('artifacts').length, 0);
+    const events = f.store.replay(f.room.id, cursor);
+    assert.deepEqual(events.map(e => [e.type, (e.data as Approval).id, (e.data as Approval).state]), [
+      ['approval.updated', detached.id, 'denied'], ['approval.updated', failed.id, 'denied'],
+    ]);
+    f.engine.recover();
+    assert.equal(f.store.cursor(), cursor + 2);
   } finally { f.close(); }
 });
 

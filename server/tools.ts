@@ -92,9 +92,15 @@ export class ToolBroker {
     this.store.put('approvals',approval); this.store.event('approval.updated',approval,scope); return approval;
   }
   recover() {
-    for (const a of this.store.approvalsInFlight()) {
-      a.state='denied';a.result='Server interrupted during approved action; outcome uncertain. Inspect filesystem before creating a new request.';this.store.put('approvals',a);
-      this.store.event('approval.updated',a,{roomId:a.roomId,runId:a.runId});
-    }
+    this.store.tx(() => {
+      for (const a of this.store.approvalsNeedingRecovery()) {
+        a.result = a.state === 'approved'
+          ? 'Server interrupted during approved action; outcome uncertain. Inspect filesystem before creating a new request.'
+          : 'The job did not retain this pending request. No action was taken.';
+        a.state = 'denied';
+        this.store.put('approvals', a);
+        this.store.event('approval.updated', a, { roomId: a.roomId, runId: a.runId });
+      }
+    });
   }
 }

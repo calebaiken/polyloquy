@@ -157,9 +157,21 @@ export class Store {
       this.putRun(run);
     }
   }
-  approvalsInFlight(): Approval[] {
-    return this.readRows<Approval>(`SELECT data FROM approvals
-      WHERE json_extract(data,'$.state')='approved' ORDER BY rowid`);
+  approvalsNeedingRecovery(): Approval[] {
+    // Older builds could persist part of a tool batch before saving its job.
+    // Owner-created requests have no job. A paused or interrupted run can
+    // still have a complete, valid waiting job with explicit approval IDs.
+    return this.readRows<Approval>(`SELECT a.data FROM approvals a
+      WHERE json_extract(a.data,'$.state')='approved' OR (
+        json_extract(a.data,'$.state')='pending'
+        AND json_extract(a.data,'$.jobId') IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM jobs j
+          WHERE j.id=json_extract(a.data,'$.jobId') AND j.run_id=a.run_id
+          AND json_extract(j.data,'$.state')='waiting_approval'
+          AND a.id IN (SELECT value FROM json_each(j.data,'$.pendingApprovalIds'))
+        )
+      ) ORDER BY a.rowid`);
   }
   jobsNeedingRecovery(): Job[] {
     // Cancellation can commit just before the aborted provider settles. A

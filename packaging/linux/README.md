@@ -13,6 +13,20 @@ python packaging/linux/build.py /absolute/path/to/output-directory
 
 The output is `polyloquy-linux-<full-commit>.tar.gz` and a matching `.sha256` sidecar. `release.json` inside the archive records the source revision, build tools and package file hashes. Use an independently trusted copy of the expected SHA-256 and source revision when transferring the archive. A sidecar obtained through the same untrusted channel as the archive only checks for accidental damage. Before extracting the archive, run `python packaging/linux/verify.py "$RELEASE_TAR"` from a trusted checkout, with `RELEASE_TAR` set to the archive's absolute path. Keep the release archive and trusted digest for rollback. [npm clean install](https://docs.npmjs.com/cli/v11/commands/npm-ci)
 
+### Check reply recovery in a disposable database
+
+From a verified release directory with production dependencies available, use these scripts from the matching trusted checkout. They run against the compiled modules in the working directory. The inbox exercise starts separate local processes on loopback, saves a synthetic database under the temporary directory and deliberately fails a job update in that database. Run this exercise separately from any live service.
+
+```sh
+node ABSOLUTE_CHECKOUT/scripts/verify-inbox-restart.mjs
+node ABSOLUTE_CHECKOUT/scripts/verify-cancel-restart.mjs
+node ABSOLUTE_CHECKOUT/scripts/verify-restore-interruption.mjs
+```
+
+Require zero exits. The normal inbox task should finish once. The failed task must retain one invocation and one usage record after both retries, with no approval, completed reply or result. The cancellation exercise checks unsettled usage. The restore exercise checks for repeated calls and file effects.
+
+At startup, pending tool requests from earlier interrupted batches are denied when no waiting job in the same run references them. Manual requests and intact waiting jobs remain available for review within the existing run rules. Inspect interrupted replies and compare usage and tool effects before resuming work.
+
 ## Prerequisites for an isolated installation
 
 Release manifest version 2 includes `packaging/linux/loopback-https.conf`. The verifier checks the exact reviewed bytes and still accepts version 1 releases without the file. Use the matching trusted revision and independent archive digest for either format. The package contains no nginx executable, certificate or private key.

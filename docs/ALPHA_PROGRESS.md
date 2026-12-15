@@ -12,6 +12,18 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Atomic provider replies and restart recovery, 2026-12-15
+
+The compiled server previously exposed a completed message and two approval events when a SQLite failure prevented an inbox job from saving its tool mapping. The job failed, leaving a denied row. When paused before the write, a failed job could instead leave requests pending indefinitely. A real process exit during the first request also left one approval on disk.
+
+The server still records usage before publishing a response. A second SQLite transaction commits the final message with the job, its tool mappings and requests, or its artifact and any delegated work. Observers see the whole batch after commit. If a later write fails, the failed attempt keeps its usage and the message is interrupted. Failure handling rereads the original job and never treats a local publication failure after settlement as a retryable provider error.
+
+* [Transaction tests](../tests/orchestration-transactions.test.ts) cover failed second requests, lost job mappings, rejected artifacts, successful publication, exact usage and event replay. The [process test](../tests/crash.test.ts) reads the WAL from another process while the writer is suspended. The first approval is invisible, usage is present and the last visible reply is still streaming. A forced exit and restart retain the known charge once. A separate streaming crash retains an estimate. Both require an explicit resume.
+* The [compiled rehearsal](../scripts/verify-inbox-restart.mjs) first completed a paused task once across restart. A second task hit an injected mapping failure. Two concurrent HTTP retries recovered the same failed task. Both snapshot reads agreed with each other and the earlier history. There was one invocation and one usage record per task. The failed one had no approval, approval event, completed reply, artifact or result communication. Independent SQLite reads checked integrity, foreign keys, task links and the 24 and 15 events for the respective runs.
+* Reopening a synthetic database twice with the verified `3c7dc18` distribution retained two orphaned requests. The updated runtime denied those two on first start, preserved the manual request and a valid waiting job, and produced no additional changes on the second start. Earlier audit events remain historical records. No provider invocation or tool action occurred during recovery.
+
+The production build and all 302 Node tests passed with zero skips. The sandbox denied a hard link in an isolation fixture. On the host, seven HTTPS cases initially refused the injected `NODE_OPTIONS` setting. Running `node --max-old-space-size=512 --import tsx --test --test-concurrency=1 tests/*.test.ts` with the normal environment passed the entire suite without changing the HTTPS guard. These Windows checks used deterministic mock providers and disposable local data. Repeat the recovery and concurrent client checks under Linux supervision and on both authenticated installations.
+
 ### Windows 0.1.16 installation and upgrade, 2026-12-15
 
 The [unsigned x64 package](../packaging/windows/README.md#0116-windows-package-verification) includes the encrypted draft retention change in build 17. Strict Dart analysis and all 165 tests in 25 files passed using the standard Flutter runner with concurrency one. Five packaging tests passed, including an actual Git archive and tampered source. An earlier mock-based test process crashed during interpreter shutdown. Importing the mock library alone reproduced the crash on this host. The Git-based suite exited normally.

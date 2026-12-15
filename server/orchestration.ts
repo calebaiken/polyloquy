@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Approval, Artifact, ContextSnapshot, Job, Message, ModelConfig, Participant, ProviderAdapter, ProviderMessage, Run, Thread, UsageRecord, Room } from '../shared/types.js';
+import type { Approval, Artifact, ContextSnapshot, Job, Message, ModelConfig, Participant, ProviderAdapter, ProviderMessage, ProviderResult, Run, Thread, UsageRecord, Room } from '../shared/types.js';
 import { DomainError, Store } from './storage.js';
 import { Registry, routeSchema } from './registry.js';
 import { ToolBroker, toolDefinitions } from './tools.js';
@@ -333,43 +333,83 @@ export class Engine {
       const result=await Promise.race([invocation,aborted]);
       run=this.store.require<Run>('runs',runId);job=this.store.require<Job>('jobs',jobId);
       if(ac.signal.aborted||run.state==='cancelled')throw new Error('Invocation aborted');
-      this.account(run,job,model,result.usage,inputEstimate,result.text.length);accounted=true;
-      message.content=result.text;message.status='complete';this.putMessage(message);
-      if(result.toolCalls.length){
-        if(job.toolRounds>=3||result.toolCalls.length>4){job.state='failed';job.error='Tool round or action limit reached';this.putJob(run, job);return;}
-        job.toolRounds++;job.continuation??=[];
-        const approvals=result.toolCalls.map(call=>this.broker.request(run,call.name,call.arguments,job.id));
-        job.continuation.push({role:'assistant',content:result.text,...(result.native?{native:result.native}:{}),toolCalls:result.toolCalls});
-        job.pendingApprovalIds=approvals.map(a=>a.id);job.pendingToolCalls=result.toolCalls.map((call,i)=>({approvalId:approvals[i]!.id,toolCallId:call.id}));job.state='waiting_approval';this.putJob(run, job);return;
-      }
-      if (job.phase === 'response') {
-        const normalized = message.content.trim().toLowerCase();
-        const repeated = this.store.list<Message>('messages',{runId}).some(m =>
-          m.id !== message.id && m.participantId === p.id && m.status === 'complete' && m.content.trim().toLowerCase() === normalized);
-        if (repeated) {job.state='failed';job.error='Repeated identical contribution detected; conversation stopped instead of repeating status.';this.putJob(run, job);this.block(run,job.error);return;}
-      }
-      this.store.tx(()=>{
-        if(run.mode==='delegation'&&job.phase==='plan'&&!terminal.has(run.state))this.expandDelegation(run,job,message,result.text);
-        // Child scheduling and parent completion commit together, avoiding duplicate subtrees after a crash.
-        job.state='completed';job.error=undefined;this.putJob(run, job);
-        const artifact:Artifact={id:uid(),roomId:run.roomId,runId:run.id,name:`${p.label} - ${job.phase} ${job.round+1}`,content:message.content,createdAt:now()};this.store.put('artifacts',artifact);this.store.event('artifact.created',artifact,{roomId:run.roomId,runId:run.id});
+      // Keep known usage even if publishing the model's result fails or the
+      // process stops halfway through recording an approval batch.
+      this.account(run, job, model, result.usage, inputEstimate, result.text.length);
+      accounted = true;
+      message.content = result.text;
+      this.store.tx(() => {
+        if (ac.signal.aborted) throw new Error('Invocation aborted');
+        this.publishReply(run, job, message, result, p);
       });
     } catch(error) {
-      run=this.store.require<Run>('runs',runId);job=this.store.require<Job>('jobs',jobId);
-      // Without authoritative usage, retain the reserved estimate as spent; retries reserve independently.
-      if(!accounted)this.account(run,job,model,undefined,inputEstimate,message.content.length);
-      message.status='interrupted';this.putMessage(message);
-      if(run.state==='cancelled'){job.state='cancelled';}
-      else if(this.stopping && (run.state === 'interrupted' || !terminal.has(run.state))){job.state='interrupted';job.error='Server stopped during invocation';run.state='interrupted';run.blocker=job.error;this.store.putRun(run);}
-      else {
-        const failure=error as {retryable?:boolean;code?:string};
-        const retryable=failure.retryable===true&&!ac.signal.aborted&&!terminal.has(run.state);
-        job.error=error instanceof DomainError?error.message:ac.signal.aborted?'Provider timeout or cancellation':failure.code?`Provider failure: ${String(failure.code).slice(0,80)}`:'Provider invocation failed; inspect adapter configuration.';
-        if(retryable&&job.attempts<=run.limits.maxRetries){job.state='queued';job.availableAt=Date.now()+Math.min(5000,250*2**job.attempts);job.messageId=undefined;}
-        else job.state='failed';
-      }
-      this.putJob(run, job);
+      // Reload the persisted job after rollback. Never retry a provider call
+      // because a local write failed after its usage was already settled.
+      this.store.tx(() => {
+        run=this.store.require<Run>('runs',runId);job=this.store.require<Job>('jobs',jobId);
+        // Without authoritative usage, retain the reserved estimate as spent; retries reserve independently.
+        if(!accounted)this.account(run,job,model,undefined,inputEstimate,message.content.length);
+        message.status='interrupted';this.putMessage(message);
+        if(run.state==='cancelled'){job.state='cancelled';}
+        else if(this.stopping && (run.state === 'interrupted' || !terminal.has(run.state))){job.state='interrupted';job.error='Server stopped during invocation';run.state='interrupted';run.blocker=job.error;this.store.putRun(run);}
+        else {
+          const failure=error as {retryable?:boolean;code?:string};
+          const retryable=!accounted&&failure.retryable===true&&!ac.signal.aborted&&!terminal.has(run.state);
+          job.error=error instanceof DomainError?error.message:ac.signal.aborted?'Provider timeout or cancellation':failure.code?`Provider failure: ${String(failure.code).slice(0,80)}`:'Provider invocation failed; inspect adapter configuration.';
+          if(retryable&&job.attempts<=run.limits.maxRetries){job.state='queued';job.availableAt=Date.now()+Math.min(5000,250*2**job.attempts);job.messageId=undefined;}
+          else job.state='failed';
+        }
+        this.putJob(run, job);
+      });
     } finally {clearTimeout(timeout);removeAbort();}
+  }
+
+  private publishReply(run: Run, job: Job, message: Message, result: ProviderResult, participant: Participant) {
+    message.status = 'complete';
+    this.putMessage(message);
+    if (result.toolCalls.length) {
+      if (job.toolRounds >= 3 || result.toolCalls.length > 4) {
+        job.state = 'failed';
+        job.error = 'Tool round or action limit reached';
+        this.putJob(run, job);
+        return;
+      }
+      job.toolRounds++;
+      job.continuation ??= [];
+      const approvals = result.toolCalls.map(call => this.broker.request(run, call.name, call.arguments, job.id));
+      job.continuation.push({
+        role: 'assistant', content: result.text, ...(result.native ? { native: result.native } : {}), toolCalls: result.toolCalls,
+      });
+      job.pendingApprovalIds = approvals.map(a => a.id);
+      job.pendingToolCalls = result.toolCalls.map((call, i) => ({ approvalId: approvals[i]!.id, toolCallId: call.id }));
+      job.state = 'waiting_approval';
+      this.putJob(run, job);
+      return;
+    }
+    if (job.phase === 'response') {
+      const normalized = message.content.trim().toLowerCase();
+      const repeated = this.store.list<Message>('messages', {runId: run.id}).some(m =>
+        m.id !== message.id && m.participantId === participant.id && m.status === 'complete' && m.content.trim().toLowerCase() === normalized);
+      if (repeated) {
+        job.state = 'failed';
+        job.error = 'Repeated identical contribution detected; conversation stopped instead of repeating status.';
+        this.putJob(run, job);
+        this.block(run, job.error);
+        return;
+      }
+    }
+    if (run.mode === 'delegation' && job.phase === 'plan' && !terminal.has(run.state)) {
+      this.expandDelegation(run, job, message, result.text);
+    }
+    job.state = 'completed';
+    job.error = undefined;
+    this.putJob(run, job);
+    const artifact: Artifact = {
+      id: uid(), roomId: run.roomId, runId: run.id, name: `${participant.label} - ${job.phase} ${job.round+1}`,
+      content: message.content, createdAt: now(),
+    };
+    this.store.put('artifacts', artifact);
+    this.store.event('artifact.created', artifact, {roomId: run.roomId, runId: run.id});
   }
   private account(run:Run,job:Job,model:ModelConfig,usage:{inputTokens:number;outputTokens:number}|undefined,inputEstimate:number,outputChars:number) {
     const inputTokens=usage?.inputTokens??inputEstimate;const outputTokens=usage?.outputTokens??Math.max(outputChars,run.limits.maxOutputTokens);
