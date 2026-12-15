@@ -160,6 +160,7 @@ def verify_manifest(manifest, revision, actual):
 def read_members(raw):
     inventory = {}
     documents = {}
+    required = REQUIRED_FILES.copy()
     previous = ""
     names = set()
     total = 0
@@ -175,7 +176,13 @@ def read_members(raw):
                 if len(names) > MAX_MEMBERS or member.size < 0 or total > MAX_RELEASE_BYTES:
                     raise VerificationError("Release exceeds verification limits")
                 with archive.extractfile(member) as stream:
-                    if name in JSON_FILES:
+                    if name == "dist/server/agency-backup.js":
+                        # Older rollback packages have a database-only operator.
+                        content = stream.read()
+                        if b"./workspace-backup.js" in content:
+                            required.add("dist/server/workspace-backup.js")
+                        sha256 = hashlib.sha256(content).hexdigest()
+                    elif name in JSON_FILES:
                         if member.size > MAX_JSON_BYTES:
                             raise VerificationError("Release metadata exceeds verification limits")
                         content = stream.read()
@@ -191,7 +198,7 @@ def read_members(raw):
             remaining = padded - expanded.tell()
             if expanded.read(remaining + 1) != bytes(remaining):
                 raise VerificationError("Release has invalid tar padding or trailing members")
-    if (not REQUIRED_FILES <= inventory.keys() or MANIFEST not in documents
+    if (not required <= inventory.keys() or MANIFEST not in documents
             or not any(name.startswith("dist/shared/") for name in inventory)
             or not any(name.startswith("dist/web/assets/") and name.endswith(".js") for name in inventory)):
         raise VerificationError("Release is missing a runtime, client asset or operator file")

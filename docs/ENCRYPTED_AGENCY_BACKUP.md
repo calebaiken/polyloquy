@@ -1,4 +1,6 @@
-# Encrypted agency database backups
+# Encrypted agency backups
+
+Choose the recovery point before capture. Use [the stopped-server procedure](#coordinate-workspace-files-with-the-database) to include the room files written by approved actions. Use the online procedure below for database-only snapshots. Both use the same key custody and independent receipt checks. Keep an appropriate release and operator guide with each archived recovery point.
 
 The operator can capture a bound agency while its server is running. SQLite's online backup includes committed WAL transactions. The capture command encrypts the snapshot for an operator-selected RSA certificate using OpenSSL CMS with AES-256-GCM and RSA-OAEP with SHA-256. Keep the private decryption key offline. [SQLite online backup](https://www.sqlite.org/backup.html) · [OpenSSL CMS](https://docs.openssl.org/3.5/man1/openssl-cms/)
 
@@ -30,8 +32,24 @@ If a model was answering when the snapshot was taken, open the interrupted run a
 
 ## Coordinate workspace files with the database
 
-For a recovery point that includes approved workspace writes, stop the agency and other workspace writers before capturing either part. Seal the workspace files separately from `agency.cms`. Retain one trusted receipt that binds both ciphertext digests to the agency ID, source epoch and recipient certificate fingerprint. Include the workspace paths and content digests in the protected inventory. Record a known run and artifact to check after restore.
+Stop the service and all other workspace writers. Confirm the expected `DATA_DIR/forum.sqlite` and `DATA_DIR/workspaces` are present on a trusted local volume. The combined capture takes the same exclusive database ownership lock as the server. Run it as the agency account, with access to the database, its sidecars and lock, and read access to all room files. Keep the recipient certificate, scratch and output outside the agency tree. The private key stays offline. Record a known run, artifact and file digest for the recovery check.
 
-Check both ciphertext digests against that receipt before restoring either part. Use the database restore command in a new protected directory with the service stopped. Restore workspace files only under their expected room paths and verify the resulting file digests and permissions. Confirm that the new epoch rejects old grants and that a replacement installation can read the expected run and approved workspace output. Verify that repeating the completed approval cannot write the file again.
+Allow space on encrypted scratch storage for both a plaintext database snapshot and a plaintext container holding that snapshot and all room files. Allow separate space for the ciphertext. During recovery, the protected destination temporarily holds a copy of the ciphertext, the plaintext container and the extracted state together. Include headroom for SQLite overhead and journals.
 
-The Windows rehearsal used separately encrypted copies of a SQLite backup and one synthetic workspace file. It restored the exact file, run and inline artifact, and rejected altered ciphertext before restoring either part. The compiled broker refused a cross-room file read and reuse of completed approvals. Local scope checks rejected the prior grant and binding after the epoch changed. Live identity-provider recovery, production-secret custody and Linux recovery remain open.
+```text
+node dist/server/agency-backup.js capture-with-files DATA_DIR SCRATCH_PARENT RECIPIENT_CERT NEW_BACKUP_DIR
+node dist/server/agency-backup.js restore-with-files NEW_BACKUP_DIR/agency-with-files.cms EXPECTED_SHA256 RECIPIENT_CERT PRIVATE_KEY AGENCY_ID SOURCE_EPOCH NEW_DATA_DIR
+```
+
+1. Run the first command at capture time. Check the recipient fingerprint and retain the trusted receipt separately. It includes `sha256`, `agencyId`, `epoch`, `recipientFingerprint256`, `workspaceFiles` and `workspaceBytes`. The counts exclude directories and SQLite. Verify the encrypted file against this receipt after copying it to offline storage.
+2. Run the second command only at recovery time on a trusted operator host with the destination service stopped. Use the independently retained digest, agency ID and source epoch. Match the command to the archive type. Older `agency.cms` backups still use `restore` and require their own separately protected files.
+3. Check the new receipt against the original agency, previous epoch and file counts. Confirm a different epoch, correct service ownership, the known file digest and expected history. The database is published last. If the command stops partway through, keep the destination private and investigate any reported publication or cleanup condition. Never point the service at a partial directory.
+4. Restore the matching identity provider, PostgreSQL, configuration, CA trust, service secrets and enrollment custody from separate protected backups. Review pending and uncertain work before startup. Keep the old agency offline during cutover. Enroll a new device and verify the old grant and stale binding are rejected. Check the known run and artifact. Repeating its request key should recover the original run without invoking a model again.
+
+The encrypted container holds the SQLite snapshot and an ordered inventory of room directories and regular files. It preserves empty directories, zero-length files and binary contents. Each file has a byte count and SHA-256 digest. Reads and writes use chunks of up to 1 MiB. The inventory allows 100,000 entries including the workspace root and directories, with paths up to 240 UTF-16 code units beneath a room. A missing root, unknown room ID, link, conflicting name, unsupported path or changed source fails capture. Keep writers stopped even though the command checks for changes. Review refused entries before choosing another recovery point.
+
+This is a content backup. It excludes alternate streams, extended attributes, timestamps, original ownership and access lists. Restore creates private files and directories. Verify permissions before handing them to the service account. Custom storage outside the standard workspace tree needs its own backup.
+
+## Rehearse with disposable data
+
+From a built checkout run `node scripts/verify-sealed-recovery.mjs`. For an extracted release with locked production dependencies installed, change to its root and run the script by absolute path from the trusted checkout. The script uses fresh local credentials and a synthetic HTTPS issuer. It starts the compiled loopback server with OIDC, approves a mock file write, stops the process, captures the agency, independently reads the encrypted inventory and restores into a second directory. It checks device revocation, stale binding refusal, replacement access, exact history and rejection of a repeated approval. This Windows exercise leaves live provider, production custody and Linux service verification open.

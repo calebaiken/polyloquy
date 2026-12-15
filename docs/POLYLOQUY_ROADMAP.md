@@ -6,6 +6,8 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 ## Private alpha checkpoint, 2026-12-15
 
+E3 includes [coordinated stopped-server recovery](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database) for the database and workspace files. The compiled Windows rehearsal verified a replacement grant, refused the original grant after restore and replayed an existing request without extra mock inference. Next verify the service and independent provider backups together on an isolated Linux host. Production custody and real installed-device recovery remain open.
+
 E2 now includes shared single-agent and group discussion controls backed by the existing scheduler, with a version check at admission, explicit retry and mailbox history across reconnects. The [Windows 0.1.15 package](../packaging/windows/README.md#0115-windows-package-verification) passed fresh installation, startup, protected ticket entry, empty Inbox navigation and removal. The [two-client checks](ALPHA_PROGRESS.md) used synthetic grants and mock models. Remaining checks include the 0.1.14 upgrade, installed authenticated group work and draft recovery, private system-browser enrollment with the self-hosted provider, the same workflows on a physical iPhone and isolated Linux installation, restart, rollback and restoration.
 
 ## A — Persistent Agent Forum

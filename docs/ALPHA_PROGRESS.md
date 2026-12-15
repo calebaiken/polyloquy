@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Coordinated agency and workspace recovery, 2026-12-15
+
+The [stopped-server commands](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database) seal the database and standard room files together. Online database-only capture remains available. The production build and all 292 Node tests passed on Windows with zero skips. The [recovery tests](../tests/workspace-recovery.test.ts) include multiple rooms, empty directories, binary files across chunk boundaries, an active server lock, links, damaged inventories, wrong bindings and preservation of an unrelated file added during restore.
+
+The [process rehearsal](../scripts/verify-sealed-recovery.mjs) ran the compiled OIDC entrypoint against a temporary HTTPS identity fixture and a mock model. The original server refused anonymous access (401). An approved write produced one file. A separate inspection of the decrypted inventory verified its bytes and the database digest. A new process serving the restored directory refused the old device (401) and the old epoch on a replacement grant (409). The replacement read the same run, job, messages, usage, artifact and approval. Repeating the original submission preserved the two recorded invocations. Repeating the decision returned 409 and left file contents and modification time unchanged.
+
+Keep real Keycloak and PostgreSQL restoration, system-browser MFA, protected secret custody, installed Windows and iPhone convergence and isolated Linux service lifecycle checks open. On an authorized Linux host, repeat the package rehearsal, verify ownership and systemd recovery, then restore the independently backed-up provider and agency together. The fixture exercises signed credentials without live provider enrollment.
+
 ### Windows installation and server recovery, 2026-12-15
 
 The [0.1.15 installer](../packaging/windows/README.md#0115-windows-package-verification) uses application revision `f382d390e5d06f76aa41a248371c13167d6d810b` and packaging revision `367811e97bc82dcd5d88306e5b6c680e80813981`. Fresh installation, file identity, Start launch, app-local runtimes, protected ticket interaction, empty Inbox navigation, exit and removal passed. A second Start launch connected to the packaged loopback server. The test selected a workspace, a discussion, two agents in reverse directory order and a four-call roundtable plan. The window was minimized before submission. SQLite contained zero runs, jobs and usage rows afterward. Both test installations were removed and the fixture server stopped. The MSI remains unsigned.

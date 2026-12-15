@@ -4,12 +4,13 @@ import {
   chmodSync, closeSync, copyFileSync, createReadStream, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync,
   mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { protectNewOperatorDirectory } from './enrollment-vault.js';
 import { inspectBoundSnapshot, inspectEpochResetTarget, resetSecurityEpoch } from './security.js';
 import { Store } from './storage.js';
+import { packWorkspace, unpackWorkspace, WorkspaceStage } from './workspace-backup.js';
 
 function localPath(path: string) {
   const absolute = resolve(path);
@@ -33,13 +34,14 @@ function createDestination(path: string) {
 }
 
 class PublishedFileError extends Error {
-  constructor(readonly receipt: Record<string, string>, readonly status: string, message: string, cause: unknown) {
+  constructor(readonly receipt: Record<string, string | number>, readonly status: string, message: string, cause: unknown) {
     super(message, { cause });
   }
 }
 
 class BackupStage {
   private readonly files = new Set<string>();
+  workspace?: WorkspaceStage;
   private closed = false;
   constructor(readonly directory: string, readonly label: string) {}
 
@@ -65,14 +67,16 @@ class BackupStage {
       this.files.delete(path);
     }
     if (!keep) {
+      try { this.workspace?.clean(); } catch (error) { failures.push(error); }
       try { rmdirSync(this.directory); this.closed = true; } catch (error) { failures.push(error); }
     }
     if (failures.length) throw new AggregateError(failures, 'Cleanup incomplete in ' + this.label);
   }
 
-  publish<T extends Record<string, string>>(pending: string, name: string, receipt: T): T {
+  publish<T extends Record<string, string | number>>(pending: string, name: string, receipt: T): T {
     this.clean(pending);
-    const entries = readdirSync(this.directory);
+    const entries = readdirSync(this.directory).filter(entry => !this.workspace || entry !== 'workspaces');
+    if (this.workspace) this.workspace.finish();
     if (entries.length !== 1 || entries[0] !== basename(pending)) throw Error('The destination changed during preparation');
     // This publishes one complete file and atomically refuses an intervening destination.
     linkSync(pending, join(this.directory, name));
@@ -162,8 +166,17 @@ function inspectSnapshot(path: string) {
   } finally { db.close(); }
 }
 
-export async function captureAgency(sourceDir: string, scratchParent: string, certificate: string, output: string) {
+export async function captureAgency(sourceDir: string, scratchParent: string, certificate: string, output: string,
+  withFiles = false) {
   const source = canonical(join(sourceDir, 'forum.sqlite'), 'file');
+  if (withFiles) {
+    // Scratch plaintext, the recipient and the output must stay outside the
+    // agency tree. In particular, do not capture the backup itself.
+    for (const path of [scratchParent, certificate, output]) {
+      const part = relative(dirname(source), resolve(path));
+      if (!isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep)) throw Error('Overlapping agency backup paths');
+    }
+  }
   const path = mkdtempSync(join(canonical(scratchParent, 'directory'), '.polyloquy-backup-'));
   const work = new BackupStage(path, basename(path));
   let destination: BackupStage | undefined;
@@ -172,25 +185,38 @@ export async function captureAgency(sourceDir: string, scratchParent: string, ce
     const recipient = stageRecipient(certificate, work);
     destination = new BackupStage(createDestination(output), 'NEW_BACKUP_DIR');
     await protectNewOperatorDirectory(destination.directory);
-    const partial = destination.createFile('agency.cms.partial');
+    const name = withFiles ? 'agency-with-files.cms' : 'agency.cms';
+    const partial = destination.createFile(name + '.partial');
     const snapshot = work.createFile('snapshot.sqlite', true);
-    const db = new DatabaseSync(source, { readOnly: true });
-    try { await backup(db, snapshot); } finally { db.close(); }
-    const binding = inspectSnapshot(snapshot);
+    const payload = withFiles ? work.createFile('bundle.sqlite', true) : snapshot;
+    // Hold the runtime's exclusive ownership lock across both reads. The
+    // database-only path still supports online capture of committed WAL data.
+    const owner = withFiles ? new Store(source, true, inspectBoundSnapshot) : undefined;
+    const db = owner?.db ?? new DatabaseSync(source, { readOnly: true });
+    let binding, counts;
+    try {
+      await backup(db, snapshot);
+      binding = inspectSnapshot(snapshot);
+      if (withFiles) counts = packWorkspace(payload, snapshot, dirname(source));
+    } finally {
+      if (owner) owner.close();
+      else db.close();
+    }
     await openssl(['-encrypt', '-binary', '-stream', '-aes-256-gcm', '-outform', 'DER',
       '-recip', recipient.path, '-keyopt', 'rsa_padding_mode:oaep', '-keyopt', 'rsa_oaep_md:sha256',
-      '-in', snapshot, '-out', partial], false);
+      '-in', payload, '-out', partial], false);
     syncFile(partial);
     const digest = await sha256(partial);
     work.clean();
-    return destination.publish(partial, 'agency.cms', {
+    return destination.publish(partial, name, {
       sha256: digest, agencyId: binding.id, epoch: binding.epoch, recipientFingerprint256: recipient.fingerprint,
+      ...counts,
     });
   } catch (error) { return abortStages(error, work, destination); }
 }
 
 export async function restoreAgency(archive: string, digest: string, certificate: string, privateKey: string,
-  agencyId: string, epoch: string, output: string) {
+  agencyId: string, epoch: string, output: string, withFiles = false) {
   if (!/^[0-9a-f]{64}$/.test(digest)) throw Error('Supply the independently retained archive SHA-256');
   const source = canonical(archive, 'file');
   const key = canonical(privateKey, 'file');
@@ -203,11 +229,17 @@ export async function restoreAgency(archive: string, digest: string, certificate
     copyFileSync(source, encrypted);
     if (await sha256(encrypted) !== digest) throw Error('Backup digest mismatch');
     const snapshot = destination.createFile('candidate.sqlite', true);
+    const payload = withFiles ? destination.createFile('bundle.sqlite', true) : snapshot;
     await openssl(['-decrypt', '-binary', '-inform', 'DER', '-recip', recipient.path,
-      '-inkey', key, '-in', encrypted, '-out', snapshot], true);
-    if (process.platform !== 'win32') chmodSync(snapshot, 0o600);
-    inspectSnapshot(snapshot);
+      '-inkey', key, '-in', encrypted, '-out', payload], true);
+    if (process.platform !== 'win32') chmodSync(payload, 0o600);
     const guard = { expectedAgencyId: agencyId, expectedEpoch: epoch, confirmRevokeAll: true as const };
+    let counts;
+    if (withFiles) {
+      destination.workspace = new WorkspaceStage(destination.directory);
+      counts = unpackWorkspace(payload, snapshot, destination.workspace, db => inspectEpochResetTarget(db, guard));
+    }
+    inspectSnapshot(snapshot);
     const store = new Store(snapshot, true, db => { inspectEpochResetTarget(db, guard); });
     let next;
     try {
@@ -218,7 +250,7 @@ export async function restoreAgency(archive: string, digest: string, certificate
     const binding = inspectSnapshot(snapshot);
     if (binding.id !== agencyId || binding.epoch !== next.epoch || binding.epoch === epoch) throw Error('Restored binding mismatch');
     syncFile(snapshot);
-    return destination.publish(snapshot, 'forum.sqlite', { agencyId, previousEpoch: epoch, epoch: next.epoch });
+    return destination.publish(snapshot, 'forum.sqlite', { agencyId, previousEpoch: epoch, epoch: next.epoch, ...counts });
   } catch (error) { return abortStages(error, destination); }
 }
 
@@ -226,9 +258,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   try {
     const [mode, ...args] = process.argv.slice(2);
     let receipt;
-    if (mode === 'capture' && args.length === 4) receipt = await captureAgency(args[0]!, args[1]!, args[2]!, args[3]!);
-    else if (mode === 'restore' && args.length === 7) receipt = await restoreAgency(args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!);
-    else throw Error('Usage: agency-backup capture DATA_DIR SCRATCH_PARENT RECIPIENT_CERT NEW_BACKUP_DIR | restore ARCHIVE SHA256 RECIPIENT_CERT PRIVATE_KEY AGENCY_ID EPOCH NEW_DATA_DIR');
+    if ((mode === 'capture' || mode === 'capture-with-files') && args.length === 4)
+      receipt = await captureAgency(args[0]!, args[1]!, args[2]!, args[3]!, mode === 'capture-with-files');
+    else if ((mode === 'restore' || mode === 'restore-with-files') && args.length === 7)
+      receipt = await restoreAgency(args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!, mode === 'restore-with-files');
+    else throw Error('Usage: agency-backup capture[-with-files] DATA_DIR SCRATCH_PARENT RECIPIENT_CERT NEW_BACKUP_DIR | restore[-with-files] ARCHIVE SHA256 RECIPIENT_CERT PRIVATE_KEY AGENCY_ID EPOCH NEW_DATA_DIR');
     console.log(JSON.stringify(receipt));
   } catch (error) {
     // Filesystem/SQLite errors can contain local paths or values. Keep diagnostics bounded.

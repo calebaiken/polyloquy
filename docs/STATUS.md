@@ -2,6 +2,8 @@
 
 Updated 2026-12-15 (America/New_York).
 
+The new [combined backup commands](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database) capture a stopped agency and its workspace files in one encrypted archive. Windows verification covered 292 Node tests and recovery through the compiled server with a synthetic HTTPS issuer. Real identity-provider restoration, isolated Linux service operation and installed cross-device recovery remain open.
+
 [The alpha ledger](ALPHA_PROGRESS.md) tracks the current Windows client, server, security, deployment and verification work. The [Windows 0.1.15 MSI](../packaging/windows/README.md#0115-windows-package-verification) passed fresh installation and removal, Start launch, protected ticket checks and empty Inbox navigation. The shared client supports version-checked group runs, historical authors and newest-first mailbox recovery. The updated server commits run controls atomically and reconciles interrupted cancellations without repeating work. The dated sections below retain earlier results.
 
 Authoritative target: one installed desktop/mobile application connected to a persistent AI R&D agency on a user-provided VPS. The server owns state, credentials and authorized execution independently of client lifecycle. React remains the development/admin interface; browser evidence is not native-device acceptance. The first private-cloud alpha remains incomplete.
