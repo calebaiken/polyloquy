@@ -2,7 +2,9 @@
 
 Updated 2026-12-15 (America/New_York).
 
-Two Dart API processes using separate synthetic grants [recovered the same completed task through HTTPS](ALPHA_PROGRESS.md#two-dart-processes-through-loopback-https-2026-12-15) after both exited during execution and the server restarted. Repeating activation twice preserved one mock invocation. The packaged [loopback proxy](../packaging/linux/README.md#rehearse-the-native-api-over-https-on-one-host) requires explicit setup. Installed applications, a real identity provider and Linux deployment remain separate acceptance gates.
+The [Windows native session rehearsal](ALPHA_PROGRESS.md#windows-native-session-with-keycloak-over-https-2026-12-15) verified HTTPS sign-in with Keycloak and PostgreSQL, Windows Credential Manager persistence, draft recovery, token rotation and immediate revocation. The server retired the disposable provider client after reopening its database. Synthetic factors were entered by a test driver. Installed system-browser authentication and production certificate trust remain open.
+
+Two Dart API processes using separate synthetic grants [recovered the same completed task through HTTPS](ALPHA_PROGRESS.md#two-dart-processes-through-loopback-https-2026-12-15) after both exited during execution and the server restarted. Repeating activation twice preserved one mock invocation. The packaged [loopback proxy](../packaging/linux/README.md#rehearse-the-native-api-over-https-on-one-host) requires explicit setup. That exercise used a synthetic issuer. Installed applications and Linux deployment remain separate acceptance gates.
 
 The new [combined backup commands](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database) capture a stopped agency and its workspace files in one encrypted archive. Windows verification covered 292 Node tests and recovery through the compiled server with a synthetic HTTPS issuer. Real identity-provider restoration, isolated Linux service operation and installed cross-device recovery remain open.
 

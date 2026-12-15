@@ -1,37 +1,81 @@
 #Requires -Version 7.2
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Archives')]
 param(
-    [Parameter(Mandatory = $true)][string]$JavaArchive,
-    [Parameter(Mandatory = $true)][string]$KeycloakArchive,
-    [Parameter(Mandatory = $true)][string]$PostgresArchive
+    [Parameter(Mandatory, ParameterSetName = 'Archives')][string]$JavaArchive,
+    [Parameter(Mandatory, ParameterSetName = 'Archives')][string]$KeycloakArchive,
+    [Parameter(Mandatory, ParameterSetName = 'Archives')][string]$PostgresArchive,
+    [Parameter(Mandatory, ParameterSetName = 'Prepare')][switch]$PrepareCompact,
+    [Parameter(Mandatory, ParameterSetName = 'Prepared')][string]$PreparedDirectory,
+    [Parameter(Mandatory, ParameterSetName = 'Prepared')][ValidatePattern('^[a-f0-9]{64}$')][string]$RuntimeSha256,
+    [Parameter(ParameterSetName = 'Prepared')][Parameter(ParameterSetName = 'Archives')][switch]$Https
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'This helper is an isolated Windows lab, not a deployment installer.' }
-$packages = @(
-    @{ Path = (Resolve-Path -LiteralPath $JavaArchive).Path; Folder = 'java'; Hash = '636bdc13dc649ddc7d5921c5c7d23cca6e44fd19d662b45cc9c02135a6c96c42' },
-    @{ Path = (Resolve-Path -LiteralPath $KeycloakArchive).Path; Folder = 'identity'; Hash = '321ffee62ec28fab18fe885d8cd62cc814edce72a35cd062dc81b504c1a406b3' },
-    @{ Path = (Resolve-Path -LiteralPath $PostgresArchive).Path; Folder = 'database'; Hash = 'e2246ba91d22345bc3d017586c09ede52d9df180b1eeb480f050445f1cad84e2' }
-)
-foreach ($package in $packages) {
-    if ((Get-FileHash -LiteralPath $package.Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $package.Hash) { throw 'Pinned package checksum mismatch; nothing executed.' }
+$appRoot = Split-Path -Parent $PSScriptRoot
+$stageHelper = Join-Path $PSScriptRoot 'stage-windows-identity.py'
+if ($PSCmdlet.ParameterSetName -eq 'Archives') {
+    $packages = @(
+        @{ Path = (Resolve-Path -LiteralPath $JavaArchive).Path; Folder = 'java'; Hash = '636bdc13dc649ddc7d5921c5c7d23cca6e44fd19d662b45cc9c02135a6c96c42' },
+        @{ Path = (Resolve-Path -LiteralPath $KeycloakArchive).Path; Folder = 'identity'; Hash = '321ffee62ec28fab18fe885d8cd62cc814edce72a35cd062dc81b504c1a406b3' },
+        @{ Path = (Resolve-Path -LiteralPath $PostgresArchive).Path; Folder = 'database'; Hash = 'e2246ba91d22345bc3d017586c09ede52d9df180b1eeb480f050445f1cad84e2' }
+    )
+    foreach ($package in $packages) {
+        if ((Get-FileHash -LiteralPath $package.Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $package.Hash) { throw 'Pinned package checksum mismatch; nothing executed.' }
+    }
 }
+if ($PSCmdlet.ParameterSetName -eq 'Prepared') {
+    $labRoot = (Resolve-Path -LiteralPath $PreparedDirectory).Path
+    $acl = Get-Acl -LiteralPath $labRoot
+    $allowed = @([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18')
+    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 2 -or
+        $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $allowed) { throw 'Expected the private fixture directory' }
+    foreach ($rule in $rules) {
+        if ($rule.IdentityReference.Value -notin $allowed -or $rule.IsInherited -or
+            $rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne 'FullControl' -or
+            $rule.InheritanceFlags -ne 'ContainerInherit,ObjectInherit' -or $rule.PropagationFlags -ne 'None') {
+            throw 'Private fixture permissions changed'
+        }
+    }
+    & python -I -S -B $stageHelper $labRoot --verify $RuntimeSha256
+    if ($LASTEXITCODE) { throw 'Staged runtime verification failed' }
+} else {
+    $labRoot = Join-Path (Join-Path $appRoot 'docs\local') ('keycloak-postgres-runtime-' + [Guid]::NewGuid().ToString())
+    [System.IO.Directory]::CreateDirectory($labRoot) | Out-Null
+    # Protect the whole fresh fixture before writing any synthetic credentials or databases.
+    $acl = Get-Acl -LiteralPath $labRoot
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @([System.Security.Principal.WindowsIdentity]::GetCurrent().User, [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
+        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+    }
+    Set-Acl -LiteralPath $labRoot -AclObject $acl
+    if ($PrepareCompact) {
+        Write-Output "Prepared directory $labRoot"
+        & python -I -S -B $stageHelper $labRoot --download
+        if ($LASTEXITCODE) { throw 'Compact runtime preparation failed' }
+        return
+    }
+    foreach ($package in $packages) { Expand-Archive -LiteralPath $package.Path -DestinationPath (Join-Path $labRoot $package.Folder) }
+}
+[GC]::Collect()
+[GC]::WaitForPendingFinalizers()
 foreach ($port in @(18181, 15432)) {
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
     try { $listener.Start() } finally { $listener.Stop() }
 }
-$appRoot = Split-Path -Parent $PSScriptRoot
-$labRoot = Join-Path (Join-Path $appRoot 'docs\local') ('keycloak-postgres-runtime-' + [Guid]::NewGuid().ToString())
-[System.IO.Directory]::CreateDirectory($labRoot) | Out-Null
-# Protect the whole fresh fixture before writing any synthetic credentials or databases.
-$acl = Get-Acl -LiteralPath $labRoot
-$acl.SetAccessRuleProtection($true, $false)
-foreach ($sid in @([System.Security.Principal.WindowsIdentity]::GetCurrent().User, [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
-    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+if ($Https -or $PreparedDirectory) {
+    $os = Get-CimInstance Win32_OperatingSystem -Property FreeVirtualMemory,FreePhysicalMemory
+    $drive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($labRoot))
+    if ($os.FreeVirtualMemory -lt 1536 * 1024 -or $os.FreePhysicalMemory -lt 1024 * 1024 -or
+        $drive.AvailableFreeSpace -lt 420MB) { throw 'Insufficient resources for the isolated identity lab' }
 }
-Set-Acl -LiteralPath $labRoot -AclObject $acl
-foreach ($package in $packages) { Expand-Archive -LiteralPath $package.Path -DestinationPath (Join-Path $labRoot $package.Folder) }
-[GC]::Collect()
-[GC]::WaitForPendingFinalizers()
+if ($Https) {
+    $cert = Join-Path $labRoot 'issuer.crt'
+    $key = Join-Path $labRoot 'issuer.key'
+    $openssl = Join-Path $env:ProgramFiles 'Git\mingw64\bin\openssl.exe'
+    & $openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj '/CN=Disposable identity lab' -addext 'subjectAltName=IP:127.0.0.1' -out $cert -keyout $key *> (Join-Path $labRoot 'certificate.log')
+    if ($LASTEXITCODE) { throw 'Unable to create the disposable identity certificate' }
+}
 $javaPath = Join-Path $labRoot 'java\jdk-25.0.5+8'
 $identityCommand = Join-Path $labRoot 'identity\keycloak-26.8.2\bin\kc.bat'
 $pgBin = Join-Path $labRoot 'database\pgsql\bin'
@@ -94,6 +138,13 @@ $pgStartAttempted = $false
 $savedEnvironment = @{}
 foreach ($name in @('JAVA_HOME','JAVA_OPTS','KC_BOOTSTRAP_ADMIN_USERNAME','KC_BOOTSTRAP_ADMIN_PASSWORD','KC_DB','KC_DB_URL','KC_DB_USERNAME','KC_DB_PASSWORD','KC_DB_POOL_INITIAL_SIZE','KC_DB_POOL_MIN_SIZE','KC_DB_POOL_MAX_SIZE')) { $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 try {
+    # Ignore machine-wide provider, proxy and debugger options in the local lab.
+    foreach ($entry in @(Get-ChildItem Env:)) {
+        if ($entry.Name -match '^(KC_|KCKEY_|QUARKUS_|PG|JAVA_TOOL_OPTIONS$|JAVA_OPTS_APPEND$|JDK_JAVA_OPTIONS$|_JAVA_OPTIONS$|DEBUG$)') {
+            $savedEnvironment[$entry.Name] = $entry.Value
+            [Environment]::SetEnvironmentVariable($entry.Name, $null, 'Process')
+        }
+    }
     Save-ProcessRecord
     & (Join-Path $pgBin 'initdb.exe') -D $pgData --username=polyloquy_lab_admin --pwfile=$adminPasswordFile --auth=scram-sha-256 --encoding=UTF8 --locale=C *> (Join-Path $labRoot 'initdb.log')
     if ($LASTEXITCODE -ne 0) { throw 'Fresh PostgreSQL cluster initialization failed; inspect the protected local log.' }
@@ -152,7 +203,13 @@ host all all ::0/0 reject
     $env:KC_DB_POOL_MAX_SIZE = '3'
     Write-Output "Starting the isolated PostgreSQL identity lab. Credential FILE: $credentialPath"
     Write-Output "Runtime log: $(Join-Path $labRoot 'runtime.log')"
-    & $identityCommand start-dev --http-host=127.0.0.1 --http-port=18181 --hostname=http://127.0.0.1:18181 --cache=local --health-enabled=false --metrics-enabled=false *> (Join-Path $labRoot 'runtime.log')
+    if ($Https) {
+        $processRecord.transport = 'https'
+        Save-ProcessRecord
+        & $identityCommand start --http-enabled=false --http-host=127.0.0.1 --https-port=18181 --hostname=https://127.0.0.1:18181 "--https-certificate-file=$cert" "--https-certificate-key-file=$key" --cache=local --health-enabled=false --metrics-enabled=false *> (Join-Path $labRoot 'runtime.log')
+    } else {
+        & $identityCommand start-dev --http-host=127.0.0.1 --http-port=18181 --hostname=http://127.0.0.1:18181 --cache=local --health-enabled=false --metrics-enabled=false *> (Join-Path $labRoot 'runtime.log')
+    }
     $processRecord.identityExitCode = $LASTEXITCODE
     if ($LASTEXITCODE -ne 0) { throw 'Identity lab stopped with an error; inspect its protected local runtime log.' }
 } finally {

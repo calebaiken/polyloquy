@@ -1,16 +1,14 @@
 // Run from a trusted build or extracted release. Two real Dart client processes
 // use independent synthetic grants. No browser, keychain or installed UI is tested.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { request } from 'node:https';
-import { createServer } from 'node:net';
+import { readFileSync, readdirSync } from 'node:fs';
+import { boundary, startTestProxy, until } from './support/loopback-proxy.mjs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withTestAgency } from './support/oidc-agency.mjs';
 
@@ -22,13 +20,6 @@ const { checkPrivateHttps } = await import(pathToFileURL(resolve('scripts/check-
 const { exportNativeSetup } = await import(pathToFileURL(resolve('scripts/export-native-setup.mjs')).href);
 const host = '127.0.0.1';
 
-async function until(predicate, stage) {
-  const end = performance.now() + 10000;
-  while (!await predicate()) {
-    if (performance.now() >= end) throw Error('Timeout at ' + stage);
-    await delay(50);
-  }
-}
 async function bounded(promise, stage, ms = 15000) {
   let timer;
   try {
@@ -36,14 +27,6 @@ async function bounded(promise, stage, ms = 15000) {
       timer = setTimeout(() => reject(Error('Timeout at ' + stage)), ms);
     })]);
   } finally { clearTimeout(timer); }
-}
-async function port() {
-  const probe = createServer();
-  probe.listen(0, host);
-  await once(probe, 'listening');
-  const value = probe.address().port;
-  await new Promise(resolve => probe.close(resolve));
-  return value;
 }
 function inspect(dbPath) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -94,39 +77,14 @@ function openClient(env, setup, device, certificate) {
   };
 }
 
-function boundary(origin, ca, path, headers = {}) {
-  return new Promise((ok, fail) => {
-    const req = request(origin + path, { ca, headers, agent: false, signal: AbortSignal.timeout(3000) }, res => {
-      res.resume();
-      res.on('end', () => ok({ status: res.statusCode, cache: res.headers['cache-control'] }));
-      res.on('error', fail);
-    });
-    req.on('error', fail);
-    req.end();
-  });
-}
 async function exercise({ root, env, source, certificate, enroll, start, stop, issuerCert, introspections, active, stopIssuer }) {
   const db = join(source, 'forum.sqlite');
   const first = await enroll(source), second = await enroll(source);
   assert.notEqual(first.id, second.id);
   const backend = new URL(await start(source));
-  const edge = await port();
-  const origin = 'https://' + host + ':' + edge;
   const cert = readFileSync(certificate('agency').cert, 'utf8');
   const ca = [cert, readFileSync(issuerCert)];
-  const config = readFileSync('packaging/linux/loopback-https.conf', 'utf8')
-    .replaceAll('127.0.0.1:8443', host + ':' + edge).replaceAll('127.0.0.1:4317', backend.host);
-  assert.deepEqual(config.match(/\blisten\s+[^;]+;/g), ['listen ' + host + ':' + edge + ' ssl default_server;']);
-  const settings = 'daemon off; master_process off; worker_processes 1;\n' +
-    'error_log logs/error.log crit; events { worker_connections 128; }\nhttp {\n' + config + '\n}\n';
-  mkdirSync(join(root, 'logs'), { mode: 0o700 });
-  mkdirSync(join(root, 'temp'), { mode: 0o700 });
-  writeFileSync(join(root, 'nginx.conf'), settings, { flag: 'wx', mode: 0o600 });
-  const args = ['-p', './', '-c', 'nginx.conf'];
-  const options = { env, cwd: root, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] };
-  execFileSync(nginx, [...args, '-t'], { ...options, timeout: 10000 });
-  const proxy = spawn(nginx, args, options);
-  const exited = once(proxy, 'exit');
+  const { origin, close } = await startTestProxy({ root, env, nginx, backend, ca });
   const clients = [];
   const setup = (device, port) => exportNativeSetup(db, { origin, deviceId: device.id, platform: 'windows',
     redirectUri: 'http://' + host + ':' + port + '/callback' });
@@ -137,12 +95,6 @@ async function exercise({ root, env, source, certificate, enroll, start, stop, i
     return agent;
   };
   try {
-    await until(async () => {
-      assert.equal(proxy.exitCode, null, 'nginx startup');
-      try { return (await boundary(origin, ca, '/api/session')).status === 401; }
-      catch (error) { if (error.code !== 'ECONNREFUSED') throw error; return false; }
-    }, 'loopback readiness');
-    assert.equal(readFileSync(join(root, 'logs/nginx.pid'), 'utf8').trim(), String(proxy.pid));
     const a = setup(first, 48001), b = setup(second, 48002);
     assert.notEqual(a.clientId, b.clientId);
     const preflight = await checkPrivateHttps(JSON.stringify(a), { ca });
@@ -272,8 +224,7 @@ async function exercise({ root, env, source, certificate, enroll, start, stop, i
       introspections: introspections(), proxyLogCheck: true };
   } finally {
     await Promise.allSettled(clients.map(c => c.abort()));
-    if (proxy.exitCode === null && proxy.signalCode === null) proxy.kill('SIGKILL');
-    await exited;
+    await close();
   }
 }
 

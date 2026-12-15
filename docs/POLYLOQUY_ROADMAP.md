@@ -6,7 +6,9 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 ## Private alpha checkpoint, 2026-12-15
 
-The [loopback HTTPS rehearsal](../packaging/linux/README.md#automated-windows-exercise) now covers two signed test grants, Dart process exit during work, server restart, matching task recovery, device revocation and issuer outage. The packaged proxy stays disabled by default. Continue with a trusted isolated self-hosted identity service and installed Windows system-browser authentication before assessing cross-device acceptance.
+The [Keycloak and Windows session test](ALPHA_PROGRESS.md#windows-native-session-with-keycloak-over-https-2026-12-15) now connects the E1 provider checks to the E2 Flutter client. The next Windows gate requires a trusted private issuer and a full installed application relaunch after system-browser MFA. Keep phone and isolated Linux acceptance open.
+
+The [loopback HTTPS rehearsal](../packaging/linux/README.md#automated-windows-exercise) covers two signed test grants, Dart process exit during work, server restart, matching task recovery, device revocation and issuer outage. The packaged proxy stays disabled by default. Repeat recovery across two independently installed devices before assessing cross-device acceptance.
 
 E3 includes [coordinated stopped-server recovery](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database) for the database and workspace files. The compiled Windows rehearsal verified a replacement grant, refused the original grant after restore and replayed an existing request without extra mock inference. Next verify the service and independent provider backups together on an isolated Linux host. Production custody and real installed-device recovery remain open.
 

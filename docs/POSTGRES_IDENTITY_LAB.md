@@ -1,5 +1,9 @@
 # Windows PostgreSQL identity component
 
+See [the Windows HTTPS procedure](#native-windows-sign-in-over-loopback-https) below for the native session test. The original reference procedure uses HTTP.
+
+## Original protocol lab
+
 This isolated check continues the approved E1 design. It uses Keycloak26.8.2, PostgreSQL18.6 and synthetic credentials on this Windows machine. It does not establish a production installation, trusted HTTPS, owner recovery, backup/restore, native authentication, or Linux/iPhone acceptance.
 
 `scripts/start-keycloak-postgres-lab.ps1` accepts the same pinned Java and Keycloak ZIP archives as the H2 protocol lab, plus the official EDB PostgreSQL Windows binary archive. It verifies all archive hashes before extraction or execution, creates a new UUID fixture under ignored `docs/local`, and restricts its directory and inherited files to the current Windows user and SYSTEM. It changes no installed tools, Windows services, or real owner records. The PostgreSQL package has no Authenticode signature; provenance is the official TLS download and published archive SHA256, not a verified Windows signer.
@@ -39,3 +43,48 @@ After the independent live probes, the verified owned Java process was deliberat
 Independent direct SQL, DACL, mode-binding and post-cleanup HTTP-health evidence is retained. Native Windows listener enumeration remains partly inconclusive: reviewer netstat/.NET/cmdlet probes returned no fixture rows despite live SQL and HTTP200. A parent follow-up observed the PostgreSQL loopback listener and correct PID through all three interfaces, while Java's native TCP row was CLOSED despite healthy master metadata. Keep these observations separate; neither an empty native enumeration nor an HTTP200 proves host/public network isolation. No cause is asserted and no host-network acceptance is claimed. See the [independent component review](POSTGRES_IDENTITY_REVIEW.md) for the final evidence classification and score.
 
 Primary references: [Keycloak database support and bundled drivers](https://www.keycloak.org/server/db), [PostgreSQL initdb](https://www.postgresql.org/docs/18/app-initdb.html), [HBA first-match authentication](https://www.postgresql.org/docs/18/auth-pg-hba-conf.html), [pg_ctl lifecycle and Windows services](https://www.postgresql.org/docs/18/app-pg-ctl.html), [official Windows distribution page](https://www.postgresql.org/download/windows/), [EDB binary distribution](https://www.enterprisedb.com/download-postgresql-binaries) and [published archive checksum](https://get.enterprisedb.com/postgresql/postgresql-18.6-5-windows-x64-binaries.zip.sha256).
+
+## Native Windows sign-in over loopback HTTPS
+
+This opt-in test uses the shared Flutter authentication and storage code. It requires Windows, PowerShell 7.2+, Node with the project dependencies, Flutter with its packages, Git for Windows OpenSSL and a verified nginx 1.30.9 Windows executable. Build the server from this checkout first with `npm run build`. The test checks the nginx executable SHA-256 against `74889462ac1791524003f914dcc1a21c6aa257f32879417d556723a100ed0d01`. See [the proxy rehearsal](../packaging/linux/README.md#automated-windows-exercise) for its source. Use only a new disposable lab. Keep the full fixture directory private. It contains test keys, passwords, database files and logs.
+
+Add `-Https` to the three-archive launch above, or use the smaller two-step installation below. The latter requires Python 3.11+ and Windows curl. It downloads the same three pinned vendor ZIPs one at a time to temporary files in a protected directory. It checks archive size and digest before selecting the runtime files and discards the temporary archive when its handle closes. It omits optional PostgreSQL tools and Java development resources. Record the path and digest printed by the first command separately from that directory.
+
+```powershell
+./scripts/start-keycloak-postgres-lab.ps1 -PrepareCompact
+$lab = '<absolute prepared directory>'
+$digest = '<printed lowercase runtime SHA-256>'
+./scripts/start-keycloak-postgres-lab.ps1 -PreparedDirectory $lab -RuntimeSha256 $digest -Https
+```
+
+The second command verifies the private directory permissions and the full file inventory against the detached digest before executing anything from the runtime. A previously used directory fails this check. Launch needs at least 1,536 MiB of available commit, 1,024 MiB of physical memory and 420 MiB of disk space after staging. Keycloak uses [its TLS listener](https://www.keycloak.org/server/enabletls) with a temporary certificate, HTTP disabled, local cache and `sslRequired=all` on the generated realm. PostgreSQL uses local SCRAM over loopback TCP without TLS. Wait for `runtime.log` to show the HTTPS listener on `127.0.0.1:18181`. Confirm all owned TCP listeners are loopback and the exact callback port 18282 is free.
+
+In a separate PowerShell at the project root, with at least 1,024 MiB of available commit for Flutter, run the tests serially. The client subprocesses trust the generated certificates only for this run. Never install the lab certificates or disable TLS verification.
+
+```powershell
+$lab = '<absolute running fixture directory>'
+$env:POLYLOQUY_IDENTITY_LAB = $lab
+$env:POLYLOQUY_TEST_NGINX = (Resolve-Path '<verified nginx.exe>').Path
+Push-Location clients/polyloquy
+try {
+    flutter test --no-pub --concurrency=1 --reporter=expanded integration_lab/live_identity_test.dart
+    if ($LASTEXITCODE) { throw 'Native lab failed' }
+} finally { Pop-Location }
+```
+
+The second, independent protocol driver runs in a fresh realm on that same fixture. It takes several one-time code intervals. Set the additional CA only for its Node process.
+
+```powershell
+$previous = $env:NODE_EXTRA_CA_CERTS
+try {
+    $env:NODE_EXTRA_CA_CERTS = Join-Path $lab 'issuer.crt'
+    node --max-old-space-size=128 --v8-pool-size=1 --import tsx scripts/verify-keycloak.mjs --postgres-https-retirement (Join-Path $lab 'bootstrap.json')
+    if ($LASTEXITCODE) { throw 'Provider checks failed' }
+} finally { $env:NODE_EXTRA_CA_CERTS = $previous }
+```
+
+Check each ignored `docs/local/keycloak-lab-*/report.json` for a passing result and confirmed realm removal. The test uses a random Credential Manager target under `Polyloquy.test.` and a private cache path. The access, refresh and authorization code values stay out of reports. The service account has the [existing lab retirement profile](DEVICE_CLEANUP.md) for the generated client alone, with client-query permission. It runs after local denial and database reopen. This grants no production credential or automatic production deletion authority.
+
+Stop only the Java process belonging to this lab. Wait for the foreground launcher to finish, check `process.json` for a successful PostgreSQL stop and `postgres-status-after-stop.json` for exit 3. Check the listeners again. Record any forced Java stop separately. Keep test reports and private runtime data outside Git.
+
+Offline checks after building the server run with `python -I -S -B tests/windows_identity_staging_test.py` and `node --test tests/native-identity-lab.test.mjs`. The Flutter test is deliberately outside automatic test discovery. It drives the provider forms in a test process. It cannot establish installed browser handoff, real owner MFA, deployed certificate trust, iPhone use or Linux operations.

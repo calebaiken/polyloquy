@@ -2,15 +2,25 @@
 // Uses HTTP forms as a reference driver; this does NOT prove system-browser/native acceptance.
 import { randomBytes, randomUUID, createHash, createHmac } from 'node:crypto';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { dirname, resolve, join } from 'node:path';
 import { jwtVerify, createRemoteJWKSet } from 'jose';
 import { realmProfile, ownerScope, installationClient, introspectionClient, apiClientId, keycloakVersion } from './keycloak-profile.mjs';
 
 const check = (condition, message) => { if (!condition) { const error = Error(message); error.safeMessage = message; throw error; } };
-check(['--loopback-lab', '--postgres-lab', '--postgres-retirement-lab'].includes(process.argv[2]) && process.argv.length === 4, 'Explicit lab mode and bootstrap credential file required');
-const retirementMode=process.argv[2]==='--postgres-retirement-lab';
-const postgresMode = process.argv[2] === '--postgres-lab'||retirementMode;
-const base = 'http://127.0.0.1:18181';
+const nativeTls = process.argv[2] === '--postgres-https-native';
+const tls = nativeTls || process.argv[2] === '--postgres-https-retirement';
+check(['--postgres-https-native', '--postgres-https-retirement', '--loopback-lab', '--postgres-lab', '--postgres-retirement-lab'].includes(process.argv[2]) && process.argv.length === 4, 'Explicit lab mode and bootstrap credential file required');
+const retirementMode = ['--postgres-retirement-lab', '--postgres-https-retirement'].includes(process.argv[2]);
+const postgresMode = process.argv[2] === '--postgres-lab' || retirementMode || nativeTls;
+const base = tls ? 'https://127.0.0.1:18181' : 'http://127.0.0.1:18181';
+const root = dirname(resolve(process.argv[3]));
+if (tls) {
+  const record = JSON.parse(readFileSync(join(root, 'process.json'), 'utf8'));
+  check(process.platform === 'win32' && (!nativeTls || !process.stdin.isTTY && !process.stdout.isTTY) &&
+    record.transport === 'https' && record.bind === '127.0.0.1' && record.port === 18181 &&
+    record.postgresStarted && !record.finishedAt && !process.env.NODE_TLS_REJECT_UNAUTHORIZED &&
+    resolve(process.env.NODE_EXTRA_CA_CERTS ?? '') === join(root, 'issuer.crt'), 'Use the opt-in Windows TLS test');
+}
 const credentials = JSON.parse(readFileSync(resolve(process.argv[3]), 'utf8'));
 check(typeof credentials.username === 'string' && typeof credentials.password === 'string', 'Invalid local bootstrap credential file');
 check(postgresMode ? credentials.database?.mode === 'postgresql' : !credentials.database, 'Lab mode does not match bootstrap database binding');
@@ -24,9 +34,23 @@ const receiptRoot = resolve('docs/local', `keycloak-lab-${new Date().toISOString
 mkdirSync(receiptRoot, { recursive: false });
 const report = { startedAt: new Date().toISOString(), realm, version: keycloakVersion,
   evidenceClass: 'actual Keycloak with HTTP form driver and real Polyloquy API; not native or production',
-  transport: 'loopback HTTP', database: postgresMode ? 'actual isolated PostgreSQL18.6, verified by SQL realm/pool readback; not production' : 'isolated H2 dev-file; PostgreSQL acceptance OPEN',
-  sourceFiles: Object.fromEntries(['scripts/keycloak-profile.mjs', 'scripts/verify-keycloak.mjs', 'server/security.ts', 'server/app.ts', ...(postgresMode ? ['scripts/postgres-lab.mjs', 'scripts/start-keycloak-postgres-lab.ps1'] : []),...(retirementMode?['scripts/keycloak-retirement-profile.mjs','scripts/verify-device-retirement.mjs','server/device-cleanup.ts','server/keycloak-device-admin.ts','server/storage.ts']:[])].map(file => [file, createHash('sha256').update(readFileSync(file)).digest('hex')])),
+  transport: tls ? 'loopback HTTPS issuer, process-only test trust, local PostgreSQL' : 'loopback HTTP', database: postgresMode ? 'actual isolated PostgreSQL18.6, verified by SQL realm/pool readback; not production' : 'isolated H2 dev-file; PostgreSQL acceptance OPEN',
+  sourceFiles: Object.fromEntries(['scripts/keycloak-profile.mjs', 'scripts/verify-keycloak.mjs', 'server/security.ts', 'server/app.ts', ...(postgresMode ? ['scripts/postgres-lab.mjs', 'scripts/start-keycloak-postgres-lab.ps1'] : []),...(retirementMode?['scripts/support/retirement-lab.mjs','scripts/keycloak-retirement-profile.mjs','scripts/verify-device-retirement.mjs','server/device-cleanup.ts','server/keycloak-device-admin.ts','server/storage.ts']:[])].map(file => [file, createHash('sha256').update(readFileSync(file)).digest('hex')])),
   checks: [], cleanup: 'not attempted', remaining: [...(postgresMode ? ['production PostgreSQL operations, TLS and backup/restore'] : ['PostgreSQL']), 'trusted HTTPS', 'system browser and native client', 'OS credential/cache storage', 'iPhone', 'isolated Linux operations'] };
+if (nativeTls) {
+  report.evidenceClass = 'Windows Flutter native session with automated Keycloak forms and real API, isolated credentials';
+  report.transport = 'loopback HTTPS for issuer and nginx, process-only test trust, HTTP callback and local PostgreSQL';
+  report.remaining = ['installed system browser', 'deployment trust', 'production database', 'iPhone', 'isolated Linux'];
+  for (const file of ['scripts/stage-windows-identity.py', 'scripts/export-native-setup.mjs', 'packaging/linux/loopback-https.conf',
+    'scripts/support/native-identity.mjs', 'scripts/support/loopback-proxy.mjs',
+    'scripts/support/retirement-lab.mjs', 'scripts/keycloak-retirement-profile.mjs',
+    'dist/server/device-cleanup.js', 'dist/server/keycloak-device-admin.js',
+    'clients/polyloquy/integration_lab/live_identity_test.dart', 'dist/server/app.js', 'dist/server/security.js',
+    'clients/polyloquy/lib/oidc_transport.dart', 'clients/polyloquy/lib/offline_discussions.dart', 'clients/polyloquy/lib/agency_api.dart',
+    'clients/polyloquy/lib/native_oidc.dart', 'clients/polyloquy/lib/native_session.dart', 'clients/polyloquy/lib/credential_store.dart']) {
+    report.sourceFiles[file] = createHash('sha256').update(readFileSync(file)).digest('hex');
+  }
+}
 function save() { writeFileSync(join(receiptRoot, 'report.json'), JSON.stringify(report, null, 2)); }
 save();
 async function caseOf(name, method) {
@@ -122,11 +146,13 @@ async function nextOtp() {
   lastOtpStep = step; return totp(otpSecret, step);
 }
 const ownerPassword = randomBytes(32).toString('base64url');
-async function authorization(extra = {}, invalidOtp = false) {
+async function authorization(extra = {}, invalidOtp = false, native) {
   const verifier = randomBytes(48).toString('base64url'); const state = randomBytes(32).toString('base64url'); const nonce = randomBytes(32).toString('base64url');
   const params = { client_id: clientId, redirect_uri: redirect, response_type: 'code', scope: 'openid polyloquy:owner',
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', state, nonce, prompt: 'login', max_age: '0', ...extra };
-  const browser = new FormSession(); let page = await browser.follow(await browser.request(`${issuer}/protocol/openid-connect/auth?${new URLSearchParams(params)}`));
+  const target = native ?? new URL(issuer + '/protocol/openid-connect/auth?' + new URLSearchParams(params));
+  const browser = new FormSession();
+  let page = await browser.follow(await browser.request(target.href));
   tracePage('authorization', page);
   check(!page.callback, 'Authorization completed without human factors');
   page = await browser.submit(page, (_attrs, inputs) => inputs.some(i => i.name === 'password'), { username: 'owner', password: ownerPassword });
@@ -151,7 +177,8 @@ async function authorization(extra = {}, invalidOtp = false) {
   }
   tracePage('after-otp', page);
   check(page.callback?.searchParams.get('code') && !page.callback.searchParams.has('error'), 'MFA authorization did not return a code');
-  check(page.callback.searchParams.get('state') === state && page.callback.searchParams.get('iss') === issuer, 'Issuer/state callback mismatch');
+  check(page.callback.searchParams.get('state') === target.searchParams.get('state') && page.callback.searchParams.get('iss') === issuer, 'Issuer/state callback mismatch');
+  if (native) return page.callback;
   return { code: page.callback.searchParams.get('code'), verifier, nonce };
 }
 async function token(body) { return request(`${issuer}/protocol/openid-connect/token`, formPost({ client_id: clientId, ...body })); }
@@ -163,8 +190,8 @@ try {
     await renewAdmin();
     const info = await admin('serverinfo'); check(info.systemInfo.version === keycloakVersion, 'Unexpected identity-server version');
     const profile = realmProfile(realm);
-    // Only this disposable lab uses HTTP. The reusable profile requires TLS.
-    await admin('realms', 'POST', { ...profile, sslRequired: 'none' }); createdRealm = true;
+    // The legacy reference driver alone uses an HTTP exception.
+    await admin('realms', 'POST', tls ? profile : { ...profile, sslRequired: 'none' }); createdRealm = true;
     await admin(`realms/${realm}/client-scopes`, 'POST', ownerScope());
     await admin(`realms/${realm}/clients`, 'POST', introspectionClient());
     const api = (await admin(`realms/${realm}/clients?clientId=${apiClientId}`))[0];
@@ -173,6 +200,7 @@ try {
     await admin(`realms/${realm}/clients`, 'POST', installationClient(clientId, redirect));
     const client = (await admin(`realms/${realm}/clients?clientId=${clientId}`))[0]; clientInternalId = client.id;
     const actual = await admin(`realms/${realm}`);
+    if (tls) check(actual.sslRequired === 'all', 'TLS policy did not persist');
     check(actual.registrationAllowed === false && actual.resetPasswordAllowed === false && actual.revokeRefreshToken === true && actual.refreshTokenMaxReuse === 0, 'Realm policy did not persist');
     check(actual.accessTokenLifespan === 300 && actual.ssoSessionIdleTimeout === 86400 && actual.ssoSessionMaxLifespan === 2592000, 'Realm lifetime mismatch');
     check(client.attributes['minimum.acr.value'] === '2' && client.attributes['pkce.code.challenge.method'] === 'S256' && client.directAccessGrantsEnabled === false && client.implicitFlowEnabled === false && client.serviceAccountsEnabled === false && client.optionalClientScopes.length === 0, 'Native client policy mismatch');
@@ -182,8 +210,33 @@ try {
   });
   if (postgres) {
     await caseOf('actual PostgreSQL realm persistence, constrained role and bounded JDBC pool', () => postgres.inspect(realm, 1));
-    await caseOf('actual PostgreSQL rejects wrong password and cluster role creation', () => postgres.refusedAuthority());
+    if (!nativeTls) await caseOf('actual PostgreSQL rejects wrong password and cluster role creation', () => postgres.refusedAuthority());
   }
+  if (nativeTls) {
+    await caseOf('Windows PKCE, MFA, credential rotation, draft, local revocation and provider retirement over TLS', async () => {
+      const { verifyNative } = await import('./support/native-identity.mjs');
+      return verifyNative({ root, admin, realm, issuer, ownerId, clientId, clientInternalId, apiSecret, apiClientId, redirect, postgres, check,
+        authorize: url => authorization({}, false, url) });
+    });
+  } else await referenceChecks();
+  report.result = 'PASS';
+} catch (error) { report.result = 'FAIL'; console.error(/^Lab failed:/.test(error.message) ? error.message : 'Local identity lab failed; see redacted report'); process.exitCode = 1; }
+finally {
+  if (app) { try { await app.app.close(); report.runtimeCleanup = 'PASS'; } catch { report.runtimeCleanup = 'FAIL'; report.result = 'FAIL'; process.exitCode = 1; } }
+  if (createdRealm) {
+    try {
+      check(/^polyloquy-e1-[a-f0-9-]{36}$/.test(realm), 'Refuse nonfixture realm cleanup');
+      await admin(`realms/${realm}`, 'DELETE');
+      const after = await request(`${base}/admin/realms/${realm}`, { headers: { authorization: `Bearer ${adminToken}` } });
+      check(after.status === 404, 'Fixture deletion not confirmed');
+      if (postgres) report.postgresCleanup = await postgres.inspect(realm, 0);
+      report.cleanup = 'PASS: created disposable realm deleted; absence confirmed' + (postgres ? ' through HTTP and PostgreSQL SQL readback' : '');
+    } catch (error) { report.cleanup = 'FAIL: temporary fixture realm retained or absence unconfirmed; trusted operator cleanup required'; report.cleanupFailure = error.safeMessage ?? 'Identity transport/response unavailable; no credential-bearing details recorded'; report.result = 'FAIL'; process.exitCode = 1; }
+  }
+  report.finishedAt = new Date().toISOString(); save(); console.log(JSON.stringify({ result: report.result, checks: report.checks.map(({ name, status }) => ({ name, status })), cleanup: report.cleanup, report: join(receiptRoot, 'report.json') }));
+}
+
+async function referenceChecks() {
   let first;
   await caseOf('actual password plus TOTP enrollment, PKCE code, signed nonce and MFA claims', async () => {
     const auth = await authorization(); const response = await exchange(auth); check(response.status === 200, 'Code exchange failed'); first = response.json();
@@ -200,7 +253,7 @@ try {
     const { createApp } = await import('../server/app.ts');
     const dbPath = join(receiptRoot, 'agency.sqlite'); const store = new Store(dbPath);
     const identity = bootstrapOwner(store, { issuer, subject: ownerId }); enrollOperatorDevice(store, { clientId, label: 'Disposable Windows protocol reference' }); store.close();
-    app = await createApp({ dbPath, workspaceRoot: join(receiptRoot, 'tools'), oidc: { issuer, audience: apiClientId, introspectionClientId: apiClientId, introspectionSecret: apiSecret, testLoopback: true } });
+    app = await createApp({ dbPath, workspaceRoot: join(receiptRoot, 'tools'), oidc: { issuer, audience: apiClientId, introspectionClientId: apiClientId, introspectionSecret: apiSecret, testLoopback: !tls } });
     session = { authorization: `Bearer ${first.access_token}`, 'x-polyloquy-agency': identity.id, 'x-polyloquy-epoch': identity.epoch, 'x-polyloquy-workspace': identity.workspaceId };
     check((await app.app.inject({ url: '/api/session', headers: session })).statusCode === 200, 'Real token not admitted');
     check((await app.app.inject({ method: 'POST', url: '/api/rooms', headers: session, payload: { name: 'Real IdP authorized room' } })).statusCode === 201, 'Real owner command denied');
@@ -293,19 +346,4 @@ try {
     check((await app.app.inject({ url: '/api/state', headers })).statusCode === 401, 'Disabled client token remains usable');
     return { beforeDisable: 200, afterDisable: 401, signedAccessTokenNotExpired: true };
   });
-  report.result = 'PASS';
-} catch (error) { report.result = 'FAIL'; console.error(/^Lab failed:/.test(error.message) ? error.message : 'Local identity lab failed; see redacted report'); process.exitCode = 1; }
-finally {
-  if (app) { try { await app.app.close(); report.runtimeCleanup = 'PASS'; } catch { report.runtimeCleanup = 'FAIL'; report.result = 'FAIL'; process.exitCode = 1; } }
-  if (createdRealm) {
-    try {
-      check(/^polyloquy-e1-[a-f0-9-]{36}$/.test(realm), 'Refuse nonfixture realm cleanup');
-      await admin(`realms/${realm}`, 'DELETE');
-      const after = await request(`${base}/admin/realms/${realm}`, { headers: { authorization: `Bearer ${adminToken}` } });
-      check(after.status === 404, 'Fixture deletion not confirmed');
-      if (postgres) report.postgresCleanup = await postgres.inspect(realm, 0);
-      report.cleanup = 'PASS: created disposable realm deleted; absence confirmed' + (postgres ? ' through HTTP and PostgreSQL SQL readback' : '');
-    } catch (error) { report.cleanup = 'FAIL: temporary fixture realm retained or absence unconfirmed; trusted operator cleanup required'; report.cleanupFailure = error.safeMessage ?? 'Identity transport/response unavailable; no credential-bearing details recorded'; report.result = 'FAIL'; process.exitCode = 1; }
-  }
-  report.finishedAt = new Date().toISOString(); save(); console.log(JSON.stringify({ result: report.result, checks: report.checks.map(({ name, status }) => ({ name, status })), cleanup: report.cleanup, report: join(receiptRoot, 'report.json') }));
 }

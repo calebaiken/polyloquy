@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { jwtVerify, createRemoteJWKSet } from 'jose';
-import { retirementPrincipal, retirementUserPolicy, retirementPermission } from './keycloak-retirement-profile.mjs';
+import { provisionLabRetirement } from './support/retirement-lab.mjs';
 import { installationClient, apiClientId } from './keycloak-profile.mjs';
 import { KeycloakDeviceAdmin } from '../server/keycloak-device-admin.ts';
 import { CleanupFault, cleanupJob } from '../server/device-cleanup.ts';
@@ -12,10 +12,11 @@ import { createApp } from '../server/app.ts';
 export async function verifyDeviceRetirement(context) {
   const { issuer, realm, ownerId, clientId, clientInternalId, apiSecret, session, receiptRoot, redirect, admin, request, authorization, exchange, token, caseOf, check, postgres, setApp }=context;
   check(/^polyloquy-e1-[a-f0-9-]{36}$/.test(realm)&&new URL(issuer).hostname==='127.0.0.1'&&postgres, 'Retirement is restricted to the created disposable PostgreSQL fixture');
+  const testLoopback = new URL(issuer).protocol === 'http:';
   let app=context.app, managementInternalId, managementSecret, managementSubject, retiringInternalId, retiringGrant, actorTokens, retiringTokens;
   const managementId=`polyloquy-retirement-${randomUUID()}`,retiringId=`polyloquy-device-${randomUUID()}`;
   const dbPath=join(receiptRoot,'agency.sqlite');
-  const options={dbPath,workspaceRoot:join(receiptRoot,'tools'),oidc:{issuer,audience:apiClientId,introspectionClientId:apiClientId,introspectionSecret:apiSecret,testLoopback:true}};
+  const options={dbPath,workspaceRoot:join(receiptRoot,'tools'),oidc:{issuer,audience:apiClientId,introspectionClientId:apiClientId,introspectionSecret:apiSecret,testLoopback}};
   const basic=(id,secret)=>`Basic ${Buffer.from(`${encodeURIComponent(id)}:${encodeURIComponent(secret)}`).toString('base64')}`;
   const post=body=>({method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams(body)});
   async function managementToken(){
@@ -33,32 +34,15 @@ export async function verifyDeviceRetirement(context) {
     return app.app.listen({host:'127.0.0.1',port:0});
   }
   await caseOf('actual FGAP principal has exact-client write permission, metadata query and no owner or global write authority',async()=>{
-    await admin(`realms/${realm}`,'PUT',{adminPermissionsEnabled:true});
-    const permissions=(await admin(`realms/${realm}/clients?clientId=admin-permissions`))[0];
-    check(permissions?.id,'FGAPv2 admin-permissions client unavailable');
     await admin(`realms/${realm}/clients`,'POST',installationClient(retiringId,redirect));
     retiringInternalId=(await admin(`realms/${realm}/clients?clientId=${retiringId}`))[0].id;
-    await admin(`realms/${realm}/clients`,'POST',retirementPrincipal(managementId));
-    managementInternalId=(await admin(`realms/${realm}/clients?clientId=${managementId}`))[0].id;
-    managementSecret=(await admin(`realms/${realm}/clients/${managementInternalId}/client-secret`)).value;
-    const service=await admin(`realms/${realm}/clients/${managementInternalId}/service-account-user`);managementSubject=service.id;
-    const defaults=await admin(`realms/${realm}/users/${managementSubject}/role-mappings/realm`);
-    if(defaults.length)await admin(`realms/${realm}/users/${managementSubject}/role-mappings/realm`,'DELETE',defaults);
-    const roles=await admin(`realms/${realm}/users/${managementSubject}/role-mappings/realm/composite`);
-    check(roles.length===0,'Management account retained realm roles');
-    const realmManagement=(await admin(`realms/${realm}/clients?clientId=realm-management`))[0];
-    const queryRole=await admin(`realms/${realm}/clients/${realmManagement.id}/roles/query-clients`);
-    await admin(`realms/${realm}/users/${managementSubject}/role-mappings/clients/${realmManagement.id}`,'POST',[{id:queryRole.id,name:queryRole.name}]);
-    await admin(`realms/${realm}/clients/${managementInternalId}/scope-mappings/clients/${realmManagement.id}`,'POST',[{id:queryRole.id,name:queryRole.name}]);
-    const mapped=await admin(`realms/${realm}/users/${managementSubject}/role-mappings/clients/${realmManagement.id}`);
-    check(mapped.length===1&&mapped[0].name==='query-clients','Management service has broader realm-management roles');
-    const resourceServer=`realms/${realm}/clients/${permissions.id}/authz/resource-server`;
-    await admin(`${resourceServer}/policy/user`,'POST',retirementUserPolicy(managementSubject));
-    await admin(`${resourceServer}/permission/scope`,'POST',retirementPermission([retiringInternalId]));
+    let realmManagement;
+    ({ managementInternalId, managementSecret, managementSubject, realmManagement } =
+      await provisionLabRetirement({ admin, realm, issuer, managementId, retiringInternalId, check }));
     const bearer=await managementToken();
     const verified=await stage('management JWT claims',()=>jwtVerify(bearer,createRemoteJWKSet(new URL(`${issuer}/protocol/openid-connect/certs`)),{issuer,audience:`${new URL(issuer).origin}/admin/realms/${realm}`,algorithms:['RS256']}));
     check(verified.payload.azp===managementId&&verified.payload.sub===managementSubject&&verified.payload.sub!==ownerId&&String(verified.payload.scope??'').split(' ').includes('kc-admin-api')&&!String(verified.payload.scope??'').split(' ').includes('polyloquy:owner'),'Management token carries unexpected identity/owner authority');
-    const adapter=new KeycloakDeviceAdmin({issuer,clientId:managementId,secret:managementSecret,testLoopback:true});
+    const adapter=new KeycloakDeviceAdmin({issuer,clientId:managementId,secret:managementSecret,testLoopback});
     check((await stage('per-resource read',()=>adapter.read({issuer,clientId:retiringId,idpClientId:retiringInternalId},new AbortController().signal)))?.enabled===true,'Per-resource management permission was not effective');
     const adminRole=await admin(`realms/${realm}/clients/${realmManagement.id}/roles/realm-admin`);
     const denied=[
@@ -82,7 +66,7 @@ export async function verifyDeviceRetirement(context) {
     const claims=await jwtVerify(retiringTokens.access_token,keys,{issuer,audience:apiClientId,algorithms:['RS256']});
     check(claims.payload.azp===retiringId&&claims.payload.sub===ownerId&&claims.payload.acr==='2','Retiring fixture is not the MFA owner installation');
     retiringGrant=enrollOperatorDevice(app.store,{clientId:retiringId,label:'Disposable retirement fixture',idpClientId:retiringInternalId});
-    const real=new KeycloakDeviceAdmin({issuer,clientId:managementId,secret:managementSecret,testLoopback:true,allowPermanentRetirement:true});
+    const real=new KeycloakDeviceAdmin({issuer,clientId:managementId,secret:managementSecret,testLoopback,allowPermanentRetirement:true});
     const lost={issuer,read:real.read.bind(real),disable:real.disable.bind(real),async retire(target,signal){await real.retire(target,signal);lostDeleteCalls++;throw Error('Synthetic lost retirement response after actual provider acceptance');}};
     // This disables only the synthetic management client, not a real owner or another installation.
     await admin(`realms/${realm}/clients/${managementInternalId}`,'PUT',{enabled:false});
