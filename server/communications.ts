@@ -193,7 +193,9 @@ export class Communications {
   control(roomId: string, id: string, action: 'pause' | 'resume' | 'cancel') {
     const task = this.task(roomId, id);
     this.engine.control(task.runId, action);
-    return this.reconcile(task);
+    // Control can synchronously publish the completed result. Repair only the
+    // latest durable projection, never the copy from before the transition.
+    return this.task(roomId, id);
   }
   private reconcile(task: AgentTask) {
     const run = this.store.require<Run>('runs', task.runId);

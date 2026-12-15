@@ -250,9 +250,13 @@ test('inbox pagination is bounded, read state is nonconsuming and cancellation/i
     const model = h.api.registry.get('mock-alpha'); h.api.registry.save({ ...model, latencyMs: 2500 });
     const delivery = first.items[0]!.deliveries[0]!;
     const task = await activate(h.api, room.id, delivery, agent);
+    const beforeCancel = h.api.store.cursor();
     const cancelled = await h.api.app.inject({ method: 'POST', url: `/api/rooms/${room.id}/tasks/${task.id}/control`, payload: { action: 'cancel' } });
     assert.equal(cancelled.statusCode, 200); assert.equal(cancelled.json<AgentTask>().state, 'cancelled');
     await h.reopen(); await sleep(120);
+    const changes = h.api.store.replay(room.id, beforeCancel).filter(e => e.type === 'task.updated' && e.runId === task.runId);
+    assert.deepEqual(changes.map(e => (e.data as AgentTask).state), ['cancelled']);
+    assert.deepEqual(changes[0]!.data, cancelled.json<AgentTask>());
     assert.equal(h.api.communications.task(room.id, task.id).state, 'cancelled');
     assert.equal((await activate(h.api, room.id, delivery, agent)).id, task.id);
     assert.equal(h.api.store.list('runs').length, 1);

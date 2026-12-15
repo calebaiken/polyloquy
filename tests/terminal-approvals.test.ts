@@ -41,6 +41,83 @@ function assertNoActionableWork(store: Store, runId: string) {
   assert.equal(store.list('artifacts', { runId }).length, 0, 'a terminal transition cannot execute the pending artifact tool');
 }
 
+test('a synchronous first-job budget block invalidates the whole dispatch batch', async () => {
+  const calls: string[] = [];
+  const h = fixture(async request => {
+    calls.push(request.metadata.participantId);
+    return { text: 'Unexpected sibling invocation', toolCalls: [] };
+  });
+  try {
+    const model = h.registry.get('mock-alpha');
+    h.registry.save({ ...model, pricing: { inputPerMillion: 1, outputPerMillion: 1 } });
+    const run = h.create({ limits: { maxConcurrent: 2, budgetUsd: 0 } });
+    await until(() => h.engine.active.size === 0, 'dispatch batch to settle');
+    const saved = h.store.require<Run>('runs', run.id);
+    assert.deepEqual(calls, []);
+    assert.equal(saved.state, 'blocked');
+    assert.match(saved.blocker!, /budget/);
+    assert.equal(saved.invocations, 0);
+    assert.equal(saved.reservedUsd, 0);
+    assert.deepEqual(h.store.list<Job>('jobs', { runId: run.id }).map(j => [j.state, j.attempts]),
+      [['cancelled', 0], ['cancelled', 0]]);
+    for (const table of ['usage', 'artifacts', 'approvals'] as const) assert.deepEqual(h.store.list(table), []);
+    const states = h.store.replay(run.roomId, 0).filter(e => e.type === 'run.updated').map(e => (e.data as Run).state);
+    assert.deepEqual(states, ['queued', 'blocked']);
+  } finally { await h.close(); }
+});
+
+test('a retryable in-flight failure cannot put work back on a blocked run', async () => {
+  const calls: string[] = [];
+  const h = fixture(async request => {
+    calls.push(request.metadata.participantId);
+    throw Object.assign(new Error('Transient fixture failure'), { retryable: true });
+  });
+  try {
+    const model = h.registry.get('mock-beta');
+    h.registry.save({ ...model, pricing: { inputPerMillion: 1, outputPerMillion: 1 } });
+    const run = h.create({ limits: { maxConcurrent: 2, budgetUsd: 0, maxRetries: 2 } });
+    await until(() => h.engine.active.size === 0, 'late settlement after budget block');
+    assert.deepEqual(calls, ['alpha']);
+    const saved = h.store.require<Run>('runs', run.id);
+    assert.equal(saved.state, 'blocked');
+    assert.equal(saved.invocations, 1);
+    assert.equal(saved.reservedUsd, 0);
+    assert.equal(h.store.list('usage', { runId: run.id }).length, 1);
+    assert.deepEqual(h.store.list<Job>('jobs', { runId: run.id }).map(j => j.state), ['failed', 'cancelled']);
+  } finally { await h.close(); }
+});
+
+test('shutdown during a blocked sibling settlement cannot turn a budget block into resumable work', async () => {
+  const calls: string[] = [];
+  const h = fixture(request => {
+    calls.push(request.metadata.participantId);
+    return new Promise((_resolve, reject) => {
+      request.signal.addEventListener('abort', () => reject(new Error('Stopped')), { once: true });
+    });
+  });
+  let reopened: Store | undefined;
+  let recovery: Engine | undefined;
+  try {
+    const model = h.registry.get('mock-beta');
+    h.registry.save({ ...model, pricing: { inputPerMillion: 1, outputPerMillion: 1 } });
+    const run = h.create({ limits: { maxConcurrent: 2, budgetUsd: 0 } });
+    assert.equal(run.state, 'blocked');
+    await h.closeStore();
+    reopened = new Store(h.path);
+    recovery = new Engine(reopened, new Registry(reopened), new ToolBroker(reopened, join(h.root, 'tools')));
+    recovery.start();
+    const saved = reopened.require<Run>('runs', run.id);
+    assert.equal(saved.state, 'blocked');
+    assert.match(saved.blocker!, /budget/);
+    assert.equal(saved.invocations, 1);
+    assert.equal(saved.reservedUsd, 0);
+    assert.equal(reopened.list('usage', { runId: run.id }).length, 1);
+    assert.throws(() => recovery!.control(run.id, 'resume'), /cannot be resumed/);
+    assert.deepEqual(calls, ['alpha']);
+    assert.deepEqual(reopened.list<Job>('jobs', { runId: run.id }).map(j => j.state), ['failed', 'cancelled']);
+  } finally { await recovery?.stop(); reopened?.close(); await h.close(); }
+});
+
 test('budget-blocked runs close pending approvals and waiting jobs without executing the action', async () => {
   let calls = 0; const h = fixture(async request => { calls++; return toolResult(request); });
   try {

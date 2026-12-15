@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Interrupted task controls and dispatch limits
+
+An invocation that settles during a pause now produces one inbox result after resume, including after a restart. Control handlers reload the durable task because the scheduler can publish a result before returning. The scheduler checks the saved job and run before reserving an invocation. A blocked run stays blocked if a sibling fails late or the server shuts down. No migration rewrites previously recorded results.
+
+Five focused regressions failed on `2944dac` and passed with the fix. Two distinct device registrations using signed synthetic tokens agreed on replay and the same result over loopback HTTP. After revocation and another restart, the retired device received HTTP 401 on retry and the active device retrieved the original task. A separate [restart drill](AGENT_COMMUNICATION.md#pause-restart-and-resume) reproduced two results from one invocation in the previous packaged server. The fixed compiled entrypoint survived two forced restarts with one invocation, one usage record, one artifact and one result. All 279 Node tests passed with zero skips. The production build and dependency audit passed on Windows.
+
+These checks use deterministic mock inference. They leave real provider login, installed Windows and iPhone convergence, and isolated Linux service recovery open.
+
 ### Runtime and web performance on Windows
 
 The inbox reads the page of communications first, then fetches its deliveries, tasks and run states together. A stale task still goes through the existing repair path. Room snapshots select jobs through their parent runs. The scheduler checks the single writer's SQLite change count on idle polls, wakes when a retry is due, and visits shared job ancestors once when building a context. The web client indexes authors, jobs and usage for each snapshot.

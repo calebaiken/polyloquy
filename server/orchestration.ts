@@ -261,6 +261,10 @@ export class Engine {
   }
   private async execute(runId:string,jobId:string,ac:AbortController) {
     let run=this.store.require<Run>('runs',runId);let job=this.store.require<Job>('jobs',jobId);
+    // An earlier candidate in this tick may have blocked the run and cancelled
+    // its siblings. Revalidate before taking a snapshot or reserving a call.
+    if (job.runId !== runId) throw new Error('Job does not belong to run');
+    if (this.stopping || ac.signal.aborted || job.state !== 'queued' || run.state === 'paused' || terminal.has(run.state)) return;
     if(run.invocations>=run.limits.maxInvocations){if(!this.jobs(run.id).some(j=>j.state==='running'))this.block(run,'Maximum provider invocations reached; no further work scheduled.');return;}
     const p=run.participants.find(p=>p.id===job.participantId)!;const model=run.models.find(m=>m.id===p.modelId)!;
     const { snapshot, context } = this.snapshot(run,job);
@@ -314,10 +318,10 @@ export class Engine {
       if(!accounted)this.account(run,job,model,undefined,inputEstimate,message.content.length);
       message.status='interrupted';this.putMessage(message);
       if(run.state==='cancelled'){job.state='cancelled';}
-      else if(this.stopping){job.state='interrupted';job.error='Server stopped during invocation';run.state='interrupted';run.blocker=job.error;this.putRun(run);}
+      else if(this.stopping && (run.state === 'interrupted' || !terminal.has(run.state))){job.state='interrupted';job.error='Server stopped during invocation';run.state='interrupted';run.blocker=job.error;this.putRun(run);}
       else {
         const failure=error as {retryable?:boolean;code?:string};
-        const retryable=failure.retryable===true&&!ac.signal.aborted;
+        const retryable=failure.retryable===true&&!ac.signal.aborted&&!terminal.has(run.state);
         job.error=error instanceof DomainError?error.message:ac.signal.aborted?'Provider timeout or cancellation':failure.code?`Provider failure: ${String(failure.code).slice(0,80)}`:'Provider invocation failed; inspect adapter configuration.';
         if(retryable&&job.attempts<=run.limits.maxRetries){job.state='queued';job.availableAt=Date.now()+Math.min(5000,250*2**job.attempts);job.messageId=undefined;}
         else job.state='failed';

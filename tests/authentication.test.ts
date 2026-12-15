@@ -6,8 +6,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { SignJWT, exportJWK, generateKeyPair, type JWTPayload } from 'jose';
-import type { Approval, Artifact, Room, Thread } from '../shared/types.js';
+import type { Agent, AgentCommunication, AgentDelivery, AgentTask, Approval, Artifact, ProviderRequest, ReplayPage, Room, Run, Thread } from '../shared/types.js';
 import { createApp } from '../server/app.js';
+import { getAdapter } from '../server/providers/index.js';
 import { Store } from '../server/storage.js';
 import { AgencySecurity, agencyIdentity, bootstrapOwner, enrollOperatorDevice, resetSecurityEpoch, type OidcOptions } from '../server/security.js';
 
@@ -70,6 +71,88 @@ test('local revocation during awaited introspection prevents command admission a
     await f.api.app.close();await assert.rejects(()=>createApp({dbPath:f.dbPath}),/downgrade/);
     await f.reopen(); // close is idempotent; restore the fixture's owned app for cleanup.
   }finally{release();f.hold(undefined);await f.close();}
+});
+
+test('two authenticated installations receive one result when work settles during pause and a peer resumes after restart', async t => {
+  const f = await fixture();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const mock = getAdapter('mock');
+  const invoke = mock.invoke.bind(mock);
+  const calls = t.mock.method(mock, 'invoke', async (request: ProviderRequest) => {
+    await gate;
+    return invoke(request);
+  });
+  try {
+    const first = await f.token({ sid: randomUUID() });
+    const second = await f.token({ sid: randomUUID() }, f.second.clientId);
+    const listen = () => f.api.app.listen({ host: '127.0.0.1', port: 0 });
+    let origin = await listen();
+    async function request<T>(token: string, path: string, data?: object, status = 200): Promise<T> {
+      const response = await fetch(origin + '/api' + path, {
+        headers: { ...f.headers(token), ...(data && { 'content-type': 'application/json' }) },
+        method: data ? 'POST' : 'GET', body: JSON.stringify(data), redirect: 'error', signal: AbortSignal.timeout(5000),
+      });
+      const value = await response.json();
+      assert.equal(response.status, status, path);
+      return value as T;
+    }
+    const room = await request<Room>(first, '/rooms', { name: 'Peer control' }, 201);
+    const base = '/rooms/' + room.id;
+    const thread = await request<Thread>(first, base + '/threads', { title: 'Pause and resume' }, 201);
+    const agent = await request<Agent>(first, base + '/agents', { modelId: 'mock-alpha', label: 'Reviewer' }, 201);
+    const sent = await request<AgentCommunication>(first, base + '/communications', {
+      requestKey: randomUUID(), threadId: thread.id, kind: 'work_request', body: 'Review the evidence',
+      mentions: [{ kind: 'agent', agentId: agent.id }],
+    }, 201);
+    type Page = { items: { communication: AgentCommunication; deliveries: AgentDelivery[] }[] };
+    const inbox = await request<Page>(second, base + '/communications?agentId=' + agent.id);
+    assert.deepEqual(inbox.items.map(i => i.communication.id), [sent.id]);
+    assert.equal(calls.mock.callCount(), 0);
+    const activate = base + '/deliveries/' + inbox.items[0]!.deliveries[0]!.id + '/activate';
+    const input = { expectedAgentVersion: agent.version };
+    const task = await request<AgentTask>(first, activate, input);
+    const control = base + '/tasks/' + task.id + '/control';
+    assert.equal(task.state, 'running');
+    const paused = await request<AgentTask>(second, control, { action: 'pause' });
+    assert.equal(paused.state, 'paused');
+    release();
+    const deadline = Date.now() + 5000;
+    while (f.api.engine.active.size) {
+      assert.ok(Date.now() < deadline, 'Provider did not finish');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(f.api.store.require<Run>('runs', task.runId).state, 'paused');
+    assert.equal(f.api.store.list('artifacts', { runId: task.runId }).length, 1);
+    await f.reopen();
+    origin = await listen();
+    const resumed = await request<AgentTask>(second, control, { action: 'resume' });
+    assert.equal(resumed.state, 'completed');
+    assert.ok(resumed.responseCommunicationId);
+    await request(first, control, { action: 'resume' }, 409);
+    assert.deepEqual(await request(first, activate, input), resumed);
+    const results = await request<Page>(first, base + '/communications');
+    assert.deepEqual(results.items.map(i => i.communication.id), [resumed.responseCommunicationId]);
+    assert.equal(results.items[0]!.communication.parentId, sent.id);
+    assert.deepEqual(await request(second, base + '/communications'), results);
+    const replay = '/events/replay?protocolVersion=1&roomId=' + room.id;
+    const { events, hasMore } = await request<ReplayPage>(second, replay);
+    assert.equal(hasMore, false);
+    assert.deepEqual((await request<ReplayPage>(first, replay)).events, events);
+    const transitions = events.filter(e => e.type === 'task.updated').map(e => (e.data as AgentTask).state);
+    assert.deepEqual(transitions, ['queued', 'running', 'paused', 'queued', 'completed']);
+    assert.equal(events.filter(e => e.type === 'communication.created' && (e.data as AgentCommunication).kind === 'result').length, 1);
+    await request(second, '/devices/' + f.first.id + '/revoke', {});
+    await f.reopen();
+    origin = await listen();
+    await request(first, activate, input, 401);
+    assert.deepEqual(await request(second, activate, input), resumed);
+    assert.deepEqual(await request(second, base + '/communications'), results);
+    assert.equal(calls.mock.callCount(), 1);
+    assert.equal(f.api.store.require<Run>('runs', task.runId).invocations, 1);
+    assert.equal(f.api.store.list('usage').length, 1);
+    assert.equal(f.api.store.list('artifacts').length, 1);
+  } finally { release(); await f.close(); }
 });
 
 test('authenticated decisions require the reviewed digest and attribute one outcome to each active installation', async () => {
