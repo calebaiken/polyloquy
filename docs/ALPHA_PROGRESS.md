@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows 0.1.16 installation and upgrade, 2026-12-15
+
+The [unsigned x64 package](../packaging/windows/README.md#0116-windows-package-verification) includes the encrypted draft retention change in build 17. Strict Dart analysis and all 165 tests in 25 files passed using the standard Flutter runner with concurrency one. Five packaging tests passed, including an actual Git archive and tampered source. An earlier mock-based test process crashed during interpreter shutdown. Importing the mock library alone reproduced the crash on this host. The Git-based suite exited normally.
+
+* The first release copy exhausted disk space. The new preflight rejected eight empty files and a short Flutter DLL despite a successful build exit. After a forced CMake Runtime install, all 14 copied files matched their build inputs. A separate reader verified the MSI tables, the embedded cabinet, 15 ZIP files and three additional Microsoft runtime libraries.
+* Initial checks relying only on the active outer window failed for ticket entry and Inbox. The verifier now observes keyboard focus on the owned Flutter view as well. The application and authentication flow are unchanged. Both a fresh install and a 0.1.15 upgrade passed collision protection, 18 installed hashes, Start launch, app-local runtime checks, generated ticket entry and replacement, cancellation, empty Inbox, return to Conversation, clean exit and uninstall. The upgrade retired the old registration and retained an unrelated file.
+* The earlier 0.1.14 to 0.1.15 rehearsal remains open. The next Windows check needs a privately trusted issuer for installed system-browser MFA, protected draft recovery across exit and server-side revocation. The Windows results leave physical iPhone and isolated Linux acceptance open.
+
 ### Windows draft recovery after a lost receipt, 2026-12-15
 
 The [Windows process test](../packaging/windows/README.md#protected-draft-recovery-in-flutter-processes) ran twice on the updated client source. Each exercise used five Windows Flutter engine processes, real Credential Manager entries confined to a fresh test name, a separate Fastify server with SQLite, signed synthetic access tokens and one deterministic mock job. The test supplied the sign-in and renewal exchanges. No design, trust or permission changes were made.
@@ -22,7 +30,7 @@ The [Windows process test](../packaging/windows/README.md#protected-draft-recove
 
 A separate pressure case exposed a silent loss of seven out of eight drafts. One thread's 128 long messages used nearly the entire file. Reserving draft space first recovered all eight and retained the latest 89 messages in 523,953 sealed bytes. An unrepresentable set of escaped drafts failed the write and preserved the prior ciphertext byte for byte. The 512 KiB plaintext limit, file format, encryption and expiry are unchanged.
 
-Strict Dart analysis passed. Disk pressure prevented the usual Flutter command. A local one-kernel runner used the pinned Flutter engine, existing shader assets and test_api to run each of the 25 test files in its own process. All 165 tests passed with no skips. A premature HTTP test binding and a missing shader flag were corrected in the runner before the full run. The source fix still needs a normal release build and a new Windows package. The earlier 0.1.15 installer predates this fix. Installed browser MFA, production certificate trust, iPhone convergence and isolated Linux verification remain open.
+Strict Dart analysis passed. Disk pressure prevented the usual Flutter command. A local one-kernel runner used the pinned Flutter engine, existing shader assets and test_api to run each of the 25 test files in its own process. All 165 tests passed with no skips. A premature HTTP test binding and a missing shader flag were corrected in the runner before the full run. The later 0.1.16 check above covers the standard suite and packaging. The earlier 0.1.15 installer predates this fix. Installed browser MFA, production certificate trust, iPhone convergence and isolated Linux verification remain open.
 
 ### Installed Windows discussion and profile history, 2026-12-15
 

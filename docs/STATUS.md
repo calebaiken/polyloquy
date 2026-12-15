@@ -2,7 +2,7 @@
 
 Updated 2026-12-15 (America/New_York).
 
-[Protected draft recovery](ALPHA_PROGRESS.md#windows-draft-recovery-after-a-lost-receipt-2026-12-15) passed twice across separate Windows Flutter processes with synthetic sign-in. A lost receipt and forced exit produced one mock invocation per run. A confirmed revocation purged the cache. The client now reserves space for drafts before history. All 165 tests passed in a disk-conserving Flutter engine run. The fix is in source and awaits a new package.
+[Protected draft recovery](ALPHA_PROGRESS.md#windows-draft-recovery-after-a-lost-receipt-2026-12-15) passed twice across separate Windows Flutter processes with synthetic sign-in. A lost receipt and forced exit produced one mock invocation per run. A confirmed revocation purged the cache. The client now reserves space for drafts before history. Strict analysis and the standard 165-test Flutter suite passed. The [0.1.16 installer](ALPHA_PROGRESS.md#windows-0116-installation-and-upgrade-2026-12-15) includes the fix and passed both fresh installation and the upgrade from 0.1.15.
 
 The [installed Windows client](ALPHA_PROGRESS.md#installed-windows-discussion-and-profile-history-2026-12-15) submitted a mock roundtable, exited before completion and recovered the same four answers and artifacts on relaunch in two fresh installations. Editing the Analyst profile preserved its original ID and historical credit. This used local development mode. Full installed browser authentication, protected draft recovery, physical iPhone and isolated Linux verification remain open.
 
@@ -16,7 +16,7 @@ Two Dart API processes using separate synthetic grants [recovered the same compl
 
 The [workspace backup procedure](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database) remains available when identity data is managed separately.
 
-[The alpha ledger](ALPHA_PROGRESS.md) tracks the current Windows client, server, security, deployment and verification work. The [Windows 0.1.15 MSI](../packaging/windows/README.md#0115-windows-package-verification) passed fresh installation and removal, Start launch, protected ticket checks and empty Inbox navigation. The shared client supports version-checked group runs, historical authors and newest-first mailbox recovery. The updated server commits run controls atomically and reconciles interrupted cancellations without repeating work. The dated sections below retain earlier results.
+[The alpha ledger](ALPHA_PROGRESS.md) tracks the current Windows client, server, security, deployment and verification work. The [Windows 0.1.16 MSI](../packaging/windows/README.md#0116-windows-package-verification) passed fresh installation and removal, Start launch, protected ticket checks and empty Inbox navigation. The shared client supports version-checked group runs, historical authors and newest-first mailbox recovery. The updated server commits run controls atomically and reconciles interrupted cancellations without repeating work. The dated sections below retain earlier results.
 
 Authoritative target: one installed desktop/mobile application connected to a persistent AI R&D agency on a user-provided VPS. The server owns state, credentials and authorized execution independently of client lifecycle. React remains the development/admin interface; browser evidence is not native-device acceptance. The first private-cloud alpha remains incomplete.
 

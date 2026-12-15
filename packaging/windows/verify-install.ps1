@@ -185,7 +185,8 @@ function Test-InstalledWindow([Diagnostics.Process]$App, [switch]$Inbox) {
 }
 
 function Test-SecureTicketVersion([string]$Version) {
-    $Version -cin @('0.1.5','0.1.6','0.1.7','0.1.8','0.1.9','0.1.10','0.1.11','0.1.12','0.1.13','0.1.14','0.1.15')
+    # The release table rejects unknown versions before any installation.
+    [version]$Version -ge [version]'0.1.5'
 }
 
 function Test-EnrollmentWindow([Diagnostics.Process]$App, $Calibration, [string]$Version, [string]$EvidenceRoot) {
@@ -270,7 +271,8 @@ $releases = [ordered]@{
     '0.1.12' = @{ code = '{472B2A29-60DB-45C3-9F5F-39746F89EF82}'; sha256 = 'eff9107d923d12cb14131fe048f0e9bd29829196e21827c5f05da52a4798045e' }
     '0.1.13' = @{ code = '{0EAAFE04-9BEB-40AB-B3AA-5C3A592ED68D}'; sha256 = '671d9e3bb412e5ef6b675f5d76b25d57ab8fd303ddd0fa1c2ce76efc0f48b5a6' }
     '0.1.14' = @{ code = '{AD8856D5-53D9-45A2-ABDE-68DF06508DB7}'; sha256 = '73fc5eead61821c1ed8ab373abf17708312698cfaff291f117f02119063b906e' }
-    '0.1.15' = @{ code = '{B601DE34-CEC5-4545-A20A-3BC2036705EE}' }
+    '0.1.15' = @{ code = '{B601DE34-CEC5-4545-A20A-3BC2036705EE}'; sha256 = '7531d26cde43c3e411a59454ceafa81e7813a6ff5a6d4355594a86ae9a175180' }
+    '0.1.16' = @{ code = '{2FC7AD79-CAE4-46CA-83DB-B9C2802F6469}' }
 }
 $versions = @($releases.Keys)
 $index = [Array]::IndexOf($versions, $productVersion)
@@ -479,7 +481,7 @@ try {
         if (!$StartLaunchOnly -and (Test-SecureTicketVersion $productVersion) -and $report.enrollmentWindow.result -ne 'PASS') {
             throw 'The installed native ticket acceptance check failed. See enrollmentWindow.'
         }
-        if (!$StartLaunchOnly -and $productVersion -ceq '0.1.15' -and $report.inboxWindow.result -ne 'PASS') {
+        if (!$StartLaunchOnly -and [version]$productVersion -ge [version]'0.1.15' -and $report.inboxWindow.result -ne 'PASS') {
             throw 'The installed inbox acceptance check failed. See inboxWindow.'
         }
         if ($StartLaunchOnly) {

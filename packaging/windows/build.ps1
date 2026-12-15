@@ -40,7 +40,19 @@ $output = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
 $bundle = Join-Path $output 'bundle'
 $wix = Join-Path $output 'wix'
 [IO.Compression.ZipFile]::ExtractToDirectory($bundleZip, $bundle)
-[IO.Compression.ZipFile]::ExtractToDirectory($toolZip, $wix)
+# Candle, Light, their assemblies and validation databases are at the ZIP
+# root. Avoid materializing another copy of the SDK, documentation and Burn.
+$null = New-Item -ItemType Directory -Path $wix
+$archive = [IO.Compression.ZipFile]::OpenRead($toolZip)
+try {
+    foreach ($entry in $archive.Entries) {
+        if ($entry.Name -and $entry.FullName -ceq $entry.Name) {
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $wix $entry.Name))
+        }
+    }
+} finally {
+    $archive.Dispose()
+}
 $object = Join-Path $output 'Polyloquy.wixobj'
 $product = ([xml](Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Polyloquy.wxs'))).Wix.Product
 if ($product.Version -cne $release.productVersion) { throw 'Application release and MSI versions differ.' }

@@ -14,6 +14,7 @@ namespace PolyloquyInstaller
         public bool formOpened, initialFocus, nativeCancelReturned, keyboardEntryStaged,
             keyboardReplacementStaged, replacementEscapeCleared, flutterCancelClosed, freshReopen;
         public bool? enrollmentIdIsPassword, msaaTicketIsPassword, uiaTicketIsPassword;
+        public bool sawForegroundOwner, sawOwnerKeyboardFocus, flutterViewFocused;
         public bool? returnedOwnerForeground, returnedInvitationVisible,
             returnedEnterVisible, returnedReplaceVisible, returnedReplaceEnabled;
     }
@@ -429,7 +430,8 @@ namespace PolyloquyInstaller
         private static IntPtr OpenTicket(IntPtr window, IntPtr view, int pid, bool staged, string[] markers, TicketReceipt receipt) {
             var form = TicketForm(window, view, pid, staged, markers);
             Require(TicketDialog(window, pid) == IntPtr.Zero, "A native ticket dialog was already open.");
-            Require(GetForegroundWindow() == window, "The installed main window must be foreground before requesting its native ticket dialog.");
+            Require(GetForegroundWindow() == window && Focused(view),
+                "The installed Flutter view lost foreground keyboard focus before the ticket request.");
             string label = staged ? Replace : Enter;
             Invoke(window, view, pid, form[label], label);
             IntPtr dialog = IntPtr.Zero;
@@ -512,8 +514,17 @@ namespace PolyloquyInstaller
             // Windows retains the decision. Later focus changes abort the test.
             if (GetForegroundWindow() != window) SetForegroundWindow(window);
             readyForFocus(window, pid);
-            Await(delegate { return Owned(window, pid) && GetForegroundWindow() == window; },
-                "The installed main window did not receive foreground focus within 120 seconds.", 120000);
+            // A foreground frame can still have an inactive Flutter child.
+            // Observe the real input target without moving focus or sending keys.
+            Await(delegate {
+                Require(Owned(window, pid) && Owned(view, pid) && IsChild(window, view),
+                    "The installed Flutter view changed while awaiting focus.");
+                if (GetForegroundWindow() != window) return false;
+                receipt.sawForegroundOwner = true;
+                receipt.sawOwnerKeyboardFocus |= Focused(window);
+                receipt.flutterViewFocused = Focused(view);
+                return receipt.flutterViewFocused;
+            }, "The installed Flutter view did not receive foreground keyboard focus within 120 seconds.", 120000);
             string first = "syntheticqa" + Guid.NewGuid().ToString("N");
             string second = "syntheticqa" + Guid.NewGuid().ToString("N");
             var markers = new[] { first, second, "syntheticqa", first.Substring(35), second.Substring(35) };

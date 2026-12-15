@@ -6,7 +6,7 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 ## Private alpha checkpoint, 2026-12-15
 
-The [Windows draft exercise](ALPHA_PROGRESS.md#windows-draft-recovery-after-a-lost-receipt-2026-12-15) verified forced process exit, server completion, encrypted draft recovery and revocation in the Flutter test engine. Include the draft retention fix in the next Windows build and repeat with an installed client and system-browser MFA.
+The [Windows draft exercise](ALPHA_PROGRESS.md#windows-draft-recovery-after-a-lost-receipt-2026-12-15) verified forced process exit, server completion, encrypted draft recovery and revocation in the Flutter test engine. The [0.1.16 package](../packaging/windows/README.md#0116-windows-package-verification) now contains the fix. Fresh installation and upgrade from 0.1.15 passed. Repeat the lost-receipt exercise on an authenticated installation after system-browser MFA.
 
 The [installed Windows restart test](../packaging/windows/README.md#installed-roundtable-across-a-full-client-exit) passed twice against the compiled loopback server. The second run also verified profile editing after relaunch and historical attribution. Repeat the workflow with a privately trusted issuer, system-browser MFA and protected draft recovery on an authenticated installation.
 
