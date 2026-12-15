@@ -2,6 +2,8 @@
 
 Updated 2026-12-15 (America/New_York).
 
+[Protected draft recovery](ALPHA_PROGRESS.md#windows-draft-recovery-after-a-lost-receipt-2026-12-15) passed twice across separate Windows Flutter processes with synthetic sign-in. A lost receipt and forced exit produced one mock invocation per run. A confirmed revocation purged the cache. The client now reserves space for drafts before history. All 165 tests passed in a disk-conserving Flutter engine run. The fix is in source and awaits a new package.
+
 The [installed Windows client](ALPHA_PROGRESS.md#installed-windows-discussion-and-profile-history-2026-12-15) submitted a mock roundtable, exited before completion and recovered the same four answers and artifacts on relaunch in two fresh installations. Editing the Analyst profile preserved its original ID and historical credit. This used local development mode. Full installed browser authentication, protected draft recovery, physical iPhone and isolated Linux verification remain open.
 
 The [restore regression](ALPHA_PROGRESS.md#unfinished-work-after-restore-2026-12-15) reproduced two extra model calls after a backup captured tool decisions. Guarded restores now interrupt unfinished work until review. The Windows build and all 296 Node tests passed. Compiled recovery checks verified pending inbox tasks, partial replies, uncertain usage and replay without another mock call. Keep the original scheduler stopped at cutover.

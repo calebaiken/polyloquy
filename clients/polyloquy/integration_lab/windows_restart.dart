@@ -1,0 +1,278 @@
+// Windows test process. Only the parent lab supplies synthetic records via pipes.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:polyloquy/agency_api.dart';
+import 'package:polyloquy/agency_model.dart';
+import 'package:polyloquy/agency_pairing.dart';
+import 'package:polyloquy/credential_store.dart';
+import 'package:polyloquy/native_session.dart';
+
+import '../test/auth_support.dart';
+
+final _input = StreamIterator(
+  stdin.transform(utf8.decoder).transform(const LineSplitter()),
+);
+
+void check(bool value) {
+  if (!value) throw StateError('Windows restart check failed');
+}
+
+Future<Json> receive() async {
+  check(await _input.moveNext() && _input.current.length <= 16384);
+  return jsonDecode(_input.current) as Json;
+}
+
+Future<void> signal(String phase) async {
+  stdout.writeln('POLYLOQUY:$phase');
+  await stdout.flush();
+}
+
+Future<void> expectDenied(Future<Object?> Function() work) async {
+  try {
+    await work();
+  } on AuthFailure {
+    return;
+  }
+  throw StateError('Unexpected authority');
+}
+
+Future<void> run() async {
+  final config = await receive();
+  final phase = config['phase'] as String;
+  final id = config['id'] as String;
+  check(Platform.isWindows && RegExp(r'^[a-f0-9]{32}$').hasMatch(id));
+  final root = Directory.current;
+  check(
+    root.resolveSymbolicLinksSync() == root.path &&
+        root.path.endsWith('\\polyloquy-restart-$id'),
+  );
+  final vault = WindowsCredentialStore.forTest(
+    'Polyloquy.test.$id',
+    '${root.path}/session.lock',
+  );
+  if (phase == 'contend') {
+    await expectDenied(vault.open);
+    await expectDenied(vault.read);
+    await expectDenied(vault.readCacheKey);
+    await signal('excluded');
+    return;
+  }
+  final pairing = AgencyPairing.parse(
+    jsonEncode(config['setup']),
+    testLoopback: true,
+  );
+  check(
+    pairing.platform == 'windows' &&
+        pairing.origin.scheme == 'http' &&
+        pairing.origin.host == '127.0.0.1' &&
+        pairing.issuer.host == '127.0.0.1',
+  );
+  final driver = FakeAuthDriver(pairing);
+  final session = NativeSession(
+    vault,
+    testLoopback: true,
+    driverFactory: (saved) {
+      check(saved.namespace == pairing.namespace);
+      return driver;
+    },
+  );
+  Future<void> empty() async {
+    check(
+      await vault.read() == null &&
+          await vault.readCacheKey() == null &&
+          await (await vault.cacheDirectory()).list().isEmpty,
+    );
+  }
+
+  try {
+    await vault.open();
+    if (phase == 'cleanup') {
+      await session.logout(revoke: false);
+      await empty();
+      await signal('cleared');
+      return;
+    }
+    if (phase == 'verify') {
+      await empty();
+      check((await session.readSavedDiscussions()).isEmpty);
+      await expectDenied(session.restore);
+      check(
+        driver.refreshCalls == 0 && driver.loginCalls == 0 && !session.signedIn,
+      );
+      await signal('empty');
+      return;
+    }
+    final room = config['room'] as String;
+    final thread = config['thread'] as String;
+    final draft = config['draft'] as String;
+    final prompt = config['prompt'] as String;
+    if (phase == 'write') {
+      await empty();
+      await signal('vacant');
+      final grant = await receive();
+      driver.onLogin = () async => tokenFixture(
+        pairing,
+        access: grant['access'] as String,
+        refresh: grant['next'] as String,
+      );
+      await session.login(pairing);
+      check(driver.loginCalls == 1 && driver.refreshCalls == 0);
+    } else {
+      check(phase == 'restore' || phase == 'revoke');
+      final old = await vault.read();
+      final saved = (await session.readSavedDiscussions()).singleWhere(
+        (d) => d.threadId == thread,
+      );
+      check(
+        saved.roomId == room &&
+            saved.threadId == thread &&
+            saved.draft == draft &&
+            saved.messages.first.content == prompt &&
+            !session.signedIn &&
+            session.authenticatedDiscussionCache() == null,
+      );
+      if (phase == 'revoke') {
+        check(
+          saved.messages.length == 2 &&
+              saved.messages.last.content == config['reply'],
+        );
+      }
+      await expectDenied(session.authorize);
+      check(
+        old != null &&
+            await vault.read() == old &&
+            driver.loginCalls == 0 &&
+            driver.refreshCalls == 0,
+      );
+      await signal('offline');
+      final grant = await receive();
+      driver.onRefresh = (previous) async {
+        final record = jsonDecode((await vault.read())!) as Json;
+        check(
+          previous == grant['previous'] &&
+              record['phase'] == 'rotating' &&
+              !record.containsKey('refresh'),
+        );
+        return tokenFixture(
+          pairing,
+          access: grant['access'] as String,
+          refresh: grant['next'] as String,
+        );
+      };
+      if (phase == 'revoke') {
+        try {
+          await session.restore();
+          throw StateError('Revoked installation reconnected');
+        } on AuthFailure catch (error) {
+          check(error.code == 'agency_status_401');
+        }
+        check(
+          !session.signedIn &&
+              driver.refreshCalls == 1 &&
+              await vault.readCacheKey() == null &&
+              await (await vault.cacheDirectory()).list().isEmpty,
+        );
+        await expectDenied(session.readSavedDiscussions);
+        await expectDenied(session.authorize);
+        await expectDenied(session.restore);
+        check(driver.refreshCalls == 1);
+        await signal('purged');
+        check((await receive())['signOut'] == true);
+        await session.logout(revoke: false);
+        await empty();
+        await signal('signed-out');
+        return;
+      }
+      await session.restore();
+      check(
+        driver.refreshCalls == 1 &&
+            driver.loginCalls == 0 &&
+            jsonDecode((await vault.read())!)['refresh'] == grant['next'],
+      );
+    }
+    final model = AgencyModel();
+    try {
+      final cache = session.authenticatedDiscussionCache()!;
+      await model.connectSecure(session, cache: cache);
+      check(model.connected && model.draft.isEmpty);
+      await model.selectRoom(room);
+      await model.selectThread(config['other'] as String);
+      check(model.connected && model.draft.isEmpty);
+      await model.selectThread(thread);
+      check(model.connected && !model.hasPendingSubmission);
+      if (phase == 'write') {
+        model.selectAgent(model.mockAgents.keys.single);
+        model.setDraft(prompt);
+        check(model.canSubmit);
+        await model.submit();
+        check(model.hasPendingSubmission && model.error.isNotEmpty);
+        await model.waitForDiscussionCache();
+        final pending = (await cache.read()).singleWhere(
+          (d) => d.threadId == thread,
+        );
+        check(pending.draft.isEmpty);
+        await model.refresh();
+        check(model.list('messages').first['content'] == prompt);
+        model.setDraft(draft);
+      } else {
+        final messages = model.list('messages');
+        check(
+          model.draft == draft &&
+              messages.length == 2 &&
+              messages.first['content'] == prompt &&
+              messages.last['content'] == config['reply'] &&
+              model.list('runs').single['state'] == 'completed' &&
+              model.list('runs').single['id'] == config['run'],
+        );
+        await model.foreground();
+        check(
+          model.connected &&
+              !model.hasPendingSubmission &&
+              model.draft == draft,
+        );
+      }
+      await model.waitForDiscussionCache();
+      check(model.discussionCacheWarning == null);
+      final persisted = (await cache.read()).singleWhere(
+        (d) => d.threadId == thread,
+      );
+      check(persisted.draft == draft);
+      final file =
+          (await (await vault.cacheDirectory()).list().toList()).single as File;
+      check(
+        !latin1
+            .decode(await file.readAsBytes())
+            .contains((await vault.readCacheKey())!),
+      );
+      if (phase == 'write') {
+        await signal('persisted');
+        await receive(); // The parent terminates this process with the lease held.
+        throw StateError('Unexpected writer continuation');
+      }
+      await signal('converged');
+    } finally {
+      model.dispose();
+    }
+  } finally {
+    await session.dispose();
+  }
+}
+
+Future<void> main() async {
+  try {
+    await run().timeout(const Duration(seconds: 65));
+    await signal('done');
+    exit(0);
+  } catch (_, trace) {
+    // Do not export exceptions, credentials, paths or raw stack traces.
+    final line = RegExp(r'windows_restart\.dart:(\d+)')
+        .allMatches('$trace')
+        .take(3)
+        .map((m) => m[1])
+        .join(',');
+    await signal('failed-$line');
+    exit(1);
+  }
+}

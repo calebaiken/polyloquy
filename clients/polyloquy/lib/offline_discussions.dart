@@ -260,34 +260,42 @@ class EncryptedDiscussionCache implements DiscussionCache {
   }
 
   Uint8List _encode(List<OfflineDiscussion> entries) {
-    final result = BytesBuilder()..addByte(91); // [
-    final scopes = <(String, String)>{};
     final now = _now();
-    var count = 0;
-    for (final entry in entries.take(maxDiscussions)) {
-      if (!_fresh(entry.capturedAt, now)) continue;
+    final recent = entries
+        .take(maxDiscussions)
+        .where((entry) => _fresh(entry.capturedAt, now))
+        .toList(growable: false);
+    final scopes = <(String, String)>{};
+    // Reserve each draft and its metadata before spending space on history.
+    // An unrepresentable draft set must leave the prior ciphertext intact.
+    var remaining = maxPlaintextBytes - 2; // Outer list brackets.
+    for (final entry in recent) {
       if (!scopes.add((entry.roomId, entry.threadId))) {
         throw const OfflineCacheFailure();
       }
-      var messages = entry.messages.skip(
-        max(0, entry.messages.length - maxMessages),
-      );
-      final available =
-          maxPlaintextBytes - result.length - 1 - (count > 0 ? 1 : 0);
-      var record = entry._encode(messages);
-      var bytes = utf8.encode(jsonEncode(record));
-      while (bytes.length > available && messages.isNotEmpty) {
-        messages = messages.skip((messages.length + 1) ~/ 2);
-        record = entry._encode(messages);
-        bytes = utf8.encode(jsonEncode(record));
-      }
-      if (bytes.length > available) continue;
-      _decode(record);
-      if (count++ > 0) result.addByte(44); // ,
-      result.add(bytes);
+      if (scopes.length > 1) remaining--; // Between discussions.
+      remaining -= utf8.encode(jsonEncode(entry._encode(const []))).length;
+      if (remaining < 0) throw const OfflineCacheFailure();
     }
-    result.addByte(93); // ]
-    return result.takeBytes();
+
+    final records = <List<Object>>[];
+    for (final entry in recent) {
+      final history = <OfflineMessage>[];
+      for (final message in entry.messages.reversed.take(maxMessages)) {
+        final cost =
+            utf8.encode(jsonEncode(message._encode())).length +
+            (history.isEmpty ? 0 : 1);
+        if (cost > remaining) break;
+        remaining -= cost;
+        history.add(message);
+      }
+      final record = entry._encode(history.reversed);
+      _decode(record);
+      records.add(record);
+    }
+    final bytes = utf8.encode(jsonEncode(records));
+    if (bytes.length > maxPlaintextBytes) throw const OfflineCacheFailure();
+    return bytes;
   }
 
   @override

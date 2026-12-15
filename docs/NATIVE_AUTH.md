@@ -92,6 +92,10 @@ Before sending, the client confirms that the text being submitted is absent from
 
 Successful `/api/session/logout` revokes this installation's local agency grant. The separately documented Keycloak retirement adapter remains disabled in production wiring, so this UI result does not prove IdP client/session cleanup. Re-enrollment needs a new registration; never reactivate the revoked one.
 
+The cache reserves each retained discussion's draft and metadata first. The remaining bytes hold the newest messages in each discussion, starting with the most recently verified discussion. Long conversations can have a shorter offline history. If the drafts and metadata alone exceed the byte limit, the client reports a save failure and keeps the last readable file. An unsaved edit may then be lost on exit. A confirmed withdrawal of access still takes priority over retaining drafts.
+
+[Windows process verification](../packaging/windows/README.md#protected-draft-recovery-in-flutter-processes) exercises the lease, encrypted storage, lost receipts and confirmed device revocation with disposable credentials.
+
 ### Managing a second installation
 
 From signed-in connection settings, **Manage installations** reads the authenticated session and its device list. The owner can inspect the full ID, label and grant state of each installation. To retire a peer, select **Revoke** and confirm its full ID. The current installation uses the separate sign-out action.

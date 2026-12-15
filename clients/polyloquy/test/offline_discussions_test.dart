@@ -181,6 +181,69 @@ void main() {
   );
 
   test(
+    'reserves all drafts before retaining the newest history that fits',
+    () async {
+      final entries = [
+        discussion(
+          messages: List.generate(
+            128,
+            (index) => OfflineMessage(
+              origin: 'agent',
+              kind: 'message',
+              status: 'complete',
+              content: '$index-${'a' * 3950}',
+            ),
+          ),
+        ),
+        for (var i = 2; i <= 8; i++)
+          discussion(number: i).withDraft('$i${'π\n' * 11999}'),
+      ];
+      await cache.write(entries);
+      final reopened = EncryptedDiscussionCache.forTest(
+        storage,
+        pairingFixture(),
+        () => now,
+      );
+      final saved = await reopened.read();
+      expect(
+        saved.map((d) => (d.threadId, d.draft)),
+        entries.map((d) => (d.threadId, d.draft)),
+      );
+      final kept = saved.first.messages;
+      expect(kept, isNotEmpty);
+      expect(kept.length, lessThan(128));
+      expect(
+        kept.map((m) => m.content),
+        entries.first.messages.skip(128 - kept.length).map((m) => m.content),
+      );
+      expect(
+        await sealed().length(),
+        lessThanOrEqualTo(EncryptedDiscussionCache.maxPlaintextBytes + 28),
+      );
+    },
+  );
+
+  test(
+    'oversized draft sets fail without replacing the last readable cache',
+    () async {
+      await cache.write([discussion()]);
+      final original = await sealed().readAsBytes();
+      final key = storage.value;
+      await expectLater(
+        cache.write([
+          for (var i = 1; i <= 8; i++)
+            discussion(number: i)
+                .withDraft('\u0000' * EncryptedDiscussionCache.maxDraftLength),
+        ]),
+        throwsA(isA<OfflineCacheFailure>()),
+      );
+      expect(storage.value, key);
+      expect(await sealed().readAsBytes(), orderedEquals(original));
+      expect((await cache.read()).single.draft, discussion().draft);
+    },
+  );
+
+  test(
     'rejects duplicate scope and expires without creating fresh authority',
     () async {
       await expectLater(

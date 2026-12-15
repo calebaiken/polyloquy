@@ -12,6 +12,18 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows draft recovery after a lost receipt, 2026-12-15
+
+The [Windows process test](../packaging/windows/README.md#protected-draft-recovery-in-flutter-processes) ran twice on the updated client source. Each exercise used five Windows Flutter engine processes, real Credential Manager entries confined to a fresh test name, a separate Fastify server with SQLite, signed synthetic access tokens and one deterministic mock job. The test supplied the sign-in and renewal exchanges. No design, trust or permission changes were made.
+
+* A competing process failed to acquire the lease. After accepting the original POST, the fixture returned HTTP 503 in place of its 201 receipt. The client suppressed the submitted text from drafts, saved a different unsent edit and was terminated with the lease held.
+* The two jobs completed 2.246 and 2.277 seconds after their writers exited. A second SQLite connection verified the request, job, usage, reply and artifact against the same completed run in each case. Each server saw just one client write. The independent checker rejected all 17 modified SQLite cases, including duplicate usage, a foreign reply and invalid completion times.
+* A new process read the encrypted file without network traffic or authority, restored the synthetic session and recovered the newer draft only in its original discussion. The test used the owner grant to revoke the other installation through the server API. Its cached view remained readable offline until contact. HTTP 401 cleared the key and ciphertext before local sign-out. The last process confirmed empty storage and no renewal attempt.
+
+A separate pressure case exposed a silent loss of seven out of eight drafts. One thread's 128 long messages used nearly the entire file. Reserving draft space first recovered all eight and retained the latest 89 messages in 523,953 sealed bytes. An unrepresentable set of escaped drafts failed the write and preserved the prior ciphertext byte for byte. The 512 KiB plaintext limit, file format, encryption and expiry are unchanged.
+
+Strict Dart analysis passed. Disk pressure prevented the usual Flutter command. A local one-kernel runner used the pinned Flutter engine, existing shader assets and test_api to run each of the 25 test files in its own process. All 165 tests passed with no skips. A premature HTTP test binding and a missing shader flag were corrected in the runner before the full run. The source fix still needs a normal release build and a new Windows package. The earlier 0.1.15 installer predates this fix. Installed browser MFA, production certificate trust, iPhone convergence and isolated Linux verification remain open.
+
 ### Installed Windows discussion and profile history, 2026-12-15
 
 The [two-launch exercise](../packaging/windows/README.md#installed-roundtable-across-a-full-client-exit) addressed the earlier Windows check that stopped before submission. Both runs used the original unsigned 0.1.15 MSI, a fresh disposable database and the compiled server from `3c7dc18`. The 29 compiled server and shared files matched the verified archive. Both used the local development connection. There were no app design or production changes.
