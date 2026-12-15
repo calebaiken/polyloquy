@@ -3,7 +3,7 @@ import { mkdirSync, openSync, closeSync, lstatSync, readFileSync, realpathSync, 
 import { dirname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
-import type { Approval, AuditEvent, Job, Run } from '../shared/types.js';
+import type { Approval, Artifact, AuditEvent, Job, Run, UsageRecord } from '../shared/types.js';
 
 export type Table = 'rooms' | 'threads' | 'messages' | 'runs' | 'jobs' | 'snapshots' | 'usage' | 'artifacts' | 'approvals' | 'models' | 'requests' | 'settings' | 'agents' | 'communications' | 'deliveries' | 'agent_tasks';
 const tables: Table[] = ['rooms','threads','runs','messages','jobs','snapshots','usage','artifacts','approvals','models','requests','settings'];
@@ -133,6 +133,43 @@ export class Store {
     // Job rows inherit their room from the parent run, including older databases.
     return this.readRows<Job>(`SELECT data FROM jobs
       WHERE run_id IN (SELECT id FROM runs WHERE room_id=?) ORDER BY rowid`, roomId);
+  }
+  nativeActivity(roomId: string, threadId?: string) {
+    // Native Activity shows every run in this room. Keep frozen authors and
+    // the model identities used by the control gate even for other threads.
+    // Walk one row at a time so archived prompts and model settings do not
+    // accumulate in memory while building the directory.
+    const runs = [];
+    const query = this.db.prepare('SELECT data FROM runs WHERE room_id=? ORDER BY rowid');
+    for (const row of query.iterate(roomId)) {
+      const run = JSON.parse(String(row.data)) as Run;
+      if (threadId && run.threadId === threadId) {
+        runs.push(run);
+        continue;
+      }
+      runs.push({
+        id: run.id, roomId: run.roomId, threadId: run.threadId,
+        mode: run.mode, state: run.state, blocker: run.blocker,
+        invocations: run.invocations, spentUsd: run.spentUsd,
+        participants: run.participants.map(({ id, label, modelId, agentId, agentVersion }) =>
+          ({ id, label, modelId, agentId, agentVersion })),
+        models: run.models.map(({ id, provider }) => ({ id, provider })),
+      });
+    }
+    // Filter before decoding large tool arguments or artifact bodies. Jobs
+    // inherit their room through the run, including on older databases.
+    const details = <T>(table: 'jobs' | 'usage' | 'approvals' | 'artifacts'): T[] => {
+      if (!threadId) return [];
+      const parent = 'run_id IN (SELECT id FROM runs WHERE room_id=? AND thread_id=?)';
+      const scope = table === 'jobs' ? '' : ' AND room_id=?';
+      const pending = table === 'approvals' ? " AND json_extract(data,'$.state')='pending'" : '';
+      return this.readRows<T>(`SELECT data FROM ${table} WHERE ${parent}${scope}${pending} ORDER BY rowid`,
+        roomId, threadId, ...(scope ? [roomId] : []));
+    };
+    return {
+      runs, jobs: details<Job>('jobs'), usage: details<UsageRecord>('usage'),
+      approvals: details<Approval>('approvals'), artifacts: details<Artifact>('artifacts'),
+    };
   }
   schedulableRuns(): Run[] {
     return this.readRows<Run>(`SELECT data FROM runs

@@ -134,6 +134,86 @@ Future<void> _withAgencyFixture(Future<void> Function(_Phase) exercise) async {
 
 void main() {
   test(
+    'two clients reopen a small discussion beside a large artifact history',
+    () => _withAgencyFixture((phase) async {
+      final data = await phase('prepare-volume');
+      final room = data['room'] as String;
+      final large = data['large'] as String;
+      final small = data['small'] as String;
+      final run = data['run'] as String;
+      final first = await _Installation.connect(data['owner'] as Json);
+      _Installation? second;
+      final a = AgencyModel(), b = AgencyModel();
+      try {
+        second = await _Installation.connect(data['peer'] as Json);
+        // Prove the original room-wide response still crosses the normal cap.
+        await expectLater(
+          first.api.snapshot(roomId: room, threadId: small),
+          throwsA(
+            isA<AgencyException>().having(
+              (e) => e.message,
+              'size failure',
+              contains('exceeds'),
+            ),
+          ),
+        );
+        for (final (client, session) in [
+          (a, first.session),
+          (b, second.session),
+        ]) {
+          await client.connectSecure(session);
+          await client.selectRoom(room);
+          expect(client.connected, isTrue, reason: client.error);
+          expect(client.list('threads'), hasLength(2));
+          expect(client.canControl(client.list('runs').single), isTrue);
+          await client.selectThread(small);
+          expect(client.connected, isTrue, reason: client.error);
+          expect(client.list('messages'), isEmpty);
+          client.selectRun(run);
+          expect(client.selectedRunId, isEmpty);
+          expect(client.pendingApprovals, isEmpty);
+          expect(client.runArtifacts, isEmpty);
+        }
+        expect(a.snapshot, b.snapshot);
+        a.setDraft('Unsent in the small discussion');
+        await a.selectThread(large);
+        expect(a.connected, isTrue, reason: a.error);
+        a.selectRun(run);
+        expect(a.pendingApprovals.single['id'], data['pending']);
+        expect(a.runArtifacts, hasLength(23));
+        for (var i = 0; i < 23; i++) {
+          expect(a.runArtifacts[i]['name'], 'Report $i');
+          expect(
+            a.runArtifacts[i]['content'],
+            String.fromCharCode(65 + i) * 96000,
+          );
+        }
+        expect(b.runArtifacts, isEmpty);
+        await a.selectThread(small);
+        expect(a.connected, isTrue, reason: a.error);
+        expect(a.runArtifacts, isEmpty);
+        expect(a.pendingApprovals, isEmpty);
+        expect(a.draft, 'Unsent in the small discussion');
+        expect(a.snapshot, b.snapshot);
+        a.clearConnection();
+        b.clearConnection();
+        expect(await phase('verify-volume'), {
+          'approved': 23,
+          'pending': 1,
+          'artifacts': 23,
+          'invocations': 0,
+        });
+      } finally {
+        a.dispose();
+        b.dispose();
+        await first.close();
+        await second?.close();
+      }
+    }),
+    timeout: const Timeout(Duration(seconds: 80)),
+  );
+
+  test(
     'Two authorized native inboxes recover one durable result after both disconnect',
     () => _withAgencyFixture((phase) async {
       _Installation? author, recipient;

@@ -8,6 +8,76 @@ import { createApp } from '../server/app.js';
 import { Store } from '../server/storage.js';
 import type { AuditEvent, ReplayPage, Room } from '../shared/types.js';
 
+test('native-v1 keeps room activity and scopes execution details without changing the full snapshot', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'polyloquy-view-'));
+  const { app, store, engine, broker } = await createApp({dbPath: ':memory:', workspaceRoot: root, startScheduler: false});
+  try {
+    const createdAt = new Date().toISOString();
+    const room = randomUUID(), other = randomUUID();
+    for (const id of [room, other]) store.put('rooms', {id, name: 'Lab', context: '', createdAt});
+    function prepare(roomId: string) {
+      const threadId = randomUUID();
+      store.put('threads', {id: threadId, roomId, title: 'Review', createdAt});
+      const run = engine.create(threadId, {
+        prompt: 'Review', mode: 'manual', requestKey: randomUUID(),
+        participants: [{id: 'lead', label: 'Writer', role: 'Worker', modelId: 'mock-alpha'}],
+      }, false);
+      const scope = {roomId, runId: run.id};
+      const pending = broker.request(run, 'artifact.create', {name: 'Pending', content: 'Exact action'});
+      store.put('usage', {id: randomUUID(), ...scope, modelId: 'mock-alpha', createdAt});
+      return {threadId, run, pending, scope};
+    }
+    const old = prepare(room), current = prepare(room), foreign = prepare(other);
+    for (let i = 0; i < 23; i++) {
+      const action = broker.request(old.run, 'artifact.create', {name: 'Report ' + i, content: 'x'.repeat(96000)});
+      broker.decide(action.id, 'approve');
+    }
+    const artifact = {id: randomUUID(), ...current.scope, name: 'Selected', content: 'Current result', createdAt};
+    store.put('artifacts', artifact);
+    const head = store.cursor();
+    const path = '/api/state?protocolVersion=1&roomId=' + room;
+    const thread = '&threadId=' + current.threadId;
+    const view = '&view=native-v1';
+    const full = await app.inject(path + thread);
+    const selected = await app.inject(path + thread + view);
+    const directory = await app.inject(path + view);
+    for (const response of [full, selected, directory]) {
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.json().eventCursor, head);
+    }
+    const all = full.json(), scoped = selected.json(), roomOnly = directory.json();
+    assert.ok(full.rawPayload.length > 4 * 1024 * 1024);
+    assert.ok(selected.rawPayload.length < 32 * 1024 && directory.rawPayload.length < 32 * 1024);
+    t.diagnostic(JSON.stringify({full: full.rawPayload.length, discussion: selected.rawPayload.length, room: directory.rawPayload.length}));
+    assert.equal(all.view, undefined);
+    assert.deepEqual([all.jobs.length, all.usage.length, all.approvals.length, all.artifacts.length], [2, 2, 25, 24]);
+    assert.deepEqual(all.runs, [old.run, current.run]);
+    assert.equal(scoped.view, 'native-v1');
+    assert.deepEqual(scoped.runs[1], current.run);
+    assert.deepEqual(scoped.runs[0], roomOnly.runs[0]);
+    assert.deepEqual(scoped.runs[0].models, [{id: 'mock-alpha', provider: 'mock'}]);
+    assert.equal(scoped.runs[0].participants[0].modelId, 'mock-alpha');
+    assert.equal(scoped.runs[0].requestKey, undefined);
+    assert.deepEqual(scoped.approvals, [current.pending]);
+    assert.deepEqual(scoped.artifacts, [artifact]);
+    for (const key of ['jobs', 'usage']) assert.deepEqual(scoped[key], [all[key][1]]);
+    for (const key of ['jobs', 'usage', 'artifacts', 'approvals', 'messages']) assert.deepEqual(roomOnly[key], []);
+    const archive = (await app.inject(path + view + '&threadId=' + old.threadId)).json();
+    assert.deepEqual(archive.approvals, [old.pending]);
+    assert.equal(archive.artifacts.length, 23);
+    assert.equal((await app.inject(path + view + '&threadId=' + foreign.threadId)).statusCode, 404);
+    assert.equal((await app.inject(path + '&view=native-v2')).statusCode, 406);
+    assert.equal((await app.inject('/api/state?view=native-v1')).statusCode, 406);
+    assert.equal((await app.inject(path + view + view)).statusCode, 400);
+    assert.equal(store.cursor(), head);
+    assert.equal(store.list('usage').length, 3);
+  } finally {
+    await app.close();
+    assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep + 'polyloquy-view-'));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('live subscribers receive the committed versions when a transaction reuses a payload', () => {
   const store = new Store(':memory:');
   try {

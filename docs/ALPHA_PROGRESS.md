@@ -12,6 +12,16 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Native snapshots for large workspaces, 2026-12-15
+
+A room containing 23 approved 96,000-character reports and an outstanding request previously exceeded the native 4 MiB response limit even when opening a different discussion. The original failure was reproduced in the Flutter model against Fastify and SQLite.
+
+Deploy the server before the updated client. The app requests `/api/state?protocolVersion=1&view=native-v1` with the current room and discussion where applicable. It keeps room-wide run status, participant attribution and the model identities used by controls. Only the selected discussion carries full runs, jobs, usage, artifacts and pending approvals. The server filters those details in SQLite. Resolved approvals remain in storage. The client validates the view, parent runs and scope. A server that ignores the optional parameter still returns the original full snapshot. Web and unversioned reads keep the full format.
+
+In the server fixture, the same read fell from 4,436,903 to 4,928 bytes. The room directory used 2,834 bytes. Two Flutter clients exercised the large room, pending action, complete reports and draft recovery with synthetic grants. In a separate Windows loopback run, two standalone Dart processes read the compiled server, rejected the oversized legacy response, recovered 23 distinct reports and the same pending approval, then reread the smaller discussion. The event cursor stayed fixed and model invocations stayed at zero.
+
+All 303 Node tests and 167 Flutter tests passed on Windows. Strict Dart analysis, TypeScript checks and the production build passed. These checks cover local synchronization. One very large selected discussion or room directory can still exceed the unchanged cap. Pagination, trusted cross-device HTTPS and physical iPhone acceptance remain open.
+
 ### Atomic provider replies and restart recovery, 2026-12-15
 
 The compiled server previously exposed a completed message and two approval events when a SQLite failure prevented an inbox job from saving its tool mapping. The job failed, leaving a denied row. When paused before the write, a failed job could instead leave requests pending indefinitely. A real process exit during the first request also left one approval on disk.

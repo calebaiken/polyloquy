@@ -10,6 +10,7 @@ typedef Json = Map<String, dynamic>;
 
 const _syncProtocolVersion = 1;
 const _syncVersionParameter = 'protocolVersion';
+const _nativeSnapshotView = 'native-v1';
 const _syncVersionHeader = 'x-polyloquy-sync-version';
 const _unsupportedSyncVersion = AgencyException(
   'Unsupported synchronization protocol version',
@@ -368,10 +369,47 @@ class AgencyApi {
     }
   }
 
-  Future<Json> snapshot({String roomId = '', String threadId = ''}) async {
+  // Older v1 servers ignore the optional view parameter and send the full
+  // snapshot. Only an explicit native view uses thread-scoped execution rows.
+  static void _checkNativeActivity(Json data, String room, String thread) {
+    const invalid = AgencyException('Invalid native execution scope');
+    final runIds = <String>{};
+    final selected = <String>{};
+    for (final run in data['runs'] as List) {
+      final id = run['id'] as String;
+      if (room.isEmpty ||
+          run['roomId'] != room ||
+          run['threadId'] is! String ||
+          !runIds.add(id)) {
+        throw invalid;
+      }
+      if (thread.isNotEmpty && run['threadId'] == thread) selected.add(id);
+    }
+    for (final key in ['jobs', 'usage', 'approvals', 'artifacts']) {
+      final entries = data[key];
+      if (entries is! List) throw invalid;
+      for (final item in entries) {
+        if (item is! Json ||
+            item['id'] is! String ||
+            !selected.contains(item['runId']) ||
+            (key != 'jobs' || item.containsKey('roomId')) &&
+                item['roomId'] != room ||
+            key == 'approvals' && item['state'] != 'pending') {
+          throw invalid;
+        }
+      }
+    }
+  }
+
+  Future<Json> snapshot({
+    String roomId = '',
+    String threadId = '',
+    bool nativeView = false,
+  }) async {
     final query = Uri(
       queryParameters: {
         _syncVersionParameter: '$_syncProtocolVersion',
+        if (nativeView) 'view': _nativeSnapshotView,
         if (roomId.isNotEmpty) 'roomId': roomId,
         if (threadId.isNotEmpty) 'threadId': threadId,
       },
@@ -423,6 +461,14 @@ class AgencyApi {
           (item) => item['threadId'] != threadId,
         )) {
       throw const AgencyException('Out-of-scope discussion rejected');
+    }
+    if (result.containsKey('view')) {
+      if (!nativeView ||
+          result['view'] != _nativeSnapshotView ||
+          version != _syncProtocolVersion) {
+        throw _unsupportedSyncVersion;
+      }
+      _checkNativeActivity(result, roomId, threadId);
     }
     return result;
   }

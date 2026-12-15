@@ -10,6 +10,10 @@ The client never owns a scheduler or provider key. It reads authoritative scoped
 
 While the app is offline, use the workspace and discussion pickers to return to a recent reading. Cached discussions show a stale-state message. Unvisited or evicted discussions require a connection. A fresh agency snapshot enables sending again. If a run submission remains uncertain, **Retry original request** uses the same request key and only clears the pending submission after the agency confirms the matching run.
 
+## Server compatibility
+
+For 0.1.17, update the agency server first. The app requests the versioned `native-v1` snapshot to load reports and pending actions for the selected discussion while keeping room activity available. Older servers that ignore the view return full room data, which can exceed the 4 MiB response limit. A single discussion that exceeds the limit still requires a smaller selection. Reads never retry a submission.
+
 ## Starting a discussion
 
 Select a workspace and discussion. Enter the prompt in **Message draft**. Send it to one enabled mock agent or open **Group discussion** and choose two to eight profiles in the order you want them to participate. Check the model, version and call limit before starting. Agents may share a model and retain distinct identities.

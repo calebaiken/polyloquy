@@ -1,6 +1,7 @@
 // Independent SQLite and HTTP observations for the native inbox test.
 // Synthetic installation setup and bearer tokens travel only over private pipes.
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {exportNativeSetup} from '../../../../scripts/export-native-setup.mjs';
@@ -20,7 +21,7 @@ async function run() {
   }
   try {
     const start = await input.next();
-    if (start.done || !['prepare', 'prepare-approvals', 'prepare-forwarding', 'prepare-group'].includes(start.value))
+    if (start.done || !['prepare', 'prepare-approvals', 'prepare-forwarding', 'prepare-group', 'prepare-volume'].includes(start.value))
       throw Error('Unexpected native agency test phase');
     const group = start.value === 'prepare-group';
     const approvals = start.value === 'prepare-approvals';
@@ -54,6 +55,35 @@ async function run() {
       assert.equal(update.statusCode, 200);
     }
     api.engine.start();
+    if (start.value === 'prepare-volume') {
+      const createdAt = new Date().toISOString(), room = randomUUID(), large = randomUUID(), small = randomUUID();
+      api.store.put('rooms', {id: room, name: 'Snapshot lab', context: '', createdAt});
+      api.store.put('threads', {id: large, roomId: room, title: 'Archive', createdAt});
+      api.store.put('threads', {id: small, roomId: room, title: 'Current', createdAt});
+      const run = api.engine.create(large, {
+        prompt: 'Hold for review', mode: 'manual', requestKey: randomUUID(),
+        participants: [{modelId: 'mock-alpha', label: 'Archivist', role: 'Test'}],
+      }, false);
+      api.engine.control(run.id, 'pause');
+      // Each approved action stores both its original arguments and an artifact.
+      // Use the real broker, with no file operations or model invocation.
+      for (let i = 0; i < 23; i++) {
+        const action = api.broker.request(run, 'artifact.create', {
+          name: 'Report ' + i, content: String.fromCharCode(65 + i).repeat(96000),
+        });
+        assert.equal(api.broker.decide(action.id, 'approve').state, 'executed');
+      }
+      const pending = api.broker.request(run, 'artifact.create', {name: 'Still pending', content: 'Review this exact action.'});
+      emit({owner, peer, room, large, small, run: run.id, pending: pending.id});
+      await expectCommand('verify-volume');
+      const approvals = api.store.list('approvals', {runId: run.id});
+      assert.equal(approvals.filter(a => a.state === 'executed').length, 23);
+      assert.deepEqual(approvals.filter(a => a.state === 'pending').map(a => a.id), [pending.id]);
+      assert.equal(api.store.list('artifacts', {runId: run.id}).length, 23);
+      assert.equal(api.store.list('usage').length, 0);
+      emit({approved: 23, pending: 1, artifacts: 23, invocations: api.store.require('runs', run.id).invocations});
+      return;
+    }
     emit({owner, peer});
     if (group) {
       await expectCommand('group-closed');

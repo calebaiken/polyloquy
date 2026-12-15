@@ -22,6 +22,91 @@ void main() {
     api.close();
   });
 
+  test(
+    'native view scopes run details and accepts an older full server',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final api = AgencyApi('http://127.0.0.1:${server.port}');
+      final snapshot = <String, dynamic>{
+        'protocolVersion': 1,
+        'eventCursor': 42,
+        for (final key in [
+          'rooms',
+          'threads',
+          'agents',
+          'messages',
+          'models',
+          'approvals',
+          'artifacts',
+          'usage',
+          'jobs',
+        ])
+          key: [],
+        'runs': [
+          {'roomId': 'r', 'threadId': 't', 'id': 'active'},
+          {'roomId': 'r', 'threadId': 'other', 'id': 'archive'},
+        ],
+      };
+      final requests = <Uri>[];
+      final listener = server.listen((request) async {
+        requests.add(request.uri);
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode(snapshot));
+        await request.response.close();
+      });
+      Future<Json> read({String thread = 't'}) =>
+          api.snapshot(roomId: 'r', threadId: thread, nativeView: true);
+      try {
+        final sibling = {'roomId': 'r', 'runId': 'archive', 'id': 'item'};
+        snapshot['artifacts'] = [sibling];
+        expect(await read(), snapshot);
+        expect(requests.single.queryParameters['view'], 'native-v1');
+        snapshot['artifacts'] = [];
+        snapshot['view'] = 'native-v1';
+        expect(await read(), snapshot);
+        for (final key in ['artifacts', 'usage', 'approvals', 'jobs']) {
+          for (final id in ['archive', 'unknown']) {
+            snapshot[key] = [
+              {...sibling, 'runId': id, 'state': 'pending'},
+            ];
+            await expectLater(read(), throwsA(isA<AgencyException>()));
+          }
+          snapshot[key] = [
+            {...sibling, 'runId': 'active', 'state': 'pending'},
+          ];
+          expect(await read(), snapshot);
+          await expectLater(read(thread: ''), throwsA(isA<AgencyException>()));
+          snapshot[key] = [];
+        }
+        snapshot['approvals'] = [
+          {...sibling, 'runId': 'active', 'state': 'executed'},
+        ];
+        await expectLater(read(), throwsA(isA<AgencyException>()));
+        snapshot['approvals'] = [];
+        final runs = snapshot['runs'] as List;
+        runs.add(runs.first);
+        await expectLater(read(), throwsA(isA<AgencyException>()));
+        runs.removeLast();
+        await expectLater(
+          api.snapshot(roomId: 'r', threadId: 't'),
+          throwsA(isA<AgencyException>()),
+        );
+        expect(requests.last.queryParameters.containsKey('view'), isFalse);
+        snapshot['view'] = 'native-v2';
+        await expectLater(
+          read(),
+          throwsA(
+            isA<AgencyException>().having((e) => e.status, 'status', 406),
+          ),
+        );
+      } finally {
+        api.close();
+        await server.close(force: true);
+        await listener.cancel();
+      }
+    },
+  );
+
   test('sync advertises v1 and accepts legacy or negotiated responses', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final requests = <({String method, Uri uri})>[];

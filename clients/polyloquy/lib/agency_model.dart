@@ -791,7 +791,11 @@ class AgencyModel extends ChangeNotifier {
     refreshing = true;
     _changed();
     try {
-      final next = await api.snapshot(roomId: roomId, threadId: threadId);
+      final next = await api.snapshot(
+        roomId: roomId,
+        threadId: threadId,
+        nativeView: true,
+      );
       if (_disposed || generation != _generation) return;
       final rooms = (next['rooms'] as List).map((room) => room['id']).toSet();
       final threads = (next['threads'] as List)

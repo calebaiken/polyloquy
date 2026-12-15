@@ -195,10 +195,16 @@ export async function createApp(options:AppOptions={}) {
   });
   app.get('/api/health',async()=>({ok:true,storage:'sqlite-wal',scheduler:schedulerState==='running'}));
   app.get('/api/state',async req=>{
-    const q=z.object({roomId:z.string().optional(),threadId:z.string().optional(),protocolVersion:syncProtocolQuery}).parse(req.query);
+    const q = z.object({
+      roomId: z.string().optional(), threadId: z.string().optional(),
+      protocolVersion: syncProtocolQuery, view: z.string().optional(),
+    }).parse(req.query);
     if(q.roomId)store.require<Room>('rooms',q.roomId);
     if(q.threadId){const thread=store.require<Thread>('threads',q.threadId);if(thread.roomId!==q.roomId)throw new DomainError(404,'Thread not in selected room');}
     requireSyncProtocol(q.protocolVersion);
+    if (q.view !== undefined && (q.view !== 'native-v1' || !q.protocolVersion)) {
+      throw new DomainError(406, 'Unsupported snapshot view');
+    }
     const scope=q.roomId?{roomId:q.roomId}:undefined;
     return {
       protocolVersion: SYNC_PROTOCOL_VERSION, newestMailboxFirst: true, mockRunPreconditions: true,
@@ -206,11 +212,14 @@ export async function createApp(options:AppOptions={}) {
       agents: scope ? store.list<Agent>('agents', scope) : [],
       threads: scope ? store.list<Thread>('threads', scope) : [],
       messages: scope && q.threadId ? store.list<Message>('messages', { ...scope, threadId: q.threadId }) : [],
-      runs: scope ? store.list<Run>('runs', scope) : [],
-      jobs: scope ? store.jobsForRoom(scope.roomId) : [],
-      usage: scope ? store.list<UsageRecord>('usage', scope) : [],
-      approvals: scope ? store.list<Approval>('approvals', scope) : [],
-      artifacts: scope ? store.list<Artifact>('artifacts', scope) : [],
+      ...(q.view ? { view: q.view } : {}),
+      ...(q.view && scope ? store.nativeActivity(scope.roomId, q.threadId) : {
+        runs: scope ? store.list<Run>('runs', scope) : [],
+        jobs: scope ? store.jobsForRoom(scope.roomId) : [],
+        usage: scope ? store.list<UsageRecord>('usage', scope) : [],
+        approvals: scope ? store.list<Approval>('approvals', scope) : [],
+        artifacts: scope ? store.list<Artifact>('artifacts', scope) : [],
+      }),
       eventCursor: store.cursor(),
     };
   });
