@@ -12,6 +12,24 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Runtime and web performance on Windows
+
+The inbox reads the page of communications first, then fetches its deliveries, tasks and run states together. A stale task still goes through the existing repair path. Room snapshots select jobs through their parent runs. The scheduler checks the single writer's SQLite change count on idle polls, wakes when a retry is due, and visits shared job ancestors once when building a context. The web client indexes authors, jobs and usage for each snapshot.
+
+On Windows with Node 24.17.0, the same [benchmark](../scripts/benchmark-runtime.mjs) and updated lockfile ran against `60199a1` and the revised implementation. Each read used a warm-up and nine timed samples on in-memory SQLite. The fixture included 1,200 interleaved communications and 1,200 historical jobs. Timings describe this fixture only. The counts measure calls to SQLite's statement preparation API.
+
+| Read | Baseline median | Revised median | Baseline prepares | Revised prepares |
+| --- | ---: | ---: | ---: | ---: |
+| 100 inbox items | 361.91 ms | 1.69 ms | 103 | 4 |
+| 100 inbox items with settled tasks | 350.67 ms | 2.27 ms | 403 | 4 |
+| Room state with 120 jobs | 16.23 ms | 2.41 ms | 1,227 | 11 |
+
+Both versions returned identical hashes for both pages and the snapshot's runs and jobs. A four-round, four-participant mock run made 16 invocations on each version. SQL preparations fell from 2,314 to 589. A separate comparison of the compiled server with the baseline matched 276 mailbox pages and nine full snapshots across three rooms with zero events emitted by those reads.
+
+After updating the transitive locks for `glob`, `minimatch`, `brace-expansion` and `ws`, a clean install passed all 275 Node tests with zero skips. The production build passed strict TypeScript checks and compiled the server and web app. The npm audit reported zero known vulnerabilities. The Windows credential-vault test failed once on the original checkout and passed on the focused rerun and both subsequent full runs. The original HTTPS checks rejected the test runner's `NODE_OPTIONS`. Moving the heap limit to the Node command line preserved the environment check.
+
+Run `node --import tsx scripts/benchmark-runtime.mjs` after installing the locked dependencies. To compare revisions, run the same script with each version's `server` and `shared` trees and the same dependency installation. Live model performance, installed device sync and isolated Linux service behavior require their own checks.
+
 ### Windows 0.1.14 package verification
 
 The unsigned Windows x64 `0.1.14` MSI (build `15`, `13,258,752` bytes, SHA-256 `73fc5eead61821c1ed8ab373abf17708312698cfaff291f117f02119063b906e`) packages application revision `cb4806ffa02a137db3fef6c0d53501c181a5245b` (packaging revision `c4291f564a66548266710e98f977331037a7e61b`), including versioned mock-agent profile editing and newer-draft preservation during uncertain submissions. Independent MSI and cabinet readback matched all 18 embedded files (15 application files and three Authenticode-valid Microsoft CRT DLLs) and verified the upgrade rule against the pinned `0.1.13` MSI. Standard-user fresh installation (`PASS_PACKAGE_LIFECYCLE`), upgrade from `0.1.13` (`PASS_PACKAGE_LIFECYCLE`), Start-menu launch (`PASS_START_LAUNCH`, responsive `polyloquy` window loading all three app-local CRT DLLs and exiting with code 0), directory/shortcut collision refusal (`1603`), and clean uninstall (`finalProductState: -1`) passed. Installed profile-editor and draft-preservation loopback checks, attended foreground ticket entry, authenticated private HTTPS browser sign-in, and physical iPhone acceptance remain open. [Windows package evidence](../packaging/windows/README.md#0114-windows-package-verification)

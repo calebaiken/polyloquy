@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Agent, Message, Participant, Room, Run } from '../shared/types.js';
+import type { Agent, Message, ModelConfig, Participant, Room, Run } from '../shared/types.js';
 import { DomainError, Store } from './storage.js';
 import { Registry } from './registry.js';
 
@@ -21,7 +21,7 @@ export class AgentDirectory {
     return agent;
   }
   private validate(agent: Pick<Agent, 'modelId' | 'reasoning' | 'enabled'>) {
-    const model = this.registry.models().find(candidate => candidate.id === agent.modelId);
+    const model = this.store.get<ModelConfig>('models', agent.modelId);
     if (!model) throw new DomainError(400, 'Agent model configuration not found');
     if (agent.enabled && !model.enabled) throw new DomainError(400, 'Enable the model configuration before enabling this agent');
     if (agent.reasoning && !model.capabilities.reasoning.includes(agent.reasoning)) throw new DomainError(400, 'Reasoning control not declared by selected model');

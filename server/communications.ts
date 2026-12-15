@@ -12,15 +12,20 @@ const sendSchema = z.object({
   replyToCommunicationId: z.string().uuid().optional(),
 }).strict().refine(value => (value.body !== undefined) !== (value.sourceMessageId !== undefined), 'Provide body or sourceMessageId, exclusively');
 const activateSchema = z.object({ expectedAgentVersion: z.number().int().min(1), limits: limitsSchema.optional() }).strict();
-const terminal = new Set(['completed', 'failed', 'cancelled', 'blocked', 'interrupted']);
 const now = () => new Date().toISOString();
+const upToDate = (task: AgentTask, state: string) =>
+  task.state === state && (state !== 'completed' || !!task.responseCommunicationId);
 
 /** Durable delivery is passive. Only an explicit local-owner API command activates work. */
 export class Communications {
+  private taskForRun(runId: string) {
+    const row = this.store.db.prepare('SELECT data FROM agent_tasks WHERE run_id=?').get(runId);
+    return row ? JSON.parse(String(row.data)) as AgentTask : undefined;
+  }
   private readonly changed = (event: AuditEvent) => {
     if (event.type !== 'run.updated' || !event.runId) return;
-    const row = this.store.db.prepare('SELECT data FROM agent_tasks WHERE run_id=?').get(event.runId);
-    if (row) this.reconcile(JSON.parse(String(row.data)) as AgentTask);
+    const task = this.taskForRun(event.runId);
+    if (task) this.reconcile(task);
   };
   constructor(readonly store: Store, readonly engine: Engine, options: { deferRecovery?: boolean } = {}) {
     store.events.on('event', this.changed);
@@ -82,9 +87,8 @@ export class Communications {
       this.engine.agents.get(roomId, source.agentId);
       sender = { kind: 'agent', agentId: source.agentId, messageId: source.id };
       body = source.content.slice(0, 24000);
-      const taskRow = this.store.db.prepare('SELECT data FROM agent_tasks WHERE run_id=?').get(run.id);
-      if (taskRow) {
-        const task = JSON.parse(String(taskRow.data)) as AgentTask;
+      const task = this.taskForRun(run.id);
+      if (task) {
         const causal = this.communication(roomId, task.communicationId);
         if (parent && parent.rootId !== causal.rootId) throw new DomainError(400, 'Cannot reset the task communication lineage');
         parent = causal;
@@ -103,18 +107,43 @@ export class Communications {
   list(roomId: string, agentId: string | undefined, direction: 'inbox' | 'outbox', after: number, limit: number) {
     this.store.require('rooms', roomId);
     if (agentId) this.engine.agents.get(roomId, agentId);
+    // Select the addressed IDs once via deliveries_agent, including NULL for the human inbox.
     const predicate = direction === 'inbox'
-      ? "EXISTS(SELECT 1 FROM deliveries d WHERE json_extract(d.data,'$.communicationId')=c.id AND (json_extract(d.data,'$.agentId') IS ?))"
+      ? `c.id IN (SELECT json_extract(data,'$.communicationId') FROM deliveries
+                   WHERE room_id=? AND json_extract(data,'$.agentId') IS ?)`
       : agentId ? "json_extract(c.data,'$.sender.agentId')=?" : "json_extract(c.data,'$.sender.kind')='human'";
     const params: Array<string | number | null> = [roomId, after];
-    if (direction === 'inbox' || agentId) params.push(agentId ?? null);
+    if (direction === 'inbox') params.push(roomId, agentId ?? null);
+    else if (agentId) params.push(agentId);
     params.push(limit + 1);
     const rows = this.store.db.prepare(`SELECT c.rowid AS cursor,c.data FROM communications c WHERE c.room_id=? AND c.rowid>? AND ${predicate} ORDER BY c.rowid LIMIT ?`).all(...params);
-    const items = rows.slice(0, limit).map(row => {
-      const communication = JSON.parse(String(row.data)) as AgentCommunication;
-      const deliveries = this.store.db.prepare('SELECT data FROM deliveries WHERE room_id=? AND json_extract(data,\'$.communicationId\')=? ORDER BY rowid').all(roomId, communication.id).map(value => JSON.parse(String(value.data)) as AgentDelivery);
-      return { cursor: Number(row.cursor), communication, deliveries, tasks: deliveries.flatMap(delivery => delivery.taskId ? [this.task(roomId, delivery.taskId)] : []) };
-    });
+    const items = rows.slice(0, limit).map(row => ({
+      cursor: Number(row.cursor), communication: JSON.parse(String(row.data)) as AgentCommunication,
+      deliveries: [] as AgentDelivery[], tasks: [] as AgentTask[],
+    }));
+    // Page before expanding recipients. Each item retains all deliveries in insertion order.
+    if (items.length) {
+      const byId = new Map(items.map(item => [item.communication.id, item]));
+      const deliveries = this.store.db.prepare(`
+        SELECT d.data, t.data AS task, json_extract(r.data,'$.state') AS run_state
+        FROM deliveries d
+        LEFT JOIN agent_tasks t ON t.id=json_extract(d.data,'$.taskId') AND t.room_id=d.room_id
+        LEFT JOIN runs r ON r.id=t.run_id AND r.room_id=t.room_id
+        WHERE d.room_id=? AND json_extract(d.data,'$.communicationId') IN (SELECT value FROM json_each(?))
+        ORDER BY d.rowid`).all(roomId, JSON.stringify([...byId.keys()]));
+      for (const row of deliveries) {
+        const delivery = JSON.parse(String(row.data)) as AgentDelivery;
+        const item = byId.get(delivery.communicationId)!;
+        item.deliveries.push(delivery);
+        if (!delivery.taskId) continue;
+        const task = row.task ? JSON.parse(String(row.task)) as AgentTask : undefined;
+        if (!task || task.roomId !== roomId || task.deliveryId !== delivery.id || typeof row.run_state !== 'string') {
+          throw new DomainError(404, 'Task not in selected room');
+        }
+        // Re-read stale projections before repair. A previous repair can synchronously publish events.
+        item.tasks.push(upToDate(task, row.run_state) ? task : this.task(roomId, delivery.taskId));
+      }
+    }
     return { items, nextCursor: items.at(-1)?.cursor ?? after, hasMore: rows.length > limit, limit };
   }
   read(roomId: string, id: string) {
@@ -168,8 +197,8 @@ export class Communications {
   }
   private reconcile(task: AgentTask) {
     const run = this.store.require<Run>('runs', task.runId);
+    if (upToDate(task, run.state)) return task;
     const messages = this.store.list<Message>('messages', { runId: run.id }).filter(message => message.agentId === task.agentId);
-    if (task.state === run.state && (!terminal.has(run.state) || task.responseCommunicationId || run.state !== 'completed')) return task;
     return this.store.tx(() => {
       task.state = run.state; task.updatedAt = now(); task.resultMessageIds = messages.map(message => message.id);
       if (run.state === 'completed' && !task.responseCommunicationId) {

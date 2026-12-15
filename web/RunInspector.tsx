@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { Approval, Artifact, Job, Run, UsageRecord } from '../shared/types.js';
 import { Icon, StatusBadge } from './Icons.js';
 
@@ -7,14 +7,34 @@ interface Props {
   control: (id: string, action: 'pause' | 'resume' | 'cancel') => Promise<void>;
   decide: (id: string, decision: 'approve' | 'deny', digest: string) => Promise<void>;
 }
-export const usd = (amount: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 6 }).format(amount);
+const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 6 }).format;
 const terminal = new Set(['completed', 'failed', 'cancelled', 'blocked']);
+
+function byRun<T extends { runId: string }>(records: T[]) {
+  const groups = new Map<string, T[]>();
+  for (const record of records) {
+    const group = groups.get(record.runId);
+    if (group) group.push(record);
+    else groups.set(record.runId, [record]);
+  }
+  return groups;
+}
 
 export function RunInspector({ runs, jobs, usage, approvals, artifacts, busy, control, decide }: Props) {
   const [openArtifact, setOpenArtifact] = useState('');
   const [showAllRuns, setShowAllRuns] = useState(false);
   const artifact = artifacts.find(item => item.id === openArtifact);
-  const total = usage.reduce((sum, item) => sum + item.costUsd, 0);
+  const jobsByRun = useMemo(() => byRun(jobs), [jobs]);
+  const usageByRun = useMemo(() => byRun(usage), [usage]);
+  const { total, tokens, estimated } = useMemo(() => {
+    let total = 0, tokens = 0, estimated = false;
+    for (const item of usage) {
+      total += item.costUsd;
+      tokens += item.inputTokens + item.outputTokens;
+      estimated ||= item.estimated;
+    }
+    return { total, tokens, estimated };
+  }, [usage]);
   const pending = approvals.filter(item => item.state === 'pending');
   const past = approvals.filter(item => item.state !== 'pending');
   const recentRuns = [...runs].reverse();
@@ -30,7 +50,7 @@ export function RunInspector({ runs, jobs, usage, approvals, artifacts, busy, co
   </article>;
   return <section className="panel execution-panel" aria-labelledby="execution-heading">
     <div className="section-heading"><div><p className="eyebrow">Thread activity</p><h2 id="execution-heading" tabIndex={-1}>Execution</h2></div><Icon name="activity" size={20} /></div>
-    <div className="usage-summary"><p>Room usage recorded</p><strong>{usd(total)}</strong><span>{usage.some(item => item.estimated) ? 'Includes estimated accounting' : 'Recorded by the harness'}</span><small>{usage.reduce((sum, item) => sum + item.inputTokens + item.outputTokens, 0).toLocaleString()} tokens recorded · all room threads</small></div>
+    <div className="usage-summary"><p>Room usage recorded</p><strong>{usd(total)}</strong><span>{estimated ? 'Includes estimated accounting' : 'Recorded by the harness'}</span><small>{tokens.toLocaleString()} tokens recorded · all room threads</small></div>
     <div className="approval-section"><h3 id="approval-requests" tabIndex={-1}>Approval requests <span className="count-label">{pending.length}</span></h3>
     {!pending.length && <p className="quiet-state"><Icon name="shield" size={16} />No pending requests</p>}
     {pending.map(approvalCard)}</div>
@@ -48,8 +68,8 @@ export function RunInspector({ runs, jobs, usage, approvals, artifacts, busy, co
         <a href={`#message-${run.promptMessageId}`}>Open prompt</a>
       </div>
       {run.state === 'interrupted' && <p>Interrupted calls may already have incurred remote charges. Resume is an explicit new execution attempt.</p>}
-      <div className="table-wrap" role="region" aria-label={`Jobs for run ${run.id}`} tabIndex={0}><table><caption>Jobs for run {run.id}</caption><thead><tr><th scope="col">Participant</th><th scope="col">Phase / round</th><th scope="col">State</th><th scope="col">Attempts</th><th scope="col">Result / issue</th></tr></thead><tbody>{jobs.filter(job => job.runId === run.id).map(job => <tr key={job.id}><td>{run.participants.find(instance => instance.id === job.participantId)?.label ?? job.participantId}</td><td>{job.phase} / {job.round}</td><td>{job.state}</td><td>{job.attempts}</td><td>{job.messageId && <a href={`#message-${job.messageId}`}>Open result</a>}{job.error && <p>{job.error}</p>}<details><summary>Task details</summary><p>{job.instruction}</p><small>Job {job.id} · depth {job.depth} · tools {job.toolRounds}</small></details></td></tr>)}</tbody></table></div>
-      <details><summary>Usage records</summary>{usage.filter(item => item.runId === run.id).map(item => <p key={item.id}>{item.modelId}: {item.inputTokens} input + {item.outputTokens} output tokens · {usd(item.costUsd)}{item.estimated ? ' · estimated' : ' · provider reported'}</p>)}</details>
+      <div className="table-wrap" role="region" aria-label={`Jobs for run ${run.id}`} tabIndex={0}><table><caption>Jobs for run {run.id}</caption><thead><tr><th scope="col">Participant</th><th scope="col">Phase / round</th><th scope="col">State</th><th scope="col">Attempts</th><th scope="col">Result / issue</th></tr></thead><tbody>{jobsByRun.get(run.id)?.map(job => <tr key={job.id}><td>{run.participants.find(instance => instance.id === job.participantId)?.label ?? job.participantId}</td><td>{job.phase} / {job.round}</td><td>{job.state}</td><td>{job.attempts}</td><td>{job.messageId && <a href={`#message-${job.messageId}`}>Open result</a>}{job.error && <p>{job.error}</p>}<details><summary>Task details</summary><p>{job.instruction}</p><small>Job {job.id} · depth {job.depth} · tools {job.toolRounds}</small></details></td></tr>)}</tbody></table></div>
+      <details><summary>Usage records</summary>{usageByRun.get(run.id)?.map(item => <p key={item.id}>{item.modelId}: {item.inputTokens} input + {item.outputTokens} output tokens · {usd(item.costUsd)}{item.estimated ? ' · estimated' : ' · provider reported'}</p>)}</details>
     </details>)}
 
     {closed.length > 3 && <button className="text-button run-history-toggle" aria-expanded={showAllRuns} onClick={() => setShowAllRuns(!showAllRuns)}>{showAllRuns ? 'Show recent runs' : `Show all ${runs.length} runs`}</button>}

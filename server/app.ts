@@ -6,7 +6,7 @@ import { resolve,dirname,relative,isAbsolute,sep,join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z, ZodError } from 'zod';
 import { SYNC_PROTOCOL_VERSION } from '../shared/types.js';
-import type { Agent, Approval, Artifact, AuditEvent, Job, Message, ReplayPage, Room, Run, Thread, UsageRecord } from '../shared/types.js';
+import type { Agent, Approval, Artifact, AuditEvent, Message, ReplayPage, Room, Run, Thread, UsageRecord } from '../shared/types.js';
 import { DomainError, Store } from './storage.js';
 import { Registry } from './registry.js';
 import { Engine } from './orchestration.js';
@@ -200,7 +200,18 @@ export async function createApp(options:AppOptions={}) {
     if(q.threadId){const thread=store.require<Thread>('threads',q.threadId);if(thread.roomId!==q.roomId)throw new DomainError(404,'Thread not in selected room');}
     requireSyncProtocol(q.protocolVersion);
     const scope=q.roomId?{roomId:q.roomId}:undefined;
-    return {protocolVersion:SYNC_PROTOCOL_VERSION,rooms:store.list<Room>('rooms'),models:models(),agents:scope?store.list<Agent>('agents',scope):[],threads:scope?store.list<Thread>('threads',scope):[],messages:scope&&q.threadId?store.list<Message>('messages',{...scope,threadId:q.threadId}):[],runs:scope?store.list<Run>('runs',scope):[],jobs:scope?store.list<Job>('jobs').filter(j=>store.require<Run>('runs',j.runId).roomId===q.roomId):[],usage:scope?store.list<UsageRecord>('usage',scope):[],approvals:scope?store.list<Approval>('approvals',scope):[],artifacts:scope?store.list<Artifact>('artifacts',scope):[],eventCursor:store.cursor()};
+    return {
+      protocolVersion: SYNC_PROTOCOL_VERSION, rooms: store.list<Room>('rooms'), models: models(),
+      agents: scope ? store.list<Agent>('agents', scope) : [],
+      threads: scope ? store.list<Thread>('threads', scope) : [],
+      messages: scope && q.threadId ? store.list<Message>('messages', { ...scope, threadId: q.threadId }) : [],
+      runs: scope ? store.list<Run>('runs', scope) : [],
+      jobs: scope ? store.jobsForRoom(scope.roomId) : [],
+      usage: scope ? store.list<UsageRecord>('usage', scope) : [],
+      approvals: scope ? store.list<Approval>('approvals', scope) : [],
+      artifacts: scope ? store.list<Artifact>('artifacts', scope) : [],
+      eventCursor: store.cursor(),
+    };
   });
   app.post('/api/rooms',async(req,reply)=>{
     const input=z.object({name:z.string().trim().min(1).max(120),context:z.string().max(20000).default('')}).strict().parse(req.body);

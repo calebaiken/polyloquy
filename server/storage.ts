@@ -3,7 +3,7 @@ import { mkdirSync, openSync, closeSync, lstatSync, readFileSync, realpathSync, 
 import { dirname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EventEmitter } from 'node:events';
-import type { AuditEvent } from '../shared/types.js';
+import type { AuditEvent, Job, Run } from '../shared/types.js';
 
 export type Table = 'rooms' | 'threads' | 'messages' | 'runs' | 'jobs' | 'snapshots' | 'usage' | 'artifacts' | 'approvals' | 'models' | 'requests' | 'settings' | 'agents' | 'communications' | 'deliveries' | 'agent_tasks';
 const tables: Table[] = ['rooms','threads','runs','messages','jobs','snapshots','usage','artifacts','approvals','models','requests','settings'];
@@ -119,12 +119,24 @@ export class Store {
   require<T>(table: Table, id: string): T {
     const value = this.get<T>(table, id); if (!value) throw new DomainError(404, `${table} entry not found`); return value;
   }
+  private readRows<T>(sql: string, ...params: string[]): T[] {
+    return this.db.prepare(sql).all(...params).map(row => JSON.parse(String(row.data)) as T);
+  }
   list<T>(table: Table, scope: { roomId?: string; threadId?: string; runId?: string } = {}): T[] {
     const clauses: string[] = []; const params: string[] = [];
     for (const [key, column] of [['roomId','room_id'],['threadId','thread_id'],['runId','run_id']] as const) {
       if (scope[key] !== undefined) { clauses.push(`${column}=?`); params.push(scope[key]); }
     }
-    return this.db.prepare(`SELECT data FROM ${table}${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY rowid`).all(...params).map(row => JSON.parse(String(row.data)) as T);
+    return this.readRows<T>(`SELECT data FROM ${table}${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY rowid`, ...params);
+  }
+  jobsForRoom(roomId: string): Job[] {
+    // Job rows inherit their room from the parent run, including older databases.
+    return this.readRows<Job>(`SELECT data FROM jobs
+      WHERE run_id IN (SELECT id FROM runs WHERE room_id=?) ORDER BY rowid`, roomId);
+  }
+  schedulableRuns(): Run[] {
+    return this.readRows<Run>(`SELECT data FROM runs
+      WHERE json_extract(data,'$.state') IN ('queued','running','waiting_approval') ORDER BY rowid`);
   }
   put<T extends Entity>(table: Table, entity: T): T {
     if (table === 'snapshots' && this.get(table, entity.id)) throw new Error('Context snapshots are immutable');

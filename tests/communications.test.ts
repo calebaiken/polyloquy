@@ -200,6 +200,44 @@ test('owner-authorized agent relay preserves provenance, returns results to agen
   } finally { await h.close(); }
 });
 
+test('pages count communications, preserve recipient and task order and isolate human and agent inboxes', async () => {
+  const h = await harness();
+  try {
+    const { room, thread, agents } = await setup(h.api);
+    const other = await setup(h.api, 'Other');
+    const recipients = [agents[1]!, agents[0]!];
+    const shared = await send(h.api, room.id, envelope(thread, recipients));
+    await send(h.api, other.room.id, envelope(other.thread, other.agents));
+    const single = await send(h.api, room.id, envelope(thread, [agents[0]!]));
+    const first = await page(h.api, room.id, agents[0]!.id, 'inbox', '&limit=1');
+    assert.equal(first.hasMore, true);
+    assert.deepEqual(first.items.map(item => item.communication.id), [shared.id]);
+    const deliveries = first.items[0]!.deliveries;
+    assert.deepEqual(deliveries.map(d => d.agentId), recipients.map(a => a.id));
+    const tail = await page(h.api, room.id, agents[0]!.id, 'inbox', '&after=' + first.nextCursor);
+    assert.deepEqual(tail.items.map(item => item.communication.id), [single.id]);
+    assert.equal(tail.hasMore, false);
+    assert.deepEqual((await page(h.api, room.id)).items, []);
+
+    // Activate in reverse to distinguish task insertion order from recipient order.
+    const secondTask = await activate(h.api, room.id, deliveries[1]!, recipients[1]!);
+    const firstTask = await activate(h.api, room.id, deliveries[0]!, recipients[0]!);
+    await until(() => [firstTask, secondTask].every(t => h.api.store.require<AgentTask>('agent_tasks', t.id).state === 'completed'));
+    const cursor = h.api.store.cursor();
+    const inbox = await page(h.api, room.id, agents[1]!.id);
+    assert.deepEqual(inbox.items.map(item => item.communication.id), [shared.id]);
+    assert.deepEqual(inbox.items[0]!.tasks.map(t => t.id), [firstTask.id, secondTask.id]);
+    const sent = await page(h.api, room.id, undefined, 'outbox');
+    assert.deepEqual(sent.items.map(item => item.communication.id), [shared.id, single.id]);
+    assert.deepEqual(sent.items[0], inbox.items[0]);
+    assert.deepEqual(sent.items[1]!.tasks, []);
+    assert.deepEqual((await page(h.api, room.id)).items.map(item => item.communication.kind), ['result', 'result']);
+    assert.deepEqual((await page(h.api, other.room.id)).items, []);
+    assert.equal(h.api.store.cursor(), cursor);
+    assert.equal(h.api.store.list('usage').length, 2);
+  } finally { await h.close(); }
+});
+
 test('inbox pagination is bounded, read state is nonconsuming and cancellation/interruption do not create automatic retries', async () => {
   const h = await harness();
   try {
@@ -231,7 +269,7 @@ test('inbox pagination is bounded, read state is nonconsuming and cancellation/i
   } finally { await h.close(); }
 });
 
-test('missed completion notifications repair durably on reopen/read and do not duplicate results or inference', async () => {
+for (const repair of ['reopen', 'inbox']) test(`missed completion notifications repair on ${repair} without duplicate results or inference`, async () => {
   const h = await harness();
   try {
     const { room, thread, agents } = await setup(h.api); const agent = agents[0]!;
@@ -242,7 +280,13 @@ test('missed completion notifications repair durably on reopen/read and do not d
     await until(() => h.api.store.require<Run>('runs', task.runId).state === 'completed');
     assert.notEqual(h.api.store.require<AgentTask>('agent_tasks', task.id).state, 'completed');
     assert.equal((await page(h.api, room.id)).items.length, 0);
-    await h.reopen();
+    if (repair === 'reopen') await h.reopen();
+    else {
+      const inbox = await page(h.api, room.id, agent.id);
+      assert.equal(inbox.items[0]!.tasks[0]!.state, 'completed');
+      assert.ok(inbox.items[0]!.tasks[0]!.responseCommunicationId);
+      assert.deepEqual(await page(h.api, room.id, agent.id), inbox);
+    }
     const recovered = h.api.communications.task(room.id, task.id);
     assert.equal(recovered.state, 'completed'); assert.equal(recovered.resultMessageIds.length, 1); assert.ok(recovered.responseCommunicationId);
     const resultId = recovered.responseCommunicationId;

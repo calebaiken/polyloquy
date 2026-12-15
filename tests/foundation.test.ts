@@ -56,6 +56,53 @@ test('roundtable feeds previous contributions to bounded rounds; debate adds ver
   }finally{await f.close();}
 });
 
+test('shared roundtable ancestors appear once in chronological order without current-round siblings', async () => {
+  const f = fixture();
+  try {
+    f.engine.start();
+    const run = create(f, { mode: 'roundtable', limits: { rounds: 4, maxConcurrent: 1 } });
+    assert.equal((await done(f, run.id)).state, 'completed');
+    const jobs = f.store.list<Job>('jobs', { runId: run.id });
+    const messages = f.store.list<Message>('messages', { runId: run.id });
+    assert.equal(f.calls.length, 8);
+    assert.equal(messages.length, 8);
+    for (const [i, message] of messages.entries()) {
+      const prior = messages.slice(0, 2 * Math.floor(i / 2));
+      const ids = [run.promptMessageId, ...prior.map(m => m.id)];
+      assert.deepEqual(message.references, ids);
+      assert.deepEqual(f.store.require<ContextSnapshot>('snapshots', jobs[i]!.snapshotId!).messageIds, ids);
+      const inputs = f.calls[i]!.messages.slice(1);
+      assert.equal(inputs.length, ids.length);
+      ids.forEach((id, j) => assert.ok(inputs[j]!.content.includes('message=' + id + ']')));
+    }
+  } finally { await f.close(); }
+});
+
+test('idle scheduler skips history but detects a deferred write and wakes at the due time without another write', async t => {
+  const f = fixture();
+  try {
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+    const scans = t.mock.method(f.store, 'schedulableRuns');
+    f.engine.start();
+    t.mock.timers.tick(200);
+    assert.equal(scans.mock.callCount(), 1);
+    const run = f.engine.create(f.thread.id, {
+      prompt: 'Deferred work', mode: 'manual', participants: [participants[0]], requestKey: randomUUID(),
+    }, false);
+    const job = f.store.list<Job>('jobs', { runId: run.id })[0]!;
+    f.store.put('jobs', { ...job, availableAt: Date.now() + 400 });
+    t.mock.timers.tick(40);
+    assert.equal(scans.mock.callCount(), 2);
+    t.mock.timers.tick(320);
+    assert.equal(scans.mock.callCount(), 2);
+    assert.equal(f.calls.length, 0);
+    t.mock.timers.tick(40);
+    assert.equal(f.calls.length, 1);
+    t.mock.timers.reset();
+    assert.equal((await done(f, run.id)).invocations, 1);
+  } finally { await f.close(); }
+});
+
 test('structured delegation reaches intended selected workers and lead synthesizes results',async()=>{
   const f=fixture();try{f.engine.start();const run=create(f,{mode:'delegation'});assert.equal((await done(f,run.id)).state,'completed');const jobs=f.store.list<Job>('jobs',{runId:run.id});assert.deepEqual(jobs.map(j=>j.phase),['plan','worker','synthesis']);assert.equal(jobs[1]?.participantId,'beta');
     const messages=f.store.list<Message>('messages',{runId:run.id});const plan=messages.find(m=>m.kind==='task_request')!;const worker=messages.find(m=>m.kind==='task_result')!;const synthesis=messages.find(m=>m.kind==='synthesis')!;assert.equal(worker.replyTo,plan.id);assert.ok(synthesis.references.includes(worker.id));assert.equal(synthesis.participantId,'alpha');
@@ -84,6 +131,31 @@ test('bounded retry, sanitized failure, timeout, and repeated conversation termi
 test('interrupted work survives database restart and explicit resume preserves uncertain usage',async()=>{
   const scratch=temp();const path=join(scratch.path,'recovery.sqlite');const first=fixture(fake([],{delay:300}),path);first.engine.start();const run=create(first,{participants:[participants[0]]});await first.close();
   const second=fixture(undefined,path);try{second.engine.start();assert.equal(second.store.require<Run>('runs',run.id).state,'interrupted');assert.equal(second.store.list<Message>('messages',{threadId:run.threadId}).length,2);second.engine.control(run.id,'resume');assert.equal((await done(second,run.id)).state,'completed');assert.equal(second.store.list<UsageRecord>('usage',{runId:run.id}).length,2);assert.equal(second.store.list<UsageRecord>('usage',{runId:run.id})[0]?.estimated,true);}finally{await second.close();scratch.clean();}
+});
+
+test('state derives job scope from the parent run across threads and preserves insertion order', async () => {
+  const scratch = temp();
+  const { app, engine, store } = await createApp({ dbPath: ':memory:', workspaceRoot: scratch.path, startScheduler: false });
+  try {
+    const a = randomUUID(), b = randomUUID();
+    for (const id of [a, b]) store.put('rooms', { id, name: id, context: '', createdAt: new Date().toISOString() });
+    const runs = [a, b, a].map(roomId => {
+      const id = randomUUID();
+      store.put('threads', { id, roomId, title: id, createdAt: new Date().toISOString() });
+      return engine.create(id, { mode: 'panel', prompt: 'Scope', participants, requestKey: randomUUID() }, false);
+    });
+    const jobs = store.list<Job>('jobs');
+    assert.equal(jobs.length, 6);
+    const state = async (query: string) => {
+      const response = await app.inject('/api/state' + query);
+      assert.equal(response.statusCode, 200);
+      return response.json<{ jobs: Job[] }>().jobs;
+    };
+    assert.deepEqual(await state(''), []);
+    assert.deepEqual(await state('?roomId=' + a + '&threadId=' + runs[0]!.threadId), [...jobs.slice(0, 2), ...jobs.slice(4)]);
+    assert.deepEqual(await state('?roomId=' + b), jobs.slice(2, 4));
+    assert.equal(store.list('usage').length, 0);
+  } finally { await app.close(); scratch.clean(); }
 });
 
 test('actual API validates hierarchy, deduplicates runs, serves scoped snapshots and routing policy',async()=>{
