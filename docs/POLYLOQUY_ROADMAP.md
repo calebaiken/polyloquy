@@ -6,7 +6,7 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 ## Private alpha checkpoint, 2026-12-15
 
-E2 now includes shared single-agent and group discussion controls backed by the existing scheduler, with a version check at admission, explicit retry and mailbox history across reconnects. The Windows-hosted two-client checks in [the ledger](ALPHA_PROGRESS.md) cover synthetic grants and mock models. Next verify installed Windows behavior, complete private system-browser enrollment and recovery with the self-hosted provider, exercise the same workflows on a physical iPhone and verify isolated Linux installation, restart, rollback and restoration.
+E2 now includes shared single-agent and group discussion controls backed by the existing scheduler, with a version check at admission, explicit retry and mailbox history across reconnects. The [Windows 0.1.15 package](../packaging/windows/README.md#0115-windows-package-verification) passed fresh installation, startup, protected ticket entry, empty Inbox navigation and removal. The [two-client checks](ALPHA_PROGRESS.md) used synthetic grants and mock models. Remaining checks include the 0.1.14 upgrade, installed authenticated group work and draft recovery, private system-browser enrollment with the self-hosted provider, the same workflows on a physical iPhone and isolated Linux installation, restart, rollback and restoration.
 
 ## A — Persistent Agent Forum
 

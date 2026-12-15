@@ -5,12 +5,16 @@ param(
     [Parameter(Mandatory)][string]$EvidenceDirectory,
     [string]$PriorMsi,
     [switch]$PackageLifecycleOnly,
-    [switch]$StartLaunchOnly
+    [switch]$StartLaunchOnly,
+    [ValidateRange(0,900)][int]$ObservationSeconds = 0
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($PackageLifecycleOnly -and $StartLaunchOnly) {
     throw 'Choose either package lifecycle or Start launch verification.'
+}
+if ($ObservationSeconds -and !$StartLaunchOnly) {
+    throw 'An observation window requires -StartLaunchOnly.'
 }
 
 function Invoke-WindowsInstaller([string]$Operation, [string]$Target, [string]$Log) {
@@ -157,7 +161,7 @@ function Test-InstalledWindow([Diagnostics.Process]$App, [switch]$Inbox) {
 }
 
 function Test-SecureTicketVersion([string]$Version) {
-    $Version -cin @('0.1.5','0.1.6','0.1.7','0.1.8','0.1.9','0.1.10','0.1.11','0.1.12','0.1.13','0.1.14')
+    $Version -cin @('0.1.5','0.1.6','0.1.7','0.1.8','0.1.9','0.1.10','0.1.11','0.1.12','0.1.13','0.1.14','0.1.15')
 }
 
 function Test-EnrollmentWindow([Diagnostics.Process]$App, $Calibration, [string]$Version, [string]$EvidenceRoot) {
@@ -227,78 +231,36 @@ if ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 
 $build = (Get-Item -LiteralPath $BuildDirectory).FullName
 $manifest = Get-Content -LiteralPath (Join-Path $build 'installer-manifest.json') -Raw | ConvertFrom-Json
 $productVersion = $manifest.productVersion
-$legacyProduct = '{CABEC886-C7B7-499F-BF2F-89A2011EE41A}'
-$legacySha256 = 'dd16ea84403ca3ec836a778527477898a0e1d4d56e5171979193dc550ff4ea28'
-$oldProduct = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'
+# Each released MSI supplies the upgrade pin for its successor. The current
+# candidate is validated against the build manifest before installation.
+$releases = [ordered]@{
+    '0.1.3' = @{ code = '{5A12C895-C3DD-45C2-94EC-0F1088068D25}'; sha256 = 'a14ceda4655531a3c16c22fe6497835e07be8e16e4fcd57899590bfd19aa3ae2' }
+    '0.1.4' = @{ code = '{CABEC886-C7B7-499F-BF2F-89A2011EE41A}'; sha256 = 'dd16ea84403ca3ec836a778527477898a0e1d4d56e5171979193dc550ff4ea28' }
+    '0.1.5' = @{ code = '{627FA0EB-2916-4961-BFBA-BA6A1C88FD88}'; sha256 = 'ba2054d2b1f28f2e46d9c0690eb7e81c8391e8cb232773217237808557af2652' }
+    '0.1.6' = @{ code = '{2568E466-116F-4937-8608-2E65A611D4A7}'; sha256 = '2009583265c693b1f51fb258c6642d76d1d65247a0b2c535e28d47853d25bc30' }
+    '0.1.7' = @{ code = '{880A765C-A681-4DFA-8BCC-876169787E6E}'; sha256 = '330061fad4f5418eaddff31ee208b755fba109174ddde44256af3bb836c29a3e' }
+    '0.1.8' = @{ code = '{1B0B85A4-EAFB-4D4A-8BA9-9E9A9315A38B}'; sha256 = '17813e3514cccfe2087c7cd4316c2a35995c6012e6781ce2d03211f75a48bd0f' }
+    '0.1.9' = @{ code = '{0F59D20B-F9C5-49A6-90BF-A7F6CFD7148A}'; sha256 = 'f35f96b855304f71c44f15dade81cab3428f9482e87da2193716882549cb011e' }
+    '0.1.10' = @{ code = '{B0A99E8F-7BFC-45C7-B821-17C27A4B50A2}'; sha256 = 'a7d424a76213c0f822c14ff2453edd133e23a99a31c0c7b19fb1b29ec50b8677' }
+    '0.1.11' = @{ code = '{1A841DF2-66B1-4085-A838-227B869D8DFE}'; sha256 = '1fc8f6b063d8bf3549d607e0a42bfeb3321686145f99e33d860c3f745cfa6fb9' }
+    '0.1.12' = @{ code = '{472B2A29-60DB-45C3-9F5F-39746F89EF82}'; sha256 = 'eff9107d923d12cb14131fe048f0e9bd29829196e21827c5f05da52a4798045e' }
+    '0.1.13' = @{ code = '{0EAAFE04-9BEB-40AB-B3AA-5C3A592ED68D}'; sha256 = '671d9e3bb412e5ef6b675f5d76b25d57ab8fd303ddd0fa1c2ce76efc0f48b5a6' }
+    '0.1.14' = @{ code = '{AD8856D5-53D9-45A2-ABDE-68DF06508DB7}'; sha256 = '73fc5eead61821c1ed8ab373abf17708312698cfaff291f117f02119063b906e' }
+    '0.1.15' = @{ code = '{B601DE34-CEC5-4545-A20A-3BC2036705EE}' }
+}
+$versions = @($releases.Keys)
+$index = [Array]::IndexOf($versions, $productVersion)
+if ($index -lt 1 -or ($productVersion -cin @('0.1.4', '0.1.5') -and $manifest.msiSha256 -ne $releases[$productVersion].sha256)) {
+    throw 'The verifier does not recognize this Windows release.'
+}
+$product = $releases[$productVersion].code
+$priorVersion = $versions[$index - 1]
+$priorProduct = $releases[$priorVersion].code
+$priorSha256 = $releases[$priorVersion].sha256
 $olderProducts = @('{A3C624CD-69D6-4282-ADAF-21504910238D}', '{09242DDB-C75C-48B0-BC72-6678EA0869A6}', '{7F80A8DB-C6AF-4A0F-9C5B-76074BC63E03}')
-$ticketProduct = '{627FA0EB-2916-4961-BFBA-BA6A1C88FD88}'
-$ticketSha256 = 'ba2054d2b1f28f2e46d9c0690eb7e81c8391e8cb232773217237808557af2652'
-if ($productVersion -ceq '0.1.14') {
-    $product = '{AD8856D5-53D9-45A2-ABDE-68DF06508DB7}'
-    $priorProduct = '{0EAAFE04-9BEB-40AB-B3AA-5C3A592ED68D}'
-    $priorVersion = '0.1.13'
-    $priorSha256 = '671d9e3bb412e5ef6b675f5d76b25d57ab8fd303ddd0fa1c2ce76efc0f48b5a6'
-    $olderProducts += @('{472B2A29-60DB-45C3-9F5F-39746F89EF82}', '{1A841DF2-66B1-4085-A838-227B869D8DFE}', '{B0A99E8F-7BFC-45C7-B821-17C27A4B50A2}', '{0F59D20B-F9C5-49A6-90BF-A7F6CFD7148A}', '{1B0B85A4-EAFB-4D4A-8BA9-9E9A9315A38B}', '{880A765C-A681-4DFA-8BCC-876169787E6E}', '{2568E466-116F-4937-8608-2E65A611D4A7}', $ticketProduct, $legacyProduct, $oldProduct)
-} elseif ($productVersion -ceq '0.1.13') {
-    $product = '{0EAAFE04-9BEB-40AB-B3AA-5C3A592ED68D}'
-    $priorProduct = '{472B2A29-60DB-45C3-9F5F-39746F89EF82}'
-    $priorVersion = '0.1.12'
-    $priorSha256 = 'eff9107d923d12cb14131fe048f0e9bd29829196e21827c5f05da52a4798045e'
-    $olderProducts += @('{1A841DF2-66B1-4085-A838-227B869D8DFE}', '{B0A99E8F-7BFC-45C7-B821-17C27A4B50A2}', '{0F59D20B-F9C5-49A6-90BF-A7F6CFD7148A}', '{1B0B85A4-EAFB-4D4A-8BA9-9E9A9315A38B}', '{880A765C-A681-4DFA-8BCC-876169787E6E}', '{2568E466-116F-4937-8608-2E65A611D4A7}', $ticketProduct, $legacyProduct, $oldProduct)
-} elseif ($productVersion -ceq '0.1.12') {
-    $product = '{472B2A29-60DB-45C3-9F5F-39746F89EF82}'
-    $priorProduct = '{1A841DF2-66B1-4085-A838-227B869D8DFE}'
-    $priorVersion = '0.1.11'
-    $priorSha256 = '1fc8f6b063d8bf3549d607e0a42bfeb3321686145f99e33d860c3f745cfa6fb9'
-    $olderProducts += @('{B0A99E8F-7BFC-45C7-B821-17C27A4B50A2}', '{0F59D20B-F9C5-49A6-90BF-A7F6CFD7148A}', '{1B0B85A4-EAFB-4D4A-8BA9-9E9A9315A38B}', '{880A765C-A681-4DFA-8BCC-876169787E6E}', '{2568E466-116F-4937-8608-2E65A611D4A7}', $ticketProduct, $legacyProduct, $oldProduct)
-} elseif ($productVersion -ceq '0.1.11') {
-    $product = '{1A841DF2-66B1-4085-A838-227B869D8DFE}'
-    $priorProduct = '{B0A99E8F-7BFC-45C7-B821-17C27A4B50A2}'
-    $priorVersion = '0.1.10'
-    $priorSha256 = 'a7d424a76213c0f822c14ff2453edd133e23a99a31c0c7b19fb1b29ec50b8677'
-    $olderProducts += @('{0F59D20B-F9C5-49A6-90BF-A7F6CFD7148A}', '{1B0B85A4-EAFB-4D4A-8BA9-9E9A9315A38B}', '{880A765C-A681-4DFA-8BCC-876169787E6E}', '{2568E466-116F-4937-8608-2E65A611D4A7}', $ticketProduct, $legacyProduct, $oldProduct)
-} elseif ($productVersion -ceq '0.1.10') {
-    $product = '{B0A99E8F-7BFC-45C7-B821-17C27A4B50A2}'
-    $priorProduct = '{0F59D20B-F9C5-49A6-90BF-A7F6CFD7148A}'
-    $priorVersion = '0.1.9'
-    $priorSha256 = 'f35f96b855304f71c44f15dade81cab3428f9482e87da2193716882549cb011e'
-    $olderProducts += @('{1B0B85A4-EAFB-4D4A-8BA9-9E9A9315A38B}', '{880A765C-A681-4DFA-8BCC-876169787E6E}', '{2568E466-116F-4937-8608-2E65A611D4A7}', $ticketProduct, $legacyProduct, $oldProduct)
-} elseif ($productVersion -ceq '0.1.9') {
-    $product = '{0F59D20B-F9C5-49A6-90BF-A7F6CFD7148A}'
-    $priorProduct = '{1B0B85A4-EAFB-4D4A-8BA9-9E9A9315A38B}'
-    $priorVersion = '0.1.8'
-    $priorSha256 = '17813e3514cccfe2087c7cd4316c2a35995c6012e6781ce2d03211f75a48bd0f'
-    $olderProducts += @('{880A765C-A681-4DFA-8BCC-876169787E6E}', '{2568E466-116F-4937-8608-2E65A611D4A7}', $ticketProduct, $legacyProduct, $oldProduct)
-} elseif ($productVersion -ceq '0.1.8') {
-    $product = '{1B0B85A4-EAFB-4D4A-8BA9-9E9A9315A38B}'
-    $priorProduct = '{880A765C-A681-4DFA-8BCC-876169787E6E}'
-    $priorVersion = '0.1.7'
-    $priorSha256 = '330061fad4f5418eaddff31ee208b755fba109174ddde44256af3bb836c29a3e'
-    $olderProducts += @('{2568E466-116F-4937-8608-2E65A611D4A7}', $ticketProduct, $legacyProduct, $oldProduct)
-} elseif ($productVersion -ceq '0.1.7') {
-    $product = '{880A765C-A681-4DFA-8BCC-876169787E6E}'
-    $priorProduct = '{2568E466-116F-4937-8608-2E65A611D4A7}'
-    $priorVersion = '0.1.6'
-    $priorSha256 = '2009583265c693b1f51fb258c6642d76d1d65247a0b2c535e28d47853d25bc30'
-    $olderProducts += @($ticketProduct, $legacyProduct, $oldProduct)
-} elseif ($productVersion -ceq '0.1.6') {
-    $product = '{2568E466-116F-4937-8608-2E65A611D4A7}'
-    $priorProduct = $ticketProduct
-    $priorVersion = '0.1.5'
-    $priorSha256 = $ticketSha256
-    $olderProducts += @($legacyProduct, $oldProduct)
-} elseif ($productVersion -ceq '0.1.5' -and $manifest.msiSha256 -eq $ticketSha256) {
-    $product = $ticketProduct
-    $priorProduct = $legacyProduct
-    $priorVersion = '0.1.4'
-    $priorSha256 = $legacySha256
-    $olderProducts += $oldProduct
-} elseif ($productVersion -ceq '0.1.4' -and $manifest.msiSha256 -eq $legacySha256) {
-    $product = $legacyProduct
-    $priorProduct = $oldProduct
-    $priorVersion = '0.1.3'
-    $priorSha256 = 'a14ceda4655531a3c16c22fe6497835e07be8e16e4fcd57899590bfd19aa3ae2'
-} else { throw 'The verifier does not recognize this Windows release.' }
+for ($i = 0; $i -lt $index - 1; $i++) {
+    $olderProducts += $releases[$versions[$i]].code
+}
 $upgradeCode = '{224AB2D2-47CA-4E84-B310-FBC08BEE2F7A}'
 if ($PriorMsi) {
     $PriorMsi = (Get-Item -LiteralPath $PriorMsi).FullName
@@ -464,11 +426,26 @@ try {
                 }
             }
         }
-        if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Installed window did not close normally.' }
+        if ($ObservationSeconds) {
+            # The operator checks the app separately. A launch receipt never attests to those actions.
+            $report.observation = [ordered]@{
+                pid = $process.Id
+                windowHandle = $process.MainWindowHandle.ToInt64()
+                deadlineUtc = [DateTime]::UtcNow.AddSeconds($ObservationSeconds).ToString('o')
+            }
+            $report.observation | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'observation-ready.json') -Encoding UTF8
+            $report.observation.closedDuringObservation = $process.WaitForExit(1000 * $ObservationSeconds)
+        }
+        if (!$report.Contains('observation') -or !$report.observation.closedDuringObservation) {
+            if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Installed window did not close normally.' }
+        }
         $report.windowExitCode = $process.ExitCode
         if ($process.ExitCode -ne 0) { throw "Unexpected app exit code $($process.ExitCode)" }
         if (!$StartLaunchOnly -and (Test-SecureTicketVersion $productVersion) -and $report.enrollmentWindow.result -ne 'PASS') {
             throw 'The installed native ticket acceptance check failed. See enrollmentWindow.'
+        }
+        if (!$StartLaunchOnly -and $productVersion -ceq '0.1.15' -and $report.inboxWindow.result -ne 'PASS') {
+            throw 'The installed inbox acceptance check failed. See inboxWindow.'
         }
         if ($StartLaunchOnly) {
             $report.clientLaunch = 'PASS'
