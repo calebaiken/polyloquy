@@ -12,6 +12,22 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Installed Windows discussion and profile history, 2026-12-15
+
+The [two-launch exercise](../packaging/windows/README.md#installed-roundtable-across-a-full-client-exit) addressed the earlier Windows check that stopped before submission. Both runs used the original unsigned 0.1.15 MSI, a fresh disposable database and the compiled server from `3c7dc18`. The 29 compiled server and shared files matched the verified archive. Both used the local development connection. There were no app design or production changes.
+
+| Measured on Windows | First installation | Second installation |
+| --- | ---: | ---: |
+| Client exit to server completion | 4.684 s | 4.709 s |
+| Completion to second Start launch | 9.471 s | 9.421 s |
+| Mock calls / usage rows / artifacts | 4 / 4 / 4 | 4 / 4 / 4 |
+
+The installed client selected Reviewer then Analyst, reversing the directory order. Both used mock-alpha. Each second process displayed the original prompt and the four completed replies, the matching run ID and four artifacts. The first fixture limited admission to one submission. The second counted attempts and passed identical retries through to the production idempotency check. It observed one attempt, one accepted request and no automatic retry. The versioned profile edit in the second client kept the Analyst ID and changed its label to Analyst prime at version 2. Historical replies still showed Analyst v1 and original artifact names.
+
+The independent SQLite inspection matched the ID shown in Activity and found all four completed usage records and matching artifact texts between process lifetimes. It refused 17 altered cases including a stale version, modified reply attribution, extra attempt, unmatched usage, wrong edit time and early or late completion. Both test installers checked 18 files twice. All four app processes exited normally. Each fixture stopped and the installation, registration and shortcut were absent on final inspection.
+
+Next verify a full installed relaunch with system-browser MFA, an independently trusted private endpoint and protected drafts. The loopback connection intentionally keeps drafts in memory. Continue to require physical iPhone convergence, isolated Linux supervision and the original 0.1.14 MSI for the upgrade rehearsal.
+
 ### Unfinished work after restore, 2026-12-15
 
 A snapshot taken between a committed tool decision and the next scheduler tick could start a second model call on restore. With one accepted and one declined tool action, the original completed both continuations after capture. The restored process made two more calls in the failing test. All providers in this rehearsal were deterministic mocks.

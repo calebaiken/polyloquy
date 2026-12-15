@@ -49,6 +49,36 @@ Independent readback of the MSI database and embedded cabinet matched all 18 fil
 
 A standard-user test refused directory and shortcut collisions, installed the client, checked all 18 files and launched the Start shortcut with three app-local runtime DLLs. Generated ticket entry, replacement, cancellation, focus return and fresh reopening passed. UI Automation and MSAA both identified the protected ticket. MSAA verified the empty Inbox and return to Conversation after UI Automation missed the Conversation tab. The window exited normally. Uninstall removed the registration and preserved a test-owned unrelated file. No browser enrollment or authenticated account was used.
 
+### Installed roundtable across a full client exit
+
+Run this disposable exercise with the original 0.1.15 MSI and its build manifest. Check the MSI digest against the pinned release above. Use a standard Windows account without an existing Polyloquy installation. The two processes use the development connection, synthetic profiles and no authentication. Leave port 4317 free. Use a fresh directory for each attempt. Keep the detailed receipts private.
+
+In the first terminal at the repository root, use Node 24 with the locked dependencies. Start the [test agency](../../scripts/verify-installed-discussion.mjs) and wait for `ready.json` in the new directory. The test uses the compiled scheduler, two distinct profiles on the same mock model and an isolated SQLite database. It allows only the specified group submission, its exact retries, a prescribed profile change and relevant reads.
+
+```powershell
+npm.cmd run build
+node --max-old-space-size=128 scripts/verify-installed-discussion.mjs docs/local/installed-roundtable
+```
+
+From the same root in a second PowerShell terminal, run the following with the actual build directory.
+
+```powershell
+.\packaging\windows\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory docs/local/installed-roundtable/installation -StartLaunchOnly -ObservationSeconds 660 -RelaunchAfterSeconds 14
+```
+
+1. In the installed app, choose **Connect** under Local development. Select **Windows lab** and **Field notes**. Enter exactly `Review the orbital period` in Message draft.
+2. Expand **Group discussion**, select **Roundtable**, then check **Reviewer** first and **Analyst** second. Confirm four mock calls with no retries. Choose **Start mock roundtable** once. The server writes `end-observation` on an accepted submission. The installer verifier closes the window, checks exit, waits 14 seconds, rechecks all files and the shortcut, and launches again.
+3. In the new process, connect and select the same workspace and discussion. Check the prompt and both agents' two completed replies. In **Agents**, edit **Analyst**, changing only the name to `Analyst prime`. Save. Confirm version 2 with the same ID and verify that Conversation still credits Analyst v1. In **Activity**, record the completed run ID and check four invocations and all four original artifact labels. Close the app. Wait for both terminal commands to finish.
+4. Check `installation/result.json`, `observed.json` and `verified.json`. The launcher records time and process evidence. The server records submission attempts and reads. Neither establishes what the window displayed. Run the [independent check](../../scripts/inspect-installed-discussion.py) using the ID you read in Activity. It compares the stopped database to the two process lifetimes, original profile versions, renamed agent, stored answers and usage. Use Python 3.12 or later.
+
+```powershell
+python -I -S -B scripts/inspect-installed-discussion.py docs/local/installed-roundtable RUN_ID_FROM_ACTIVITY
+```
+
+The observation period applies to each launch. In relaunch mode, an empty `end-observation` or `end-relaunch` file inside the installation evidence directory requests normal closure of the corresponding test process. If installation cannot start, creating an empty `stop` file at the evidence root ends the server with an incomplete result. It also times out after 35 minutes. Preserve failed attempts separately.
+
+On 2026-12-15 two independent installations passed the loopback roundtable check. The second also passed the edit and historical attribution checks. Its four usage records and matching artifacts were created while the client was closed. The historical run finished 4.709 seconds after exit and 9.421 seconds before relaunch. The installer and app are unchanged. This exercise leaves browser MFA, protected drafts across a full client restart, physical iPhone and remote Linux acceptance open.
+
 ## 0.1.14 Windows package verification
 
 The unsigned MSI is 13,258,752 bytes with SHA-256 `73fc5eead61821c1ed8ab373abf17708312698cfaff291f117f02119063b906e`. The 15-file portable ZIP is 13,072,462 bytes with SHA-256 `593e1e859146b31b18797fa72dfce981af745ef757fe6484d3164c7584c8fbbe`.

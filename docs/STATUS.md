@@ -2,6 +2,8 @@
 
 Updated 2026-12-15 (America/New_York).
 
+The [installed Windows client](ALPHA_PROGRESS.md#installed-windows-discussion-and-profile-history-2026-12-15) submitted a mock roundtable, exited before completion and recovered the same four answers and artifacts on relaunch in two fresh installations. Editing the Analyst profile preserved its original ID and historical credit. This used local development mode. Full installed browser authentication, protected draft recovery, physical iPhone and isolated Linux verification remain open.
+
 The [restore regression](ALPHA_PROGRESS.md#unfinished-work-after-restore-2026-12-15) reproduced two extra model calls after a backup captured tool decisions. Guarded restores now interrupt unfinished work until review. The Windows build and all 296 Node tests passed. Compiled recovery checks verified pending inbox tasks, partial replies, uncertain usage and replay without another mock call. Keep the original scheduler stopped at cutover.
 
 The [coordinated identity recovery test](ALPHA_PROGRESS.md#coordinated-keycloak-and-agency-recovery-2026-12-15) restored a dedicated Keycloak database, agency and approved room file from one sealed archive in a Windows lab. A copied token was still active at the restored issuer. Polyloquy denied its old grant immediately. Operator logout invalidated the prior refresh and a fresh installation recovered the same history. Keep the issuer isolated during recovery. Linux deployment, host loss and installed cross-device recovery remain open.

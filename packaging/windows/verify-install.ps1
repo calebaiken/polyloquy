@@ -6,15 +6,39 @@ param(
     [string]$PriorMsi,
     [switch]$PackageLifecycleOnly,
     [switch]$StartLaunchOnly,
-    [ValidateRange(0,900)][int]$ObservationSeconds = 0
+    [ValidateRange(0,900)][int]$ObservationSeconds = 0,
+    [ValidateRange(0,120)][int]$RelaunchAfterSeconds = 0
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($PackageLifecycleOnly -and $StartLaunchOnly) {
     throw 'Choose either package lifecycle or Start launch verification.'
 }
+if ($RelaunchAfterSeconds -and (!$StartLaunchOnly -or !$ObservationSeconds)) {
+    throw 'A relaunch requires -StartLaunchOnly and a nonzero observation period.'
+}
 if ($ObservationSeconds -and !$StartLaunchOnly) {
     throw 'An observation window requires -StartLaunchOnly.'
+}
+
+# Recheck the complete installed payload and shortcut after any observation window.
+function Confirm-InstalledPayload {
+    $actualFiles = @(Get-ChildItem -LiteralPath $installPath -Recurse -File | Where-Object { $_.FullName -ne $sentinel })
+    if ($actualFiles.Count -ne $manifest.files.Count) { throw 'Installed file count differs from build manifest.' }
+    foreach ($file in $actualFiles) {
+        $relative = $file.FullName.Substring($installPath.Length + 1).Replace('\', '/')
+        $row = @($manifest.files | Where-Object { $_.path -ceq $relative })
+        if ($row.Count -ne 1 -or (Get-FileHash -LiteralPath $file.FullName).Hash -ne $row[0].sha256) { throw "Unexpected installed bytes: $relative" }
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    $link = $shell.CreateShortcut($shortcut)
+    if (!(Test-Path -LiteralPath $shortcut) -or $link.TargetPath -ne $exe -or $link.Arguments -or
+        $link.WorkingDirectory.TrimEnd('\') -ne $installPath) {
+        throw 'Unexpected Start menu shortcut.'
+    }
+    $report.shortcutTarget = $link.TargetPath
+    $report.shortcutWorkingDirectory = $link.WorkingDirectory
+    return $actualFiles.Count
 }
 
 function Invoke-WindowsInstaller([string]$Operation, [string]$Target, [string]$Log) {
@@ -358,21 +382,7 @@ try {
     }
     $report.registeredVersion = $engine.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $engine, @($product, 'VersionString'))
     if ($report.registeredVersion -ne $manifest.productVersion) { throw 'Wrong product version is registered.' }
-    $actualFiles = @(Get-ChildItem -LiteralPath $installPath -Recurse -File | Where-Object { $_.FullName -ne $sentinel })
-    if ($actualFiles.Count -ne $manifest.files.Count) { throw 'Installed file count differs from build manifest.' }
-    foreach ($file in $actualFiles) {
-        $relative = $file.FullName.Substring($installPath.Length + 1).Replace('\', '/')
-        $row = @($manifest.files | Where-Object { $_.path -ceq $relative })
-        if ($row.Count -ne 1 -or (Get-FileHash -LiteralPath $file.FullName).Hash -ne $row[0].sha256) { throw "Unexpected installed bytes: $relative" }
-    }
-    $report.verifiedFiles = $actualFiles.Count
-    $shell = New-Object -ComObject WScript.Shell
-    $link = $shell.CreateShortcut($shortcut)
-    $report.shortcutTarget = $link.TargetPath
-    $report.shortcutWorkingDirectory = $link.WorkingDirectory
-    if (!(Test-Path -LiteralPath $shortcut) -or $link.TargetPath -ne $exe -or $link.WorkingDirectory.TrimEnd('\') -ne $installPath) {
-        throw 'Unexpected Start menu shortcut.'
-    }
+    $report.verifiedFiles = Confirm-InstalledPayload
     $report.shortcut = $shortcut
     $report.executable = $exe
     # A separate file exercises Windows Installer's exact component ownership during uninstall.
@@ -380,67 +390,92 @@ try {
     if ($PackageLifecycleOnly) {
         $report.result = 'PASS_PACKAGE_LIFECYCLE'
     } else {
-        if ($StartLaunchOnly -and @(Get-Process -Name 'polyloquy' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }).Count -ne 0) {
-            throw 'An existing process already owns the exact installed executable.'
-        }
-        $launchedAt = [DateTime]::Now
-        Start-Process -FilePath $shortcut
-        $ready = $false
-        for ($try = 0; $try -lt 100; $try++) {
-            $matches = @(Get-Process -Name 'polyloquy' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and $_.StartTime -ge $launchedAt.AddSeconds(-1) })
-            if ($matches.Count -gt 1) { throw 'More than one exact installed process appeared.' }
-            if ($matches.Count -eq 1) {
-                $process = $matches[0]
-                if ($process.MainWindowHandle -ne 0 -and $process.Responding) { $ready = $true; break }
+        $launch = $report
+        $readyFile = 'observation-ready.json'
+        $launchCount = if ($RelaunchAfterSeconds) { 2 } else { 1 }
+        for ($attempt = 1; $attempt -le $launchCount; $attempt++) {
+            if ($attempt -eq 2) {
+                $process = $null
+                Start-Sleep -Seconds $RelaunchAfterSeconds
+                $report.relaunch = [ordered]@{
+                    delaySeconds = $RelaunchAfterSeconds
+                    verifiedFiles = Confirm-InstalledPayload
+                }
+                $launch = $report.relaunch
+                $readyFile = 'relaunch-ready.json'
             }
-            Start-Sleep -Milliseconds 250
-        }
-        if (!$ready) { throw 'The installed window did not become responsive.' }
-        $null = $process.Handle
-        $report.windowTitle = $process.MainWindowTitle
-        if ($StartLaunchOnly -and $report.windowTitle -cne 'polyloquy') {
-            throw 'Unexpected primary window title for the installed executable.'
-        }
-        $report.pid = $process.Id
-        $report.localCrtModules = @(
-            foreach ($name in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
-                $module = @($process.Modules | Where-Object { $_.ModuleName -eq $name })
-                if ($module.Count -ne 1 -or $module[0].FileName -ne (Join-Path $installPath $name)) { throw "App-local runtime was not loaded: $name" }
-                $module[0].FileName
+            if ($StartLaunchOnly -and @(Get-Process -Name 'polyloquy' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }).Count -ne 0) {
+                throw 'An existing process already owns the exact installed executable.'
             }
-        )
-        if (!$StartLaunchOnly) {
-            $report.passwordControls = Test-PasswordControls
-            $report.enrollmentWindow = Test-EnrollmentWindow $process $report.passwordControls $productVersion $output
-            try {
-                Test-InstalledWindow $process -Inbox
-                $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'UI Automation'; emptyMailboxObserved = $true; conversationRestored = $true }
-            } catch {
-                $uiaFailure = $_.Exception.Message
+            $launchedAt = [DateTime]::Now
+            Start-Process -FilePath $shortcut
+            $ready = $false
+            for ($try = 0; $try -lt 100; $try++) {
+                $matches = @(Get-Process -Name 'polyloquy' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and $_.StartTime -ge $launchedAt.AddSeconds(-1) })
+                if ($matches.Count -gt 1) { throw 'More than one exact installed process appeared.' }
+                if ($matches.Count -eq 1) {
+                    $process = $matches[0]
+                    if ($process.MainWindowHandle -ne 0 -and $process.Responding) { $ready = $true; break }
+                }
+                Start-Sleep -Milliseconds 250
+            }
+            if (!$ready) { throw 'The installed window did not become responsive.' }
+            $null = $process.Handle
+            $launch.windowTitle = $process.MainWindowTitle
+            if ($StartLaunchOnly -and $launch.windowTitle -cne 'polyloquy') {
+                throw 'Unexpected primary window title for the installed executable.'
+            }
+            $launch.pid = $process.Id
+            $launch.startedUtc = $process.StartTime.ToUniversalTime().ToString('o')
+            $launch.localCrtModules = @(
+                foreach ($name in @('msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll')) {
+                    $module = @($process.Modules | Where-Object { $_.ModuleName -eq $name })
+                    if ($module.Count -ne 1 -or $module[0].FileName -ne (Join-Path $installPath $name)) { throw "App-local runtime was not loaded: $name" }
+                    $module[0].FileName
+                }
+            )
+            if (!$StartLaunchOnly) {
+                $report.passwordControls = Test-PasswordControls
+                $report.enrollmentWindow = Test-EnrollmentWindow $process $report.passwordControls $productVersion $output
                 try {
-                    Import-FlutterAccessibility
-                    [PolyloquyInstaller.EnrollmentWindow]::VerifyInbox($process.MainWindowHandle, $process.Id)
-                    $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'MSAA'; emptyMailboxObserved = $true; conversationRestored = $true; uiaFailure = $uiaFailure }
+                    Test-InstalledWindow $process -Inbox
+                    $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'UI Automation'; emptyMailboxObserved = $true; conversationRestored = $true }
                 } catch {
-                    $report.inboxWindow = [ordered]@{ result = 'UNVERIFIED'; uiaFailure = $uiaFailure; msaaFailure = $_.Exception.Message }
+                    $uiaFailure = $_.Exception.Message
+                    try {
+                        Import-FlutterAccessibility
+                        [PolyloquyInstaller.EnrollmentWindow]::VerifyInbox($process.MainWindowHandle, $process.Id)
+                        $report.inboxWindow = [ordered]@{ result = 'PASS'; provider = 'MSAA'; emptyMailboxObserved = $true; conversationRestored = $true; uiaFailure = $uiaFailure }
+                    } catch {
+                        $report.inboxWindow = [ordered]@{ result = 'UNVERIFIED'; uiaFailure = $uiaFailure; msaaFailure = $_.Exception.Message }
+                    }
                 }
             }
-        }
-        if ($ObservationSeconds) {
-            # The operator checks the app separately. A launch receipt never attests to those actions.
-            $report.observation = [ordered]@{
-                pid = $process.Id
-                windowHandle = $process.MainWindowHandle.ToInt64()
-                deadlineUtc = [DateTime]::UtcNow.AddSeconds($ObservationSeconds).ToString('o')
+            if ($ObservationSeconds) {
+                # The operator checks the app separately. A launch receipt never attests to those actions.
+                $launch.observation = [ordered]@{
+                    pid = $process.Id
+                    windowHandle = $process.MainWindowHandle.ToInt64()
+                    deadlineUtc = [DateTime]::UtcNow.AddSeconds($ObservationSeconds).ToString('o')
+                }
+                $launch.observation | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output $readyFile) -Encoding UTF8
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                $finish = if ($attempt -eq 1) { 'end-observation' } else { 'end-relaunch' }
+                while (!$process.WaitForExit(100) -and $timer.Elapsed.TotalSeconds -lt $ObservationSeconds) {
+                    if ($RelaunchAfterSeconds -and (Test-Path -LiteralPath (Join-Path $output $finish) -PathType Leaf)) {
+                        $launch.observation.endRequested = $true
+                        break
+                    }
+                }
+                $launch.observation.closedDuringObservation = $process.HasExited
             }
-            $report.observation | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'observation-ready.json') -Encoding UTF8
-            $report.observation.closedDuringObservation = $process.WaitForExit(1000 * $ObservationSeconds)
+            if (!$launch.Contains('observation') -or !$launch.observation.closedDuringObservation) {
+                if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Installed window did not close normally.' }
+            }
+            $launch.exitedUtc = $process.ExitTime.ToUniversalTime().ToString('o')
+            $launch.windowExitCode = $process.ExitCode
+            if ($process.ExitCode -ne 0) { throw "Unexpected app exit code $($process.ExitCode)" }
         }
-        if (!$report.Contains('observation') -or !$report.observation.closedDuringObservation) {
-            if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Installed window did not close normally.' }
-        }
-        $report.windowExitCode = $process.ExitCode
-        if ($process.ExitCode -ne 0) { throw "Unexpected app exit code $($process.ExitCode)" }
         if (!$StartLaunchOnly -and (Test-SecureTicketVersion $productVersion) -and $report.enrollmentWindow.result -ne 'PASS') {
             throw 'The installed native ticket acceptance check failed. See enrollmentWindow.'
         }
