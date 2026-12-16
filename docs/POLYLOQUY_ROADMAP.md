@@ -6,7 +6,7 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 ## Private alpha checkpoint, 2026-12-15
 
-[Scoped snapshots](ALPHA_PROGRESS.md#native-snapshots-for-large-workspaces-2026-12-15) passed the large-room regression on Windows. Next, bound a single oversized discussion without losing its history or presenting an incomplete approval record. Verify reconnect with real Windows and iPhone installations over the private network.
+[Scoped snapshots](ALPHA_PROGRESS.md#native-snapshots-for-large-workspaces-2026-12-15) passed in the [installed Windows 0.1.17 client](../packaging/windows/README.md#installed-large-room-exercise), including the return from an archive with one pending action. Next, bound a single oversized discussion without losing its history or presenting an incomplete approval record. Verify reconnect with real Windows and iPhone installations over the private network.
 
 The [provider reply rehearsal](ALPHA_PROGRESS.md#atomic-provider-replies-and-restart-recovery-2026-12-15) passed failed-write, concurrent retry and recovery checks on Windows. On the isolated Linux host, repeat the packaged rehearsal before service startup, then verify the supervised service and authenticated installations independently.
 

@@ -2,7 +2,7 @@
 
 Updated 2026-12-15 (America/New_York).
 
-[Native synchronization](ALPHA_PROGRESS.md#native-snapshots-for-large-workspaces-2026-12-15) now avoids downloading other discussions' reports when selecting a discussion. The 0.1.17 client source requests this view automatically. Roll out the server first. The Windows test suites passed with 303 Node tests and 167 Flutter tests. A single oversized discussion still needs pagination.
+[Windows 0.1.17](../packaging/windows/README.md#0117-windows-package-verification) passed fresh installation and upgrade from 0.1.16. The installed client opened a discussion beside 23 archived reports and returned to the same reply with no additional invocation. The [sync change](ALPHA_PROGRESS.md#native-snapshots-for-large-workspaces-2026-12-15) requires the updated server for smaller responses. The MSI is unsigned. A single oversized discussion still needs pagination.
 
 [Provider reply recovery](ALPHA_PROGRESS.md#atomic-provider-replies-and-restart-recovery-2026-12-15) now keeps incomplete tool batches and failed artifacts out of completed reply events. An interrupted write left one charge and zero approval events in the compiled inbox rehearsal. Startup retires orphaned tool requests from earlier versions while preserving valid reviews. No client design or tool capabilities changed.
 
@@ -20,7 +20,7 @@ Two Dart API processes using separate synthetic grants [recovered the same compl
 
 The [workspace backup procedure](ENCRYPTED_AGENCY_BACKUP.md#coordinate-workspace-files-with-the-database) remains available when identity data is managed separately.
 
-[The alpha ledger](ALPHA_PROGRESS.md) tracks the current Windows client, server, security, deployment and verification work. The [Windows 0.1.16 MSI](../packaging/windows/README.md#0116-windows-package-verification) passed fresh installation and removal, Start launch, protected ticket checks and empty Inbox navigation. The shared client supports version-checked group runs, historical authors and newest-first mailbox recovery. The updated server commits run controls atomically and reconciles interrupted cancellations without repeating work. The dated sections below retain earlier results.
+[The alpha ledger](ALPHA_PROGRESS.md) tracks the current Windows client, server, security, deployment and verification work. The [Windows 0.1.17 MSI](../packaging/windows/README.md#0117-windows-package-verification) passed fresh installation and removal, Start launch, protected ticket checks and empty Inbox navigation. The shared client supports version-checked group runs, historical authors and newest-first mailbox recovery. The updated server commits run controls atomically and reconciles interrupted cancellations without repeating work. The dated sections below retain earlier results.
 
 Authoritative target: one installed desktop/mobile application connected to a persistent AI R&D agency on a user-provided VPS. The server owns state, credentials and authorized execution independently of client lifecycle. React remains the development/admin interface; browser evidence is not native-device acceptance. The first private-cloud alpha remains incomplete.
 

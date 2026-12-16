@@ -272,7 +272,8 @@ $releases = [ordered]@{
     '0.1.13' = @{ code = '{0EAAFE04-9BEB-40AB-B3AA-5C3A592ED68D}'; sha256 = '671d9e3bb412e5ef6b675f5d76b25d57ab8fd303ddd0fa1c2ce76efc0f48b5a6' }
     '0.1.14' = @{ code = '{AD8856D5-53D9-45A2-ABDE-68DF06508DB7}'; sha256 = '73fc5eead61821c1ed8ab373abf17708312698cfaff291f117f02119063b906e' }
     '0.1.15' = @{ code = '{B601DE34-CEC5-4545-A20A-3BC2036705EE}'; sha256 = '7531d26cde43c3e411a59454ceafa81e7813a6ff5a6d4355594a86ae9a175180' }
-    '0.1.16' = @{ code = '{2FC7AD79-CAE4-46CA-83DB-B9C2802F6469}' }
+    '0.1.16' = @{ code = '{2FC7AD79-CAE4-46CA-83DB-B9C2802F6469}'; sha256 = '4bac7e884cb7dae4b4bcad402766c6fb4e569068e53a6d2ffceb5a28f0aeac96' }
+    '0.1.17' = @{ code = '{01A27B45-AD8D-7A66-8056-17D25F938497}' }
 }
 $versions = @($releases.Keys)
 $index = [Array]::IndexOf($versions, $productVersion)

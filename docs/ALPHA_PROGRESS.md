@@ -12,6 +12,12 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows 0.1.17 release and installed snapshot verification, 2026-12-15
+
+The [unsigned MSI and verification procedure](../packaging/windows/README.md#0117-windows-package-verification) cover a standard-user fresh installation and upgrade from the pinned 0.1.16 package. Both passed the protected ticket, Inbox and lifecycle checks. The build recovered from nine incomplete release copies. Independent inspection verified every file in the embedded cabinet.
+
+In a separate installed launch, the full room response used 4,438,445 bytes. The updated native request used 6,664 bytes for Orbit notes and 2,217,314 bytes for Report archive. The app displayed a saved mock answer, then a paused run with one review control and 23 report controls, then the same answer again. All four room reads during the launch used `native-v1`. The stopped SQLite database matched both displayed run IDs, all 23 complete reports, one pending approval and one prior mock invocation. The event cursor remained at 90. Eight altered evidence checks failed as expected. The test agency used loopback development mode. Installed private HTTPS sign-in and cross-device recovery remain open.
+
 ### Native snapshots for large workspaces, 2026-12-15
 
 A room containing 23 approved 96,000-character reports and an outstanding request previously exceeded the native 4 MiB response limit even when opening a different discussion. The original failure was reproduced in the Flutter model against Fastify and SQLite.
