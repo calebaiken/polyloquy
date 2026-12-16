@@ -66,6 +66,21 @@ def npm_packages(cache, digests, output):
             bundle.addfile(member, BytesIO(data))
 
 
+def database_packages(root):
+    manifest = json.loads((HERE / "pg18-packages.json").read_text(encoding="utf-8"))
+    files, digests = {}, []
+    for package, pin in manifest.items():
+        name = package + ".deb"
+        path = root / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != pin["size"]:
+            raise ValueError("Unexpected database package " + name)
+        checked(path, pin["sha256"])
+        digests.append(f'{pin["sha256"]}  {name}\n')
+        files[name] = path
+    files["postgres.sha256"] = "".join(digests).encode("ascii")
+    return files
+
+
 def make(args):
     if not sys.flags.isolated:
         raise ValueError("Use python -I -S -B to isolate imports")
@@ -114,6 +129,12 @@ def make(args):
         if args.stage_only:
             check = HERE.parent / "verify-restore-interruption.mjs"
             files[check.name] = check.read_bytes().replace(b"\r\n", b"\n")
+        elif args.pg_stage:
+            files.update(database_packages(args.pg_stage))
+            files["guest-exercise.sh"] = (HERE / "guest-postgres.sh").read_bytes().replace(b"\r\n", b"\n")
+        elif args.identity_only:
+            files["guest-exercise.sh"] = (HERE / "guest-identity.sh").read_bytes().replace(b"\r\n", b"\n")
+            files["identity.py"] = (HERE / "identity.py").read_bytes().replace(b"\r\n", b"\n")
         elif args.restart_only:
             # run.sh invokes the selected exercise after checking both packages.
             files["guest-exercise.sh"] = (HERE / "guest-restarts.sh").read_bytes().replace(b"\r\n", b"\n")
@@ -150,4 +171,6 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stage-only", action="store_true")
     mode.add_argument("--restart-only", action="store_true")
+    mode.add_argument("--pg-stage", type=Path, metavar="DEB_DIRECTORY")
+    mode.add_argument("--identity-only", action="store_true")
     make(parser.parse_args())

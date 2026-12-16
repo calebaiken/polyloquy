@@ -1,0 +1,44 @@
+{
+  "libgcrypt20": {
+    "sha256": "f0eb41f8cb40896e0822e9ab65611e8383c12b721c76c54764f744abb4a8c247",
+    "size": 843104,
+    "url": "https://deb.debian.org/debian/pool/main/libg/libgcrypt20/libgcrypt20_1.11.0-7+deb13u1_amd64.deb",
+    "version": "1.11.0-7+deb13u1"
+  },
+  "libgpg-error0": {
+    "sha256": "22b95570fd41c113ef6f5651563b4d748292844baab1278a46eb940c1dec2322",
+    "size": 82108,
+    "url": "https://deb.debian.org/debian/pool/main/libg/libgpg-error/libgpg-error0_1.51-4_amd64.deb",
+    "version": "1.51-4"
+  },
+  "libicu76": {
+    "sha256": "c1bf762996de9ecba9b9d871e4928a8090f023a3e9e7fa3240b3d90f892a01dc",
+    "size": 9722072,
+    "url": "https://deb.debian.org/debian/pool/main/i/icu/libicu76_76.1-4_amd64.deb",
+    "version": "76.1-4"
+  },
+  "libpq5": {
+    "sha256": "bfd1d4e64e1a87c637a84e8a712a517ae8059ec969ba57fe402b259ede61e2b8",
+    "size": 267044,
+    "url": "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/libpq5_18.7-1.pgdg13+2_amd64.deb",
+    "version": "18.7-1.pgdg13+2"
+  },
+  "libxslt1.1": {
+    "sha256": "c8e5a745ca3afaa079b01e0c00d80a241101d1ab840407fcd4bb423de3326160",
+    "size": 233128,
+    "url": "https://deb.debian.org/debian/pool/main/libx/libxslt/libxslt1.1_1.1.35-1.2+deb13u3_amd64.deb",
+    "version": "1.1.35-1.2+deb13u3"
+  },
+  "postgresql-18": {
+    "sha256": "c3c67b3eff04872768ba8f001dfd1c71486ec0f0c77d67afc0fe7943930ce3c7",
+    "size": 7372720,
+    "url": "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-18_18.7-1.pgdg13+5_amd64.deb",
+    "version": "18.7-1.pgdg13+5"
+  },
+  "postgresql-client-18": {
+    "sha256": "7fe43472fc8eb12f7d3f376fcb2c809f659c3d5722e4d13dd8834066cd6a289b",
+    "size": 2150676,
+    "url": "https://apt.postgresql.org/pub/repos/apt/pool/main/p/postgresql-18/postgresql-client-18_18.7-1.pgdg13+5_amd64.deb",
+    "version": "18.7-1.pgdg13+5"
+  }
+}

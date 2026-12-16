@@ -12,6 +12,18 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Cross-OS identity recovery, 2026-12-16
+
+[Reproduction steps](../scripts/linux-rehearsal/IDENTITY.md) cover the original synthetic Windows recovery archive, pinned binaries, isolated guest and independent Windows readback. This was a database recovery exercise. Keycloak and the agency service stayed stopped throughout the transfer. Only PostgreSQL and the operator tools ran against the restored databases.
+
+**Source and isolation.** The Windows lab used Keycloak 26.8.2 and PostgreSQL 18.6. The Debian 13.8 guest used the corrected release `1d5e437` and PostgreSQL 18.7. Seven packages were checked against the pinned digests from signed repository metadata. A 512 MiB guest staged the cluster. A separate 448 MiB overlay had loopback only, no host shares, fresh synthetic credentials and separate unprivileged service and recovery accounts. The test provides no production capacity estimate.
+
+**Failure and retry.** The first restore run stopped because the unprivileged operator could not read the machine serial. PostgreSQL shut down and the guest reported failure. The root launcher now verifies the serial and hands the operator a read-only marker. The retry used a fresh overlay. A separate Windows Python 3.14.6 crash during shutdown reproduced with just `import unittest.mock`. The tests now call the export parser directly. All seven host tests exited cleanly.
+
+**Results.** The operator recovered the Windows archive, rejected a populated destination without changing its data, refused capture while another session was connected, then captured on Linux and restored to a second database. PostgreSQL stopped and the guest powered down. Both restores changed the agency epoch and left the original grant revoked. The independent Windows audit matched nine application tables and the approved workspace file across the stopped copies and both archives. The data-only PostgreSQL exports matched across all 101 public tables and 1,677 rows, including duplicate row counts. The host compared exports without executing their SQL. Ten separate negative controls rejected the failed boot, a replayed log, four changed verification digests, the wrong restore order, a changed workspace receipt, a different installation ID and a repeated epoch.
+
+**Still open.** Two client session records survived the backup. The exercise says nothing about whether those credentials would be accepted. Keep restored systems isolated until the issuer sessions and old client registrations are retired and stale credentials have been rejected. Verify fresh MFA and new installation access before cutover. Private evidence stays in `../linux-vm-1215/` and `docs/local/linux-vm-1215/`.
+
 ### Linux service rehearsal, 2026-12-16
 
 The [offline rehearsal](../scripts/linux-rehearsal/README.md) used portable QEMU on Windows, Debian 13.8 x86-64 with systemd 257, ext4, Node 24.17.0, npm 11.13.0 and OpenSSL 3.5.10. Each guest had one emulated CPU, loopback only, no shared host directories and read-only installation media. An unprivileged staging account installed 75 locked packages offline with lifecycle scripts disabled. All credentials and work submissions were synthetic.

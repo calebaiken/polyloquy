@@ -3,6 +3,7 @@ import base64
 from contextlib import closing
 from hashlib import sha512
 from io import BytesIO
+import json
 from pathlib import Path
 import runpy
 import sqlite3
@@ -11,7 +12,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 HERE = Path(__file__).resolve().parent
-packages = runpy.run_path(str(HERE / "make-seed.py"))["npm_packages"]
+seed = runpy.run_path(str(HERE / "make-seed.py"))
+packages = seed["npm_packages"]
+identity = runpy.run_path(str(HERE / "audit-identity.py"))
 audit = runpy.run_path(str(HERE / "audit.py"))
 verify = audit["verify"]
 
@@ -64,6 +67,51 @@ class RehearsalTest(unittest.TestCase):
                             audit['check_stopped_copy'](path, reader)
                         self.assertEqual(sidecar.read_bytes(), b'pending')
                         sidecar.unlink()
+
+    def test_database_package_cannot_be_substituted(self):
+        with TemporaryDirectory() as root:
+            pins = json.loads((HERE / "pg18-packages.json").read_text(encoding="utf-8"))
+            name = next(iter(pins))
+            target = Path(root) / (name + ".deb")
+            with self.assertRaisesRegex(ValueError, "Unexpected database package"):
+                seed["database_packages"](target.parent)
+            target.write_bytes(bytes(pins[name]["size"]))
+            with self.assertRaisesRegex(ValueError, "Digest mismatch"):
+                seed["database_packages"](target.parent)
+
+    def test_provider_comparison_counts_duplicates_and_ignores_physical_order(self):
+        heading = b"COPY public.client (id, display) FROM stdin;\n"
+        a, b, end = b"1\tfirst\n", b"2\tsecond\n", b"\\.\n"
+        decode = identity["parse_copy_rows"]
+        original = decode(heading + a + b + end)
+        self.assertEqual(original, decode(heading + b + a + end))
+        self.assertNotEqual(original, decode(heading + a + a + b + end))
+        self.assertNotEqual(original, decode(heading + a + b.replace(b"second", b"changed") + end))
+        for invalid in (b"", heading + a, heading + end + heading + end, b"COPY other.x FROM stdin;\n"):
+            with self.assertRaises(ValueError):
+                decode(invalid)
+
+    def test_provider_session_count_requires_matching_independent_evidence(self):
+        sessions = b"COPY public.offline_client_session (id) FROM stdin;"
+        tables = {sessions: [b"a", b"b"], b"COPY public.realm (id) FROM stdin;": [b"c"]}
+        summary = dict(tables=2, rows=3, sessions=2)
+        identity["verify_counts"](tables, summary)
+        for key in summary:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Provider counts"):
+                identity["verify_counts"](tables, {**summary, key: summary[key] + 1})
+        tables[b"COPY public.offline_client_session (name) FROM stdin;"] = []
+        with self.assertRaisesRegex(ValueError, "Provider counts"):
+            identity["verify_counts"](tables, dict(tables=3, rows=3, sessions=2))
+
+    def test_identity_boot_requires_clean_shutdown(self):
+        boot = "e93247d1-bdf0-472f-82d6-a479a2448bb4"
+        start = "PQ-BEGIN " + boot + "\n"
+        end = "PQ-END 0\nreboot: Power down\n"
+        self.assertEqual(identity["boot_id"](start + end), boot)
+        for invalid in (start, end, start + start + end, start + "PQ-END 1\n" + end,
+                        start + "PQ-PG-FAILED\n" + end, end + start, start + "PQ-END 0\n"):
+            with self.assertRaises(ValueError):
+                identity["boot_id"](invalid)
 
     def test_guest_marker_alone_and_repeated_boot_ids_do_not_pass(self):
         with TemporaryDirectory() as root:

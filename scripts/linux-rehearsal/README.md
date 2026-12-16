@@ -2,6 +2,8 @@
 
 This exercise boots a disposable Debian machine, stages two specific releases, and runs the shipped systemd unit with synthetic identities. It creates users and services, switches releases, deliberately kills a test process, reboots and restores a database inside that guest. Never execute the guest scripts on an existing server. Do not reuse the test disk, issuer, keys, grants or network setup for a private agency.
 
+For coordinated recovery of SQLite, workspace files and a real synthetic Keycloak database, see the [cross-OS PostgreSQL rehearsal](IDENTITY.md). It needs the separate Windows recovery fixture.
+
 ## Prepare the inputs
 
 Use the [Linux build and verification instructions](../../packaging/linux/README.md#build-and-verify-the-release) at both revisions. Keep their release files, checksum sidecars and independently recorded SHA-256 values together. The pair exercised here is in the [alpha ledger](../../docs/ALPHA_PROGRESS.md). This rehearsal expects distinct revisions built with Node 24.17.0 and npm 11.13.0, with the same systemd unit and a compatible database schema. It does not automate rollback through incompatible migrations.
@@ -33,7 +35,7 @@ The read-only [NoCloud](https://docs.cloud-init.io/en/latest/reference/datasourc
 Set `$image`, `$kernel`, `$initrd`, `$partuuid` and `$firmware` for the verified image and emulator. Keep the disk chain in one directory. Use paths without commas. The test machine has no network card or interactive login console, so the guest command line omits the network-online wait, SSH service and serial login prompt. The Polyloquy unit and its security settings remain unchanged.
 
 ```powershell
-function Invoke-PolyloquyGuest([string]$disk, [string]$media, [string]$log, [int]$ram) {
+function Invoke-PolyloquyGuest([string]$disk, [string]$media, [string]$log, [int]$ram, [string[]]$fwInputs = @()) {
     if (Test-Path -LiteralPath $log) { throw 'Use a new serial log' }
     $cmdline = "root=PARTUUID=$partuuid ro console=ttyS0,115200 earlyprintk=ttyS0,115200 panic=15 " +
       "systemd.mask=systemd-networkd-wait-online.service systemd.mask=serial-getty@ttyS0.service " +
@@ -43,7 +45,7 @@ function Invoke-PolyloquyGuest([string]$disk, [string]$media, [string]$log, [int
       -append $cmdline -m $ram -smp 1 -display none -vga none -nic none -monitor none `
       -parallel none -serial "file:$log" -smbios 'type=1,serial=PQ-DISPOSABLE-1215' `
       -drive "if=virtio,format=qcow2,file=$disk" `
-      -drive "if=virtio,format=raw,readonly=on,file=$media" -device virtio-rng-pci
+      -drive "if=virtio,format=raw,readonly=on,file=$media" -device virtio-rng-pci @fwInputs
     if ($LASTEXITCODE -or !(Select-String -LiteralPath $log -SimpleMatch 'PQ-END 0' -Quiet)) {
         throw 'Inspect the guest serial log'
     }

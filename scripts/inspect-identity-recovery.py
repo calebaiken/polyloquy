@@ -33,7 +33,7 @@ def binding(db):
     return json.loads(rows[0][0])["identity"]
 
 
-def inspect(args, stack):
+def trusted_laboratory(args):
     lab = args.lab.absolute()
     require(os.name == "nt" and lab == lab.resolve(strict=True) and lab.parent == LOCAL
             and re.fullmatch("keycloak-postgres-runtime-[0-9a-f-]{36}", lab.name))
@@ -47,26 +47,30 @@ def inspect(args, stack):
             and group["fastStop"] == 0 and receipt["restoredRealmRowsAfterCleanup"] == 0
             and receipt["postgresCleanup"]["realmRows"] == 0 and re.fullmatch("dr-[a-zA-Z0-9_-]{6}", group["folder"]))
     work = lab / group["folder"]
-    archive = work / "archive/agency-with-identity.cms"
+    return work, lab / binary, receipt
+
+
+def database(data, stack):
+    db = stack.enter_context(closing(sqlite3.connect(":memory:")))
+    require(data[:16] == b"SQLite format 3\x00" and data[18:20] in (b"\x01\x01", b"\x02\x02"))
+    # sqlite3_deserialize needs rollback-journal flags on a standalone WAL snapshot.
+    # This only changes a private memory copy after the original digest check.
+    db.deserialize(data[:18] + b"\x01\x01" + data[20:])
+    db.execute("PRAGMA trusted_schema=OFF")
+    db.execute("PRAGMA query_only=ON")
+    require(db.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",))
+    return db
+
+
+def unpack(work, binary, stack, archive, expected_sha256):
     sealed = small(archive)
-    require(sha256(sealed).hexdigest() == args.archive_sha256)
+    require(sha256(sealed).hexdigest() == expected_sha256)
     openssl = Path(os.environ["ProgramFiles"]) / "Git/mingw64/bin/openssl.exe"
     plain = subprocess.run([openssl, "cms", "-decrypt", "-binary", "-inform", "DER",
                             "-recip", work / "test.crt", "-inkey", work / "test.key"],
                            capture_output=True, input=sealed, timeout=30, check=True).stdout
 
-    def database(data):
-        db = stack.enter_context(closing(sqlite3.connect(":memory:")))
-        require(data[:16] == b"SQLite format 3\x00" and data[18:20] in (b"\x01\x01", b"\x02\x02"))
-        # sqlite3_deserialize needs rollback-journal flags on a standalone WAL snapshot.
-        # This only changes a private memory copy after the original digest check.
-        db.deserialize(data[:18] + b"\x01\x01" + data[20:])
-        db.execute("PRAGMA trusted_schema=OFF")
-        db.execute("PRAGMA query_only=ON")
-        require(db.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",))
-        return db
-
-    bundle = database(plain)
+    bundle = database(plain, stack)
     require(bundle.execute("PRAGMA application_id").fetchone() == (0x50515732,))
     members = {}
     for seq, name, size, digest in bundle.execute(
@@ -78,11 +82,19 @@ def inspect(args, stack):
     require(list(members)[:2] == ["forum.sqlite", "keycloak.dump"] and len(members) == 3)
     dump = members["keycloak.dump"]
     require(dump.startswith(b"PGDMP"))
-    inventory = subprocess.run([lab / binary, "--list"], input=dump, capture_output=True,
+    inventory = subprocess.run([binary, "--list"], input=dump, capture_output=True,
                                timeout=30, check=True).stdout
     tables = ["realm", "user_entity", "credential", "client", "offline_client_session"]
     for name in tables:
         require(b" TABLE DATA public " + name.encode() + b" " in inventory)
+    return members, tables
+
+
+def inspect(args, stack):
+    work, binary, receipt = trusted_laboratory(args)
+    archive = work / "archive/agency-with-identity.cms"
+    members, tables = unpack(work, binary, stack, archive, args.archive_sha256)
+    dump = members["keycloak.dump"]
     file = list(members)[2]
     require(re.fullmatch(r"workspaces/[a-f0-9-]{36}/mock-result\.txt", file))
     require(members[file] == small(work / "agency" / file) == small(work / "restored" / file))
@@ -90,9 +102,9 @@ def inspect(args, stack):
     for folder in ("agency", "restored"):
         wal = work / folder / "forum.sqlite-wal"
         require(not wal.exists() or wal.stat().st_size == 0)
-    archived = database(members["forum.sqlite"])
-    source = database(small(work / "agency/forum.sqlite"))
-    restored = database(small(work / "restored/forum.sqlite"))
+    archived = database(members["forum.sqlite"], stack)
+    source = database(small(work / "agency/forum.sqlite"), stack)
+    restored = database(small(work / "restored/forum.sqlite"), stack)
     old, new = binding(source), binding(restored)
     require(binding(archived) == old and old["epoch"] != new["epoch"] and dict(old, epoch=new["epoch"]) == new)
     require(old["issuer"] == "https://127.0.0.1:18181/realms/" + receipt["realm"])
