@@ -50,10 +50,14 @@ if (child) {
 }
 
 console.error('Synthetic cancellation evidence retained in ' + directory);
+// Software CPU emulation can spend the default fixture budget loading Node.
+const fixtureMs = process.argv[2] === '--emulated' ? 75000 : 15000;
+const launched = Date.now();
 const worker = fork(new URL(import.meta.url), ['--fixture', directory], {
-  windowsHide: true, execArgv: ['--max-old-space-size=128'], timeout: 15000,
+  windowsHide: true, execArgv: ['--max-old-space-size=128'], timeout: fixtureMs,
 });
-const [exitCode] = await once(worker, 'exit');
+const [exitCode, signal] = await once(worker, 'exit');
+console.error(JSON.stringify({ fixtureMs, elapsedMs: Date.now() - launched, exitCode, signal }));
 assert.equal(exitCode, 73, 'Child did not reach the cancellation boundary');
 const { input, thread } = JSON.parse(readFileSync(inputPath, 'utf8'));
 const db = new DatabaseSync(dbPath, { readOnly: true });

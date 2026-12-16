@@ -30,17 +30,21 @@ async function start() {
   for (const key of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR']) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  const launched = Date.now();
   child = spawn(process.execPath, ['--max-old-space-size=128', 'dist/server/main.js'], {
     env, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
   });
   exited = once(child, 'exit');
-  const timeout = AbortSignal.timeout(15000);
+  // Only the launch wait changes on an emulated CPU. Keep the API deadlines.
+  const launchMs = process.argv[2] === '--emulated' ? 75000 : 15000;
+  const timeout = AbortSignal.timeout(launchMs);
   const [message] = await Promise.race([
     once(child.stdout, 'data', { signal: timeout }),
     exited.then(() => { throw new Error('Server exited before readiness'); }),
   ]);
   assert.equal(String(message).trim(), 'Polyloquy: ' + origin + ' (local only)');
   assert.equal(readFileSync(dbPath + '.lock', 'utf8'), String(child.pid));
+  console.error(JSON.stringify({ launchMs, elapsedMs: Date.now() - launched }));
   pids.push(child.pid);
   assert.equal((await api('/health')).scheduler, true);
 }

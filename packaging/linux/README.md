@@ -1,6 +1,6 @@
 # Polyloquy Linux agency package
 
-This package installs one supervised Polyloquy agency for validation on an isolated Linux host with systemd. Node listens on `127.0.0.1:4317`. The unit requires OIDC with a previously configured, trusted HTTPS issuer and a bound owner. Linux installation, service supervision, backup recovery, and lifecycle acceptance require a run on that host. Network ingress, Keycloak and PostgreSQL provisioning, and installed client acceptance are separate work.
+This package installs one supervised Polyloquy agency for validation on an isolated Linux host with systemd. Node listens on `127.0.0.1:4317`. The unit requires OIDC with a previously configured, trusted HTTPS issuer and a bound owner. See the [isolated Debian run](../../docs/ALPHA_PROGRESS.md#linux-service-rehearsal-2026-12-16) for tested releases, deployment scope and recovery evidence. Network ingress, Keycloak and PostgreSQL provisioning, and installed client acceptance are separate work.
 
 On earlier releases, a command invoked through a directory symlink could return success without running. Resolve the release first with `release=$(readlink -e -- /opt/polyloquy/current)` and use its absolute path for backup, setup export and HTTPS checks. Reject empty output. Before relying on a capture, verify the archive exists and independently compare its SHA-256 with the JSON receipt. For a restore, confirm the staged database and check both the original and replacement epochs before cutover.
 
@@ -124,9 +124,10 @@ For an isolated agency with a dedicated local PostgreSQL 18 identity database, t
 Use [the encrypted backup command](../../docs/ENCRYPTED_AGENCY_BACKUP.md). A live copy of `forum.sqlite` can omit WAL commits. Use a trusted recipient certificate and operator-owned encrypted scratch space outside all service or agent workspaces. Give the capture operator read access to the database and SQLite sidecars, and write access only to the separate scratch and destination parents. For a live capture run as the dedicated agency account where needed for SQLite ownership. Retain the ciphertext, SHA-256, agency ID, source epoch and certificate fingerprint in trusted storage. Keep the private key offline and outside the service account's access.
 
 ```sh
-/usr/bin/node /opt/polyloquy/current/dist/server/agency-backup.js \
+release=$(readlink -e -- /opt/polyloquy/current) || exit 1
+/usr/bin/node "$release/dist/server/agency-backup.js" \
   capture "$DATA_DIR" "$SCRATCH_DIR" "$RECIPIENT_CERT" "$NEW_BACKUP_DIR"
-/usr/bin/node /opt/polyloquy/current/dist/server/agency-backup.js \
+/usr/bin/node "$release/dist/server/agency-backup.js" \
   restore "$ARCHIVE" "$ARCHIVE_SHA256" "$RECIPIENT_CERT" "$OFFLINE_KEY" \
   "$AGENCY_ID" "$SOURCE_EPOCH" "$NEW_DATA_DIR"
 ```
@@ -143,6 +144,8 @@ Before cutover, verify the restore receipt and the new epoch, confirm old local 
 2. Stop the service and verify it has released SQLite. Change the root-owned `current` symlink to the already staged release using a new symlink followed by a same-directory rename. Keep the previous release and configuration for inspection. Keep unit changes explicit and repeat `systemd-analyze verify` and `daemon-reload` if the installed unit changes.
 3. Start and repeat the listener, authentication, persisted history and interrupted work checks before reissuing work. Record the reached schema and any migrations. A failed upgrade may already have migrated the database. Roll a release back against existing data only if compatibility was verified. Otherwise use the verified pre-upgrade backup and the documented new-epoch restore process before restarting, with matching IdP and workspace recovery. Never run two binaries against the same production state.
 
-## Linux acceptance still to run
+## Linux verification and remaining acceptance
 
-On an authorized isolated host, retain the exact package digest and the outputs from unit verification, cold start, authorized health check, real SIGTERM and stop, restart after a forced failure, reboot, interrupted work recovery, staged upgrade, rollback and encrypted backup/restore. Verify one process and one SQLite owner, unchanged loopback binding, old-grant refusal, fresh re-pairing and no extra inference from the original request key. Record resource ceilings from that host rather than inferring them from this Windows machine. Authenticated private HTTPS, real owner recovery and installed cross-device convergence have their own acceptance checks.
+Follow the [disposable systemd rehearsal](../../scripts/linux-rehearsal/README.md) to run two pinned releases without a network adapter. The December 2026 run used an isolated HTTPS test issuer. The service checks included cold start, rejection of anonymous users and a second database owner, client-independent completion, clean stop, forced restart, rollback, reboot and live encrypted SQLite backup. The host independently compared the stopped databases and encrypted archive after recovery. An older candidate failed to create the backup through the release symlink. Use the corrected release identified in the [evidence ledger](../../docs/ALPHA_PROGRESS.md#linux-service-rehearsal-2026-12-16).
+
+Repeat the deployment with a real Keycloak issuer and PostgreSQL, private HTTPS, enrollment and recovery from installed clients. Verify workspace and identity recovery together, including provider session invalidation, before relying on the service for remote use. Measure memory, disk and CPU limits for the actual workload. A synthetic test on an emulated guest does not establish production capacity.
