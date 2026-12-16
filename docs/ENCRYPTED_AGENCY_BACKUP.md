@@ -4,6 +4,8 @@ To include Keycloak on local PostgreSQL, use [the identity recovery procedure](#
 
 The operator can capture a bound agency while its server is running. SQLite's online backup includes committed WAL transactions. The capture command encrypts the snapshot for an operator-selected RSA certificate using OpenSSL CMS with AES-256-GCM and RSA-OAEP with SHA-256. Keep the private decryption key offline. [SQLite online backup](https://www.sqlite.org/backup.html) · [OpenSSL CMS](https://docs.openssl.org/3.5/man1/openssl-cms/)
 
+On earlier releases, a command invoked through a directory symlink could return success without running. Resolve the release first with `release=$(readlink -e -- /opt/polyloquy/current)` and use its absolute path for backup, setup export and HTTPS checks. Reject empty output. Before relying on a capture, verify the archive exists and independently compare its SHA-256 with the JSON receipt. For a restore, confirm the staged database and check both the original and replacement epochs before cutover.
+
 ## Capture
 
 Build the server with `npm run build`. Install OpenSSL 3 with CMS support. On Windows the command can use the OpenSSL executable supplied with Git for Windows. To select a specific installation, set `POLYLOQUY_OPENSSL` to its absolute executable path.

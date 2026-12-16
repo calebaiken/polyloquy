@@ -6,7 +6,6 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
-import { pathToFileURL } from 'node:url';
 import { protectNewOperatorDirectory } from './enrollment-vault.js';
 import { inspectBoundSnapshot, inspectEpochResetTarget, resetSecurityEpoch } from './security.js';
 import { Store } from './storage.js';
@@ -268,7 +267,7 @@ export async function restoreAgency(archive: string, digest: string, certificate
   } catch (error) { return abortStages(error, destination); }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (import.meta.main) {
   try {
     const [mode, ...args] = process.argv.slice(2);
     let receipt;

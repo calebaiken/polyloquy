@@ -2,6 +2,8 @@
 
 This package installs one supervised Polyloquy agency for validation on an isolated Linux host with systemd. Node listens on `127.0.0.1:4317`. The unit requires OIDC with a previously configured, trusted HTTPS issuer and a bound owner. Linux installation, service supervision, backup recovery, and lifecycle acceptance require a run on that host. Network ingress, Keycloak and PostgreSQL provisioning, and installed client acceptance are separate work.
 
+On earlier releases, a command invoked through a directory symlink could return success without running. Resolve the release first with `release=$(readlink -e -- /opt/polyloquy/current)` and use its absolute path for backup, setup export and HTTPS checks. Reject empty output. Before relying on a capture, verify the archive exists and independently compare its SHA-256 with the JSON receipt. For a restore, confirm the staged database and check both the original and replacement epochs before cutover.
+
 ## Build and verify the release
 
 Use a clean checkout of the exact private-repository revision to release, Node 24 within the range in `package.json`, npm 11, and Python 3.12 or newer. Install the locked development dependencies in that checkout. Use an existing output directory outside the checkout.

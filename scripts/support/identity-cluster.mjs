@@ -9,7 +9,6 @@ import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, 
 import { createServer } from 'node:net';
 import { basename, dirname, join, resolve, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
 
 const host = '127.0.0.1';
 const source = 'polyloquy_identity_lab', target = 'polyloquy_recovered_lab';
@@ -43,7 +42,7 @@ function verifyRuntime(root) {
   return digest(JSON.stringify(generated.map(k => [k, updated[k]])));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   assert.equal(process.argv[2], '--measure');
   console.log(verifyRuntime(resolve(process.argv[3])));
 }

@@ -3,7 +3,6 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {readFileSync,statSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
 import {z} from 'zod';
 
 const originField=z.string().max(1024);
@@ -88,7 +87,7 @@ export function exportNativeSetup(databasePath,raw,{testLoopback=false}={}){
  }finally{if(db.isTransaction)db.exec('ROLLBACK');db.close();}
 }
 
-if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
+if (import.meta.main) {
  try{
   if(process.argv.length!==3||statSync(process.argv[2]).size>65536)throw Error('Bounded local JSON input required');
   const raw=JSON.parse(readFileSync(process.argv[2],'utf8'));

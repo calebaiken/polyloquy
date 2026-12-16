@@ -2,7 +2,6 @@ import { createPublicKey } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { Agent, request } from 'node:https';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 const maxSetup = 4096;
 const maxResponse = 65536;
@@ -225,7 +224,7 @@ async function cli() {
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (import.meta.main) {
   const result = await cli();
   process.stdout.write(JSON.stringify(result) + '\n');
   process.exitCode = result.status === 'PASS' ? 0 : 1;
