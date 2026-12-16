@@ -39,7 +39,8 @@ function inspect(dbPath) {
 }
 
 function openClient(env, setup, device, certificate) {
-  const child = spawn(dart, [client], { env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  const packages = fileURLToPath(new URL('../clients/polyloquy/.dart_tool/package_config.json', import.meta.url));
+  const child = spawn(dart, ['--packages=' + packages, client], { env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
   const exited = once(child, 'exit');
   const output = createInterface({ input: child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]();
   const exchange = async data => {
@@ -61,6 +62,7 @@ function openClient(env, setup, device, certificate) {
     },
     request: (path, body, method = body ? 'POST' : 'GET') => run({ action: 'request', path: '/api' + path, body, method }),
     snapshot: (room, thread) => run({ action: 'snapshot', room, thread }),
+    large: (room, thread) => run({ action: 'large', room, thread }),
     event: (room, after, hold) => run({ action: 'event', room, after, hold }),
     continuation: () => run({ action: 'continuation' }),
     denied: () => exchange({ action: 'session' }),
@@ -228,4 +230,45 @@ async function exercise({ root, env, source, certificate, enroll, start, stop, i
   }
 }
 
-console.log(JSON.stringify(await withTestAgency(exercise)));
+// Keep the large-read fixture independent from the reconnect and usage ledger.
+async function largeRead({root, env, source, certificate, enroll, start, issuerCert, introspections}) {
+  const device = await enroll(source);
+  const db = join(source, 'forum.sqlite');
+  const { Store } = await import(pathToFileURL(resolve('dist/server/storage.js')).href);
+  const room = randomUUID(), thread = randomUUID(), createdAt = new Date().toISOString();
+  const store = new Store(db);
+  try {
+    store.put('rooms', {id: room, name: 'History', context: '', createdAt});
+    store.put('threads', {id: thread, roomId: room, title: 'Archive', createdAt});
+    store.tx(() => {
+      for (let i = 0; i < 80; i++) {
+        store.put('messages', {id: randomUUID(), roomId: room, threadId: thread, createdAt,
+          origin: 'user', kind: 'message', status: 'complete', references: [],
+          content: String.fromCharCode(0x4e00 + i).repeat(20000)});
+      }
+    });
+  } finally { store.close(); }
+  const backend = new URL(await start(source));
+  const cert = readFileSync(certificate('agency').cert, 'utf8');
+  const { origin, close } = await startTestProxy({root, env, nginx, backend, ca: [cert, readFileSync(issuerCert)]});
+  let reader;
+  try {
+    const binding = exportNativeSetup(db, {origin, deviceId: device.id, platform: 'windows',
+      redirectUri: 'http://' + host + ':48001/callback'});
+    reader = openClient(env, binding, device, cert);
+    await reader.login();
+    const before = introspections();
+    const read = await reader.large(room, thread);
+    assert.deepEqual(read, {view: 'native-v1', messages: 80, intact: true});
+    const checks = introspections() - before;
+    assert.equal(checks, 2, 'Each of the two authenticated GETs needs its own active token check');
+    await reader.close();
+    return { ...read, introspections: checks };
+  } finally {
+    if (reader) await reader.abort();
+    await close();
+  }
+}
+
+const multipart = await withTestAgency(largeRead);
+console.log(JSON.stringify({...await withTestAgency(exercise), multipart}));

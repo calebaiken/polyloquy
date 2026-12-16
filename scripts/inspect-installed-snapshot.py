@@ -13,7 +13,7 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def inspect(root, msi, completed_id, paused_id):
+def inspect(root, msi, completed_id, paused_id, multipart=False):
     def load(name):
         return json.loads((root / name).read_text(encoding="utf-8-sig"))
 
@@ -29,15 +29,34 @@ def inspect(root, msi, completed_id, paused_id):
     start, end = (datetime.fromisoformat(launch[key]).timestamp() * 1000
                   for key in ("startedUtc", "exitedUtc"))
     order = []
+    parts = []
     for request in observed["reads"]:
         if start <= request["time"] <= end:
             require(request["native"] is True, "Unexpected legacy read")
+            if request["scope"] == "archive":
+                parts.append(request)
             if not order or request["scope"] != order[-1]:
                 order.append(request["scope"])
     require(order == ["directory", "small", "archive", "small"], "Missing installed reads")
     sizes = ready["sizes"]
-    require(sizes == observed["sizes"] and 0 < sizes["small"] < sizes["archive"]
-            < 4 * 1024**2 < sizes["legacy"], "Snapshot size regression")
+    limit = 4 * 1024**2
+    total = sizes["archive"]
+    require(sizes == observed["sizes"] and 0 < sizes["small"] < min(total, 16384)
+            and sizes["legacy"] > limit, "Snapshot size regression")
+    require(ready.get("multipart", False) is multipart, "Unexpected test mode")
+    if multipart:
+        require(limit < total < 2 * limit and len(parts) % 2 == 0, "Incomplete archive transfer")
+        tag = ready["archiveTag"]
+        require(len(tag) == 66 and tag[0] == tag[-1] == '"', "Invalid archive tag")
+        for i, item in enumerate(parts):
+            offset = (i % 2) * limit
+            last = min(total, offset + limit) - 1
+            require(item["status"] == 206 and item["etag"] == tag
+                    and item.get("match") == (tag if offset else None)
+                    and item["range"] == f"bytes={offset}-{offset + limit - 1}"
+                    and item["contentRange"] == f"bytes {offset}-{last}/{total}", "Unexpected archive range")
+    else:
+        require(total < limit, "Oversized single response")
 
     path = (root / "forum.sqlite").resolve(strict=True)
     for suffix in (".lock", "-wal", "-journal"):
@@ -63,7 +82,8 @@ def inspect(root, msi, completed_id, paused_id):
         reports = [a for a in rows("artifacts") if a["runId"] == paused_id]
         require(len(reports) == 23, "Missing reports")
         for i, report in enumerate(reports):
-            require(report["name"] == f"Report {i + 1}" and report["content"] == chr(65 + i) * 96000,
+            expected = chr((0x4E00 if multipart else 65) + i) * 96000
+            require(report["name"] == f"Report {i + 1}" and report["content"] == expected,
                     "Report changed or truncated")
         approvals = rows("approvals")
         require(len(approvals) == 24 and all(a["runId"] == paused_id for a in approvals)
@@ -76,6 +96,7 @@ def inspect(root, msi, completed_id, paused_id):
                 and messages[1]["runId"] == completed_id and messages[1]["status"] == "complete"
                 and messages[0]["id"] in messages[1]["content"], "Unexpected reply history")
     return {"version": launch["registeredVersion"], "msi": digest, "readOrder": order,
+            "archiveBytes": total, "archiveReads": len(parts),
             "cursor": cursor, "reports": len(reports), "pending": 1, "invocations": 1}
 
 
@@ -85,5 +106,6 @@ if __name__ == "__main__":
     parser.add_argument("msi", type=Path)
     parser.add_argument("completed_id")
     parser.add_argument("paused_id")
+    parser.add_argument("--multipart", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(inspect(args.directory, args.msi, args.completed_id, args.paused_id)))
+    print(json.dumps(inspect(args.directory, args.msi, args.completed_id, args.paused_id, args.multipart)))

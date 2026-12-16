@@ -2,7 +2,9 @@
 
 Updated 2026-12-15 (America/New_York).
 
-[Windows 0.1.17](../packaging/windows/README.md#0117-windows-package-verification) passed fresh installation and upgrade from 0.1.16. The installed client opened a discussion beside 23 archived reports and returned to the same reply with no additional invocation. The [sync change](ALPHA_PROGRESS.md#native-snapshots-for-large-workspaces-2026-12-15) requires the updated server for smaller responses. The MSI is unsigned. A single oversized discussion still needs pagination.
+[Bounded discussion reads](ALPHA_PROGRESS.md#bounded-discussion-reads-2026-12-15) allow the 0.1.18 client to read complete native snapshots up to 16 MiB. Update the agency and proxy first. The Windows HTTPS fixture checked both parts independently with a synthetic issuer. Installed browser login, iPhone acceptance and independent Linux deployment and recovery remain open.
+
+[Windows 0.1.17](../packaging/windows/README.md#0117-windows-package-verification) passed fresh installation and upgrade from 0.1.16. The installed client opened a discussion beside 23 archived reports and returned to the same reply with no additional invocation. The [sync change](ALPHA_PROGRESS.md#native-snapshots-for-large-workspaces-2026-12-15) requires the updated server for smaller responses. The MSI is unsigned.
 
 [Provider reply recovery](ALPHA_PROGRESS.md#atomic-provider-replies-and-restart-recovery-2026-12-15) now keeps incomplete tool batches and failed artifacts out of completed reply events. An interrupted write left one charge and zero approval events in the compiled inbox rehearsal. Startup retires orphaned tool requests from earlier versions while preserving valid reviews. No client design or tool capabilities changed.
 

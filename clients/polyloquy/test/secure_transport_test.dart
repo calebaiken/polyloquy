@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyloquy/agency_api.dart';
 import 'package:polyloquy/agency_pairing.dart';
@@ -41,6 +43,123 @@ AgencyPairing _pairing(int port) => AgencyPairing.parse(
   testLoopback: true,
 );
 Future<void> main() async {
+  test('multipart snapshot reauthorizes each GET and never publishes an incomplete or mixed generation', () async {
+    const size = AgencyApi.maxResponseBytes;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final auth = _Authorization(_pairing(server.port));
+    final api = AgencyApi.secure(auth);
+    final message = 'x' * (size - '{"padding":"'.length - 1) + '🪐';
+    final state = {
+      'padding': message, // UTF-8 code point crosses the part boundary.
+      'view': 'native-v1',
+      'eventCursor': 182,
+      'protocolVersion': 1,
+      for (final key in [
+        'rooms',
+        'models',
+        'threads',
+        'agents',
+        'messages',
+        'runs',
+        'jobs',
+        'usage',
+        'approvals',
+        'artifacts',
+      ])
+        key: [],
+    };
+    final bytes = utf8.encode(jsonEncode(state));
+    expect(bytes[size - 1], 0xf0);
+    final tag = '"${sha256.convert(bytes)}"';
+    final otherTag = '"${'0' * 64}"';
+    final tail = bytes.sublist(size);
+    var fault = '';
+    var requests = 0;
+    server.listen((req) async {
+      requests++;
+      expect(req.method, 'GET');
+      expect(req.headers.value('authorization'), 'Bearer synthetic-access');
+      expect(req.headers.value('x-polyloquy-agency'), auth.pairing.agencyId);
+      final first = req.headers.value('if-match') == null;
+      expect(
+        req.headers.value('range'),
+        first ? 'bytes=0-${size - 1}' : 'bytes=$size-${size * 2 - 1}',
+      );
+      final res = req.response;
+      res.headers.contentType = ContentType.json;
+      if (first && fault == 'end session') auth.context++;
+      if (!first) {
+        expect(req.headers.value('if-match'), tag);
+        if (fault == 'revoked' || fault == 'changed') {
+          res.statusCode = fault == 'revoked' ? 401 : 412;
+          res.write('{"error":"unavailable"}');
+          await res.close();
+          return;
+        }
+        if (fault == 'fallback') {
+          res.write('{"eventCursor":182}');
+          await res.close();
+          return;
+        }
+      }
+      final start = first ? 0 : size;
+      final length = fault == 'over budget' ? 4 * size + 1 : bytes.length;
+      final end = first ? size - 1 : length - 1;
+      res.statusCode = 206;
+      res.headers.set('etag', !first && fault == 'tag' ? otherTag : tag);
+      final from = !first && fault == 'overlap' ? 0 : start;
+      res.headers.set('content-range', 'bytes $from-$end/$length');
+      if (first) {
+        res.add(Uint8List.sublistView(bytes, 0, size));
+      } else if (fault == 'truncated') {
+        res.add(tail.sublist(0, tail.length - 1));
+      } else if (fault == 'corrupt') {
+        // A different, still valid JSON cursor with the original ETag.
+        final altered = Uint8List.fromList(tail);
+        final offset = ascii.decode(tail.sublist(3)).indexOf('182');
+        expect(offset, greaterThanOrEqualTo(0));
+        altered[3 + offset + 2] = '3'.codeUnitAt(0);
+        res.add(altered);
+      } else {
+        res.add(tail);
+      }
+      await res.close();
+    });
+    try {
+      Future<Json> read() => api.snapshot(nativeView: true);
+      expect((await read())['padding'] == message, isTrue);
+      expect(requests, 2);
+      expect(auth.calls, 2);
+      for (final problem in [
+        'tag',
+        'overlap',
+        'truncated',
+        'corrupt',
+        'fallback',
+        'changed',
+        'over budget',
+        'revoked',
+        'end session',
+      ]) {
+        fault = problem;
+        final before = requests;
+        await expectLater(
+          read(),
+          throwsA(isA<AgencyException>()),
+          reason: problem,
+        );
+        expect(
+          requests - before,
+          const {'over budget', 'end session'}.contains(problem) ? 1 : 2,
+          reason: problem,
+        );
+      }
+      expect(auth.rejected, [401]);
+    } finally {
+      api.close();
+      await server.close(force: true);
+    }
+  }, timeout: const Timeout(Duration(seconds: 60)));
   test('secure requests carry exact binding in headers and freeze mutable authorization to the original origin and generation', () async {
     var received = 0;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

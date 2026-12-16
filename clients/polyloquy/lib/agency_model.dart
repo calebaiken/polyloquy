@@ -874,8 +874,9 @@ class AgencyModel extends ChangeNotifier {
         _invalidateRunReview();
         connected = false;
         error = '$cause';
-        if (status == 406) _reloadAgain = false;
-        if (denied || status == 406) unawaited(_stopReadStream());
+        final manualRefresh = status == 406 || status == 413;
+        if (manualRefresh) _reloadAgain = false;
+        if (denied || manualRefresh) unawaited(_stopReadStream());
         if (denied) {
           // Access or scope changed. Drop prior readings before any further
           // navigation, then obtain a fresh directory through the same API.
@@ -894,7 +895,7 @@ class AgencyModel extends ChangeNotifier {
           snapshot = {};
           if (wasScoped) _reloadAgain = true;
         }
-        if (!_reloadAgain && status != 406) _scheduleReconnect();
+        if (!_reloadAgain && !manualRefresh) _scheduleReconnect();
       }
     } finally {
       refreshing = false;

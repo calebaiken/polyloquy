@@ -161,7 +161,7 @@ def package(output):
         if clean_revision() != revision:
             raise ValueError("Git revision changed during the build")
         release = {
-            "schema": 2,
+            "schema": 3,
             "revision": revision,
             "node": node_version,
             "npm": npm_version,

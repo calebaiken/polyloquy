@@ -12,6 +12,16 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Bounded discussion reads, 2026-12-15
+
+Opening the archive itself reproduced a 4 MiB client failure with 23 reports of 96,000 multibyte characters each. The same Flutter and compiled agency exercise now reads all reports, preserves the outstanding action and recovers the smaller discussion's draft. Reads never resubmit work.
+
+The 0.1.18 client asks for aligned 4 MiB byte ranges on the versioned native view. Responses that fit still use HTTP 200. Larger responses use HTTP 206 and a strong SHA-256 ETag over the complete JSON including its event cursor. Each subsequent request repeats authorization and sends the tag in `If-Match`. The client checks contiguous offsets, size, tag and digest before decoding a single UTF-8 document. A changed snapshot returns 412 and forces a fresh read. The app stops automatic retries on 413. Legacy requests remain supported. The transfer limit is 16 MiB. The server still serializes the selected snapshot once per request, including before rejecting oversized content. Longer histories will require pagination at the storage layer.
+
+A 9,226,613-byte server fixture returned 4,194,304, 4,194,304 and 838,005 bytes. The Dart suite covers split UTF-8, mixups, corruption, truncation and authorization loss. The original loopback nginx configuration stripped both request headers, reproducing a second failure through HTTPS. Schema 3 pins the configuration that forwards them. On Windows the corrected proxy, compiled server and Dart reader preserved all 80 messages with two independent synthetic issuer checks. The two-client restart exercise retained one invocation, one charge and one result. Local evidence lives under `docs/local/large-thread-1215/`. No public listener, system trust change or new tool authority was introduced.
+
+The TypeScript and web builds, strict Dart analysis, 168 Flutter tests and 304 Node tests passed. The first full Flutter run exposed a missing HTTP header implementation in the profile-editor test double. It now checks the native request headers. The original and corrected results are retained separately.
+
 ### Windows 0.1.17 release and installed snapshot verification, 2026-12-15
 
 The [unsigned MSI and verification procedure](../packaging/windows/README.md#0117-windows-package-verification) cover a standard-user fresh installation and upgrade from the pinned 0.1.16 package. Both passed the protected ticket, Inbox and lifecycle checks. The build recovered from nine incomplete release copies. Independent inspection verified every file in the embedded cabinet.

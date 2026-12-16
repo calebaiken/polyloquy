@@ -15,7 +15,10 @@ MANIFEST = "release.json"
 LOOPBACK_HTTPS = "packaging/linux/loopback-https.conf"
 # Keep this isolated listener bound to the reviewed configuration even when
 # a modified release includes a self-consistent inventory and checksum.
-LOOPBACK_HTTPS_SHA256 = "ababad371f5855cba8d50967200b6d1fdb52e8c73e89ac26b098bf3ff53f8f0d"
+LOOPBACK_HTTPS_SHA256 = {
+    2: "ababad371f5855cba8d50967200b6d1fdb52e8c73e89ac26b098bf3ff53f8f0d",
+    3: "cc43bbb36ee7939864a7e1f651ff66fcaaaaf78dfbe14f0b9e92665ec9462543",
+}
 REQUIRED_FILES = {
     "package.json",
     "package-lock.json",
@@ -141,11 +144,12 @@ def verify_lock(package, lock):
 def verify_manifest(manifest, revision, actual):
     if set(manifest) != {"schema", "revision", "node", "npm", "python", "zlib", "files"}:
         raise VerificationError("Unexpected release manifest schema")
-    if type(manifest["schema"]) is not int or manifest["schema"] not in (1, 2) or manifest["revision"] != revision:
+    if type(manifest["schema"]) is not int or manifest["schema"] not in (1, 2, 3) or manifest["revision"] != revision:
         raise VerificationError("Archive name and release revision disagree")
-    if (LOOPBACK_HTTPS in actual) != (manifest["schema"] == 2):
+    expected_proxy = LOOPBACK_HTTPS_SHA256.get(manifest["schema"])
+    if (LOOPBACK_HTTPS in actual) != (expected_proxy is not None):
         raise VerificationError("Loopback HTTPS configuration disagrees with release schema")
-    if manifest["schema"] == 2 and actual[LOOPBACK_HTTPS]["sha256"] != LOOPBACK_HTTPS_SHA256:
+    if expected_proxy is not None and actual[LOOPBACK_HTTPS]["sha256"] != expected_proxy:
         raise VerificationError("Unexpected loopback HTTPS configuration")
     for field, prefix in (("node", "v"), ("npm", ""), ("python", "")):
         value = manifest[field]

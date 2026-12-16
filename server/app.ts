@@ -8,6 +8,7 @@ import { z, ZodError } from 'zod';
 import { SYNC_PROTOCOL_VERSION } from '../shared/types.js';
 import type { Agent, Approval, Artifact, AuditEvent, Message, ReplayPage, Room, Run, Thread, UsageRecord } from '../shared/types.js';
 import { DomainError, Store } from './storage.js';
+import { nativePart, nativeRange } from './native-snapshot.js';
 import { Registry } from './registry.js';
 import { Engine } from './orchestration.js';
 import { ToolBroker } from './tools.js';
@@ -194,7 +195,7 @@ export async function createApp(options:AppOptions={}) {
     const principal=principals.get(req);if(!security||!principal)throw new DomainError(404,'Device security not configured');security.requireRecentMfa(principal);return security.revoke(id,principal);
   });
   app.get('/api/health',async()=>({ok:true,storage:'sqlite-wal',scheduler:schedulerState==='running'}));
-  app.get('/api/state',async req=>{
+  app.get('/api/state',async (req,reply)=>{
     const q = z.object({
       roomId: z.string().optional(), threadId: z.string().optional(),
       protocolVersion: syncProtocolQuery, view: z.string().optional(),
@@ -205,8 +206,11 @@ export async function createApp(options:AppOptions={}) {
     if (q.view !== undefined && (q.view !== 'native-v1' || !q.protocolVersion)) {
       throw new DomainError(406, 'Unsupported snapshot view');
     }
+    const range = req.headers.range;
+    const ifMatch = req.headers['if-match'];
+    const start = q.view && range !== undefined ? nativeRange(range, ifMatch) : undefined;
     const scope=q.roomId?{roomId:q.roomId}:undefined;
-    return {
+    const snapshot = {
       protocolVersion: SYNC_PROTOCOL_VERSION, newestMailboxFirst: true, mockRunPreconditions: true,
       rooms: store.list<Room>('rooms'), models: models(),
       agents: scope ? store.list<Agent>('agents', scope) : [],
@@ -222,6 +226,7 @@ export async function createApp(options:AppOptions={}) {
       }),
       eventCursor: store.cursor(),
     };
+    return start === undefined ? snapshot : nativePart(reply, snapshot, start, ifMatch);
   });
   app.post('/api/rooms',async(req,reply)=>{
     const input=z.object({name:z.string().trim().min(1).max(120),context:z.string().max(20000).default('')}).strict().parse(req.body);

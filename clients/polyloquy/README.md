@@ -12,7 +12,9 @@ While the app is offline, use the workspace and discussion pickers to return to 
 
 ## Server compatibility
 
-For 0.1.17, update the agency server first. The app requests the versioned `native-v1` snapshot to load reports and pending actions for the selected discussion while keeping room activity available. Older servers that ignore the view return full room data, which can exceed the 4 MiB response limit. A single discussion that exceeds the limit still requires a smaller selection. Reads never retry a submission.
+For 0.1.18, update the agency server and its HTTPS proxy first. The app requests the `native-v1` view for the selected discussion and keeps the room activity list available. Reads up to 4 MiB use one response. Larger reads use up to four 4 MiB byte ranges. The client checks the complete SHA-256 digest before showing messages, reports or pending actions. A write during the transfer invalidates the partial copy. No submission is retried.
+
+If the discussion exceeds 16 MiB including metadata, choose a smaller discussion. A server or proxy that ignores ranges still has the original 4 MiB client limit. Older servers that ignore the view may also include the entire room.
 
 ## Starting a discussion
 

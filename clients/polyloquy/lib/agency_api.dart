@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart' show sha256;
 
 import 'agency_pairing.dart' show isAgencyUuid;
 import 'native_enrollment.dart' show hasBindingJsonType;
@@ -74,6 +77,65 @@ class AgencyException implements Exception {
   const AgencyException(this.message, [this.status]);
   @override
   String toString() => message;
+}
+
+// A transfer belongs to one snapshot() call. Nothing is published until all
+// bytes have been received, checked together and decoded as a single document.
+class _SnapshotRead {
+  static const _part = AgencyApi.maxResponseBytes;
+  static const _invalid = AgencyException('Invalid snapshot range');
+  static final _tag = RegExp(r'^"[a-f0-9]{64}"$');
+  static final _range = RegExp(r'^bytes (\d{1,8})-(\d{1,8})/(\d{1,8})$');
+  final _bytes = BytesBuilder(copy: false);
+  String? _etag;
+  int? _total;
+  bool get multipart => _etag != null;
+  bool get needsMore => _bytes.isNotEmpty;
+
+  void prepare(HttpHeaders headers) {
+    final start = _bytes.length;
+    headers.set(HttpHeaders.rangeHeader, 'bytes=$start-${start + _part - 1}');
+    headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    if (_etag != null) headers.set(HttpHeaders.ifMatchHeader, _etag!);
+  }
+
+  Uint8List? receive(HttpClientResponse response, Uint8List body) {
+    final headers = response.headers;
+    final range = headers.value(HttpHeaders.contentRangeHeader);
+    if (response.statusCode == HttpStatus.ok && !multipart && range == null) {
+      // Older servers ignore Range. The ordinary response cap still applies.
+      return body;
+    }
+    final match = _range.firstMatch(range ?? '');
+    final tag = headers.value(HttpHeaders.etagHeader);
+    if (response.statusCode != HttpStatus.partialContent ||
+        match == null ||
+        tag == null ||
+        !_tag.hasMatch(tag) ||
+        !hasBindingJsonType(headers) ||
+        (headers.value(HttpHeaders.contentEncodingHeader) ?? 'identity') !=
+            'identity') {
+      throw _invalid;
+    }
+    final total = int.parse(match[3]!);
+    final start = _bytes.length;
+    final end = start + body.length;
+    if (total <= _part ||
+        total > 4 * _part ||
+        int.parse(match[1]!) != start ||
+        int.parse(match[2]!) != end - 1 ||
+        end != (start + _part).clamp(0, total) ||
+        (_etag != null && (tag != _etag || total != _total))) {
+      throw _invalid;
+    }
+    _etag = tag;
+    _total = total;
+    _bytes.add(body);
+    if (end < total) return null;
+    final all = _bytes.takeBytes();
+    if ('"${sha256.convert(all)}"' != tag) throw _invalid;
+    return all;
+  }
 }
 
 /// Development transport stays loopback-only; secure connections require the
@@ -236,6 +298,7 @@ class AgencyApi {
     Json? body,
     int? strictJsonBytes,
     int expectedSuccess = 200,
+    _SnapshotRead? snapshotRead,
     void Function()? assertReviewCurrent,
   }) async {
     if (_closed) throw const AgencyException('Connection closed');
@@ -274,6 +337,7 @@ class AgencyApi {
         rethrow;
       }
       stamp?.headers.forEach(pending.headers.set);
+      snapshotRead?.prepare(pending.headers);
       if (body != null) {
         pending.headers.contentType = ContentType.json;
         pending.add(utf8.encode(jsonEncode(body)));
@@ -315,7 +379,7 @@ class AgencyApi {
           response.statusCode,
         );
       }
-      final chunks = <int>[];
+      final chunks = BytesBuilder(copy: false);
       await for (final chunk in response.timeout(const Duration(seconds: 15))) {
         stamp?.assertCurrent();
         if (chunks.length + chunk.length >
@@ -325,11 +389,21 @@ class AgencyApi {
             'Response exceeds the prototype cache limit. Refresh a smaller discussion.',
           );
         }
-        chunks.addAll(chunk);
+        chunks.add(chunk);
+      }
+      stamp?.assertCurrent();
+      Uint8List? bytes = chunks.takeBytes();
+      if (snapshotRead != null &&
+          response.statusCode >= 200 &&
+          response.statusCode < 300) {
+        bytes = snapshotRead.receive(response, bytes);
+        if (bytes == null) return null;
+      } else if (response.statusCode == HttpStatus.partialContent) {
+        throw const AgencyException('Unexpected partial response');
       }
       final dynamic result;
       try {
-        final text = utf8.decode(chunks);
+        final text = utf8.decode(bytes);
         result = strictJsonBytes == null
             ? jsonDecode(text)
             : _decodeUniqueJson(text);
@@ -414,7 +488,21 @@ class AgencyApi {
         if (threadId.isNotEmpty) 'threadId': threadId,
       },
     ).query;
-    final result = await request('/api/state?$query');
+    final read = nativeView ? _SnapshotRead() : null;
+    dynamic result;
+    do {
+      // Each GET rechecks the live grant and the original authorization context.
+      result = await _request(
+        '/api/state?$query',
+        method: 'GET',
+        snapshotRead: read,
+      );
+    } while (read != null && read.needsMore && result == null);
+    if (read != null &&
+        read.multipart &&
+        (result is! Json || result['view'] != _nativeSnapshotView)) {
+      throw _unsupportedSyncVersion;
+    }
     if (result is! Map<String, dynamic> ||
         result['eventCursor'] is! int ||
         (result['eventCursor'] as int) < 0) {
@@ -596,7 +684,8 @@ class AgencyApi {
       }
       final versions = response.headers[_syncVersionHeader];
       if (versions != null &&
-          (versions.length != 1 || versions.single != '$_syncProtocolVersion')) {
+          (versions.length != 1 ||
+              versions.single != '$_syncProtocolVersion')) {
         pending.abort();
         throw _unsupportedSyncVersion;
       }

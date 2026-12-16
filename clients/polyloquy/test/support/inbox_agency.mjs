@@ -69,7 +69,8 @@ async function run() {
       // Use the real broker, with no file operations or model invocation.
       for (let i = 0; i < 23; i++) {
         const action = api.broker.request(run, 'artifact.create', {
-          name: 'Report ' + i, content: String.fromCharCode(65 + i).repeat(96000),
+          // Three UTF-8 bytes per character. Even the selected thread now exceeds 4 MiB.
+          name: 'Report ' + i, content: String.fromCharCode(0x4e00 + i).repeat(96000),
         });
         assert.equal(api.broker.decide(action.id, 'approve').state, 'executed');
       }

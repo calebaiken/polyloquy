@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -75,6 +75,74 @@ test('native-v1 keeps room activity and scopes execution details without changin
     await app.close();
     assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep + 'polyloquy-view-'));
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('native byte ranges bind all parts to one snapshot, enforce bounds and preserve old readers', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'polyloquy-ranges-'));
+  const {app, store, engine, broker} = await createApp({dbPath: ':memory:', workspaceRoot: root, startScheduler: false});
+  try {
+    const createdAt = new Date().toISOString(), roomId = randomUUID(), threadId = randomUUID();
+    store.put('rooms', {id: roomId, name: 'Lab', context: '', createdAt});
+    store.put('threads', {id: threadId, roomId, title: 'Review', createdAt});
+    const run = engine.create(threadId, {prompt: 'Inspect', mode: 'manual', requestKey: randomUUID(),
+      participants: [{modelId: 'mock-alpha', label: 'Reviewer', role: 'Test'}]}, false);
+    engine.control(run.id, 'pause');
+    const pending = broker.request(run, 'artifact.create', {name: 'Pending', content: 'Wait for approval'});
+    const url = '/api/state?protocolVersion=1&view=native-v1&roomId=' + roomId + '&threadId=' + threadId;
+    const size = 4 * 1024 * 1024;
+    const part = (index: number, tag?: string) => app.inject({url, headers: {
+      range: 'bytes=' + (index * size) + '-' + ((index + 1) * size - 1),
+      ...(tag ? {'if-match': tag} : {}),
+    }});
+    const normal = await part(0);
+    assert.equal(normal.statusCode, 200);
+    assert.deepEqual(normal.json(), (await app.inject(url)).json());
+    assert.equal((await part(1)).statusCode, 400);
+    assert.equal((await part(1, '*')).statusCode, 400);
+    assert.equal((await part(4)).statusCode, 416);
+    for (const range of ['bytes=0-10', 'bytes=1-4194304', 'bytes=1-2,3-4', 'bytes=-1']) {
+      assert.equal((await app.inject({url, headers:{range}})).statusCode, 416);
+    }
+
+    const artifact = {id: randomUUID(), roomId, runId: run.id, name: 'Review', createdAt};
+    const add = () => store.put('artifacts', {...artifact, id: randomUUID(), content:'数'.repeat(96000)});
+    for (let i=0; i<32; i++) add();
+    const cursor = store.cursor();
+    const legacy = await app.inject(url);
+    assert.equal(legacy.statusCode, 200);
+    assert.equal(legacy.json().artifacts.length, 32);
+    const tag = '"' + createHash('sha256').update(legacy.rawPayload).digest('hex') + '"';
+    const parts: Buffer[] = [];
+    for (let i=0; i<3; i++) {
+      const response = await part(i, i ? tag : undefined);
+      assert.equal(response.statusCode, 206);
+      assert.equal(response.headers.etag, tag);
+      assert.equal(response.headers['cache-control'], 'no-store');
+      const end = Math.min(legacy.rawPayload.length, size * (i + 1));
+      assert.equal(response.headers['content-range'], 'bytes ' + i * size + '-' + (end - 1) + '/' + legacy.rawPayload.length);
+      assert.equal(response.rawPayload.length, end - i * size);
+      parts.push(response.rawPayload);
+    }
+    const combined = Buffer.concat(parts);
+    assert.ok(combined.equals(legacy.rawPayload));
+    assert.deepEqual(JSON.parse(combined.toString()).approvals, [pending]);
+    assert.equal((await part(3, tag)).statusCode, 416);
+    t.diagnostic(JSON.stringify({bytes: combined.length, parts: parts.map(b => b.length)}));
+    // A same-length edit without an event still invalidates the strong validator.
+    store.put('threads', {id: threadId, roomId, title: 'Change', createdAt});
+    assert.equal(store.cursor(), cursor);
+    assert.equal((await part(1, tag)).statusCode, 412);
+    for (let i=32; i<59; i++) add();
+    const tooLarge = await part(0);
+    assert.equal(tooLarge.statusCode, 413);
+    assert.ok(tooLarge.rawPayload.length < 200);
+    assert.equal(store.cursor(), cursor);
+    assert.equal(store.list('usage').length, 0);
+  } finally {
+    await app.close();
+    assert.ok(resolve(root).startsWith(resolve(tmpdir()) + sep + 'polyloquy-ranges-'));
+    rmSync(root, {recursive:true, force:true});
   }
 });
 

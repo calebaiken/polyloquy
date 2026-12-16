@@ -309,6 +309,15 @@ class _Headers extends Fake implements HttpHeaders {
   _Headers(this.contentType, {this.syncVersion});
 
   final String? syncVersion;
+  final _values = <String, String>{};
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    _values[name] = value.toString();
+  }
+
+  @override
+  String? value(String name) => this[name]?.single;
+
   @override
   ContentType? contentType;
   @override
@@ -319,7 +328,8 @@ class _Headers extends Fake implements HttpHeaders {
     if (name == 'x-polyloquy-sync-version' && syncVersion != null) {
       return [syncVersion!];
     }
-    return null;
+    final value = _values[name];
+    return value == null ? null : [value];
   }
 }
 
@@ -339,8 +349,14 @@ class _Request extends Fake implements HttpClientRequest {
   @override
   void add(List<int> data) => _bytes.addAll(data);
   @override
-  Future<HttpClientResponse> close() async =>
-      client.respond(method, uri, _bytes);
+  Future<HttpClientResponse> close() async {
+    if (uri.queryParameters['view'] == 'native-v1') {
+      expect(headers.value(HttpHeaders.rangeHeader), 'bytes=0-4194303');
+      expect(headers.value(HttpHeaders.acceptEncodingHeader), 'identity');
+    }
+    return client.respond(method, uri, _bytes);
+  }
+
   @override
   void abort([Object? exception, StackTrace? stackTrace]) {}
 }

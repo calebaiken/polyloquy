@@ -52,6 +52,21 @@ Future<Object?> command(AgencyApi api, _TestGrant grant, Json input) async {
       return value['deviceId'];
     case 'snapshot':
       return api.snapshot(roomId: input['room'], threadId: input['thread']);
+    case 'large':
+      final data = await api.snapshot(
+        roomId: input['room'],
+        threadId: input['thread'],
+        nativeView: true,
+      );
+      final messages = data['messages'] as List;
+      return {
+        'view': data['view'],
+        'messages': messages.length,
+        'intact': messages.asMap().entries.every(
+          (e) =>
+              e.value['content'] == String.fromCharCode(0x4e00 + e.key) * 20000,
+        ),
+      };
     case 'event':
       // A stream interrupted by an upstream close may end cleanly or with
       // an HTTP read error. A separate session check must prove revocation.

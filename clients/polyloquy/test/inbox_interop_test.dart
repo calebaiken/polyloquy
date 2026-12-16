@@ -185,7 +185,7 @@ void main() {
           expect(a.runArtifacts[i]['name'], 'Report $i');
           expect(
             a.runArtifacts[i]['content'],
-            String.fromCharCode(65 + i) * 96000,
+            String.fromCharCode(0x4e00 + i) * 96000,
           );
         }
         expect(b.runArtifacts, isEmpty);

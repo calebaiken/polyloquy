@@ -1,13 +1,16 @@
 // Local Windows release exercise. Only the installer verifier owns the client.
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 assert.equal(process.platform, 'win32');
 const [directory, ...extra] = process.argv.slice(2);
-assert.ok(directory && !extra.length, 'Supply a new evidence directory');
+const multipart = extra.length === 1 && extra[0] === '--multipart';
+assert.ok(directory && (!extra.length || multipart), 'Supply a new evidence directory and optional --multipart');
+const part = 4 * 1024 * 1024;
+const reportText = i => String.fromCharCode((multipart ? 0x4e00 : 65) + i).repeat(96000);
 for (const name of Object.keys(process.env)) {
   if (!/^(SystemRoot|WINDIR|TEMP|TMPDIR|TMP|PATH)$/i.test(name)) delete process.env[name];
 }
@@ -34,7 +37,7 @@ try {
   engine.control(old.id, 'pause');
   for (let i = 0; i < 23; i++) {
     const action = broker.request(old, 'artifact.create', {
-      name: 'Report ' + (i + 1), content: String.fromCharCode(65 + i).repeat(96000),
+      name: 'Report ' + (i + 1), content: reportText(i),
     });
     assert.equal(broker.decide(action.id, 'approve').state, 'executed');
   }
@@ -54,15 +57,21 @@ try {
     }
   });
   app.addHook('onResponse', async (req, reply) => {
-    if (req.routeOptions.url === '/api/state' && reply.statusCode === 200 && req.query.roomId === roomId) {
+    if (req.routeOptions.url === '/api/state' && req.query.roomId === roomId) {
       const scope = req.query.threadId === small ? 'small' : req.query.threadId === archive ? 'archive' : 'directory';
-      reads.push({time: Date.now(), scope, native: req.query.view === 'native-v1' && req.query.protocolVersion === '1'});
+      reads.push({time: Date.now(), scope, native: req.query.view === 'native-v1' && req.query.protocolVersion === '1',
+        status: reply.statusCode, range: req.headers.range, match: req.headers['if-match'],
+        contentRange: reply.getHeader('content-range'), etag: reply.getHeader('etag')});
     }
   });
   const path = '/api/state?protocolVersion=1&roomId=' + roomId + '&threadId=';
+  let archiveTag;
   const fetchState = async suffix => {
     const response = await app.inject(path + suffix);
     assert.equal(response.statusCode, 200);
+    if (suffix.startsWith(archive)) {
+      archiveTag = '"' + createHash('sha256').update(response.rawPayload).digest('hex') + '"';
+    }
     return response.rawPayload.length;
   };
   const sizes = {
@@ -70,10 +79,11 @@ try {
     small: await fetchState(small + '&view=native-v1'),
     archive: await fetchState(archive + '&view=native-v1'),
   };
-  assert.ok(sizes.legacy > 4194304 && sizes.small < 16384 && sizes.archive < 4194304);
+  assert.ok(sizes.legacy > part && sizes.small < 16384);
+  assert.ok(multipart ? sizes.archive > part && sizes.archive < 2 * part : sizes.archive < part);
   reads.length = 0; // Exclude in-process preparation from the installed-client evidence.
   await app.listen({host: '127.0.0.1', port: 4317});
-  save('ready.json', {pid: process.pid, sizes, roomId, small, archive, cursor, pending: pending.id});
+  save('ready.json', {pid: process.pid, sizes, roomId, small, archive, cursor, pending: pending.id, multipart, archiveTag});
   const until = Date.now() + 15 * 60 * 1000;
   while (!existsSync(result) && !existsSync(join(root, 'stop')) && Date.now() < until) await delay(300);
   assert.ok(existsSync(result), 'Missing installation result');
@@ -87,6 +97,18 @@ try {
   assert.equal(receipt.finalProductState, -1);
   assert.ok(during.every(r => r.native));
   assert.deepEqual(order, ['directory', 'small', 'archive', 'small']);
+  const parts = during.filter(r => r.scope === 'archive');
+  assert.ok(during.every(r => r.status === (multipart && r.scope === 'archive' ? 206 : 200)));
+  if (multipart) {
+    assert.equal(parts.length % 2, 0);
+    for (const [index, r] of parts.entries()) {
+      const start = (index % 2) * part;
+      assert.equal(r.range, `bytes=${start}-${start + part - 1}`);
+      assert.equal(r.match, start ? archiveTag : undefined);
+      assert.equal(r.etag, archiveTag);
+      assert.equal(r.contentRange, `bytes ${start}-${Math.min(start + part, sizes.archive) - 1}/${sizes.archive}`);
+    }
+  }
   assert.equal(store.cursor(), cursor);
   assert.equal(store.list('runs').length, 2);
   assert.equal(store.require('runs', current.id).invocations, 1);
@@ -96,7 +118,7 @@ try {
   const reports = store.list('artifacts', {runId: old.id});
   assert.equal(reports.length, 23);
   for (const [i, report] of reports.entries()) {
-    assert.equal(report.content, String.fromCharCode(65 + i).repeat(96000));
+    assert.equal(report.content, reportText(i));
   }
   save('verified.json', {sizes, order, reports: reports.length, cursor, pending: pending.id,
     invocations: 1, additionalInvocations: 0, msi: receipt.msiSha256});
