@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows 0.1.18 and release verification, 2026-12-15
+
+Client and server source `125fbd86f32e621550f4c70860203f235084079a` passed [Windows installation, upgrade and two-part discussion reads](../packaging/windows/README.md#0118-windows-package-verification). Build 19 is unsigned. The test compared the same saved reply before and after the archive visit. The agency recorded two archive reads and no additional work. A separate Python check matched the Activity IDs with the stopped database. Detailed receipts stay local in `../windows-018/` and `docs/local/large-thread-1215/`.
+
+Two clean server builds produced SHA-256 `e7f8d090ee97c296d1d14beb4cde749b78d259a8a0ef7fb028d3c06e5c2dab9c`, with 54 files and 75 locked production packages. Schema versions 1, 2 and 3 passed independent verification. Missing, changed and mismatched proxy configurations and a future schema were rejected. The local npm cache lacked a required dependency. Installation from the lockfile succeeded with lifecycle scripts disabled. The extracted server on Windows passed the loopback HTTPS run with 80 intact messages, two authorization checks, one invocation after restart and two matching readbacks. The revoked installation and the offline issuer both returned 401. No Linux service was installed.
+
+Next, exercise the installed Windows browser flow against a trusted private agency and real owner MFA. Use a signed iPhone build on a physical device for cross-device convergence and an independent Linux host for deployment, reboot and recovery. This Windows PC reports WSL is absent. Larger histories still need a storage-level solution above the 16 MiB transfer limit. UI changes remain on hold.
+
 ### Bounded discussion reads, 2026-12-15
 
 Opening the archive itself reproduced a 4 MiB client failure with 23 reports of 96,000 multibyte characters each. The same Flutter and compiled agency exercise now reads all reports, preserves the outstanding action and recovers the smaller discussion's draft. Reads never resubmit work.

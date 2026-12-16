@@ -2,7 +2,9 @@
 
 Updated 2026-12-15 (America/New_York).
 
-[Bounded discussion reads](ALPHA_PROGRESS.md#bounded-discussion-reads-2026-12-15) allow the 0.1.18 client to read complete native snapshots up to 16 MiB. Update the agency and proxy first. The Windows HTTPS fixture checked both parts independently with a synthetic issuer. Installed browser login, iPhone acceptance and independent Linux deployment and recovery remain open.
+[Windows 0.1.18](../packaging/windows/README.md#0118-windows-package-verification) passed fresh installation, upgrade from 0.1.17 and uninstall. The installed client listed all 23 reports in a 6.63 MB discussion and returned to the identical saved reply without another model call. The MSI is unsigned.
+
+[Bounded discussion reads](ALPHA_PROGRESS.md#bounded-discussion-reads-2026-12-15) allow the 0.1.18 client to read complete native snapshots up to 16 MiB. Update the agency and proxy first. The [extracted server](ALPHA_PROGRESS.md#windows-0118-and-release-verification-2026-12-15) checked authorization for both parts with a synthetic issuer on Windows. Installed browser login, iPhone acceptance and independent Linux deployment and recovery remain open.
 
 [Windows 0.1.17](../packaging/windows/README.md#0117-windows-package-verification) passed fresh installation and upgrade from 0.1.16. The installed client opened a discussion beside 23 archived reports and returned to the same reply with no additional invocation. The [sync change](ALPHA_PROGRESS.md#native-snapshots-for-large-workspaces-2026-12-15) requires the updated server for smaller responses. The MSI is unsigned.
 
