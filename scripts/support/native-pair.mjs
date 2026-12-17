@@ -73,7 +73,7 @@ function runner(config, fixture, devices) {
       return frame.value;
     }
     try {
-      proc.stdin.end(JSON.stringify({ id, phase, peer: device === devices[1],
+      proc.stdin.end(JSON.stringify({ id, phase, deviceId: device.id, peer: device === devices[1],
         setup: device.setup, issuerCert, cert: fixture.cert, enroll: config.enroll, invitation }) + '\n');
       if (first) {
         await expect('vacant');
@@ -172,6 +172,7 @@ async function exercise(config, fixture, devices, app, proxy, observations, enro
       const pending = record();
       invitation = invitationForPeer(handoff, pending, check);
       const setup = exportNativeSetup(dbPath, { origin: proxy.origin, enrollmentId: pending.id });
+      check(isDeepStrictEqual(setup, JSON.parse(handoff).setup), 'Owner setup differs from the agency export');
       check(setup.clientId === pending.clientId && pending.actorDeviceId === owner.id &&
         app.store.db.prepare('SELECT COUNT(*) AS n FROM security_devices').get().n === 1,
         'Premature device access');

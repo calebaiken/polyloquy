@@ -13,6 +13,7 @@ import 'package:polyloquy/credential_store.dart';
 import 'package:polyloquy/native_oidc.dart';
 import 'package:polyloquy/native_session.dart';
 import 'package:polyloquy/oidc_transport.dart';
+import 'package:polyloquy/owner_enrollment.dart';
 
 void check(bool ok) {
   if (!ok) throw StateError('Pair rehearsal failed');
@@ -46,46 +47,30 @@ Future<void> requireConsumed(AgencyApi api, String path, Json body) async {
   throw StateError('One-time enrollment action repeated');
 }
 
-Future<void> invite(NativeSession session, String id) async {
+Future<void> invite(NativeSession session, String deviceId) async {
+  final owner = OwnerEnrollment(session, deviceId);
   final api = AgencyApi.secure(session);
   try {
-    final ready = await api.request(
-      '/api/enrollments',
-      method: 'POST',
-      strictJsonBytes: 4096,
-      body: {
-        'requestKey': id,
-        'label': 'Second Windows lab',
-        'platform': 'windows',
-        'redirectUri': session.pairing.redirectUri.toString(),
-      },
-    ) as Json;
-    check(
-      isAgencyUuid(ready['id']) &&
-          ready['state'] == 'ready' &&
-          ready['deliveryAvailable'] == true,
+    final ready = await owner.create(
+      'Second Windows lab',
+      EnrollmentPlatform.windows,
     );
-    final path = '/api/enrollments/${ready['id']}/delivery';
-    final value = await api.request(
-      path,
-      method: 'POST',
-      body: {},
-      strictJsonBytes: 4096,
-    ) as Json;
-    check(
-      value['enrollmentId'] == ready['id'] &&
-          value['expiresAt'] == ready['expiresAt'],
-    );
-    await requireConsumed(api, path, {});
-    // The parent reads this private pipe. No arguments, log or setup file.
+    final setup = owner.setup(ready);
+    check(owner.canDeliver(ready));
+    final invitation = await owner.deliver(ready);
+    check(!owner.canDeliver(ready));
+    // The UI refuses a second delivery. Exercise the server guard directly.
+    await requireConsumed(api, '/api/enrollments/${ready.id}/delivery', {});
     await emit(
       'invitation',
       jsonEncode({
-        'enrollmentId': value['enrollmentId'],
-        'ticket': value['ticket'],
+        'setup': setup.toJson(),
+        'enrollmentId': invitation.id,
+        'ticket': invitation.ticket,
       }),
     );
   } finally {
+    owner.close();
     api.close();
   }
 }
@@ -189,9 +174,9 @@ Future<void> exercise(
       await model.createAgent('Observer');
     }
     await model.selectThread(model.list('threads').single['id'] as String);
-    check(
-      model.connected && model.mockAgents.values.single.label == 'Observer',
-    );
+    check(model.connected);
+    check(model.mockAgents.length == 1);
+    check(model.mockAgents.values.single.label == 'Observer');
     if (phase == 'prepare' || phase == 'submit') {
       check(
         model.draft.isEmpty &&
@@ -394,7 +379,7 @@ Future<void> run() async {
     check(session.signedIn && session.pairing.namespace == pairing.namespace);
     await exercise(session, vault, phase, draft);
     if (phase == 'prepare' && config['enroll'] == true) {
-      await invite(session, id);
+      await invite(session, config['deviceId'] as String);
     }
     if (phase == 'revoke') {
       await revokePeer(session);

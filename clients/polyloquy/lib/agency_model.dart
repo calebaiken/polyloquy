@@ -107,7 +107,15 @@ class AgencyModel extends ChangeNotifier {
   String roomId = '', threadId = '', error = '', notice = '';
   bool busy = false, connected = false, refreshing = false;
   int _generation = 0, _failures = 0;
-  bool _disposed = false, _reloadAgain = false;
+  bool _disposed = false;
+  Completer<void>? _queuedRefresh;
+
+  void _cancelQueuedRefresh() {
+    final queued = _queuedRefresh;
+    _queuedRefresh = null;
+    queued?.complete();
+  }
+
   // Invalidated on navigation, suspension, lost streams and failed reads,
   // even when a subsequent refresh returns to the same discussion.
   int _interactionEpoch = 0;
@@ -776,7 +784,7 @@ class AgencyModel extends ChangeNotifier {
     _api?.close();
     _api = null;
     _detachDiscussionCache();
-    _reloadAgain = false;
+    _cancelQueuedRefresh();
     _failures = 0;
     connected = false;
     roomId = '';
@@ -875,8 +883,9 @@ class AgencyModel extends ChangeNotifier {
     final api = _api;
     if (api == null || _disposed || _loadingDiscussions) return;
     if (refreshing) {
-      _reloadAgain = true;
-      return;
+      // A navigation or write can overlap a background snapshot. Join one
+      // follow-up read, since the current one may describe an older scope.
+      return (_queuedRefresh ??= Completer<void>()).future;
     }
     final generation = _generation;
     var reviewEpoch = _interactionEpoch;
@@ -980,7 +989,7 @@ class AgencyModel extends ChangeNotifier {
         connected = false;
         error = '$cause';
         final manualRefresh = status == 406 || status == 413;
-        if (manualRefresh) _reloadAgain = false;
+        if (manualRefresh) _cancelQueuedRefresh();
         if (denied || manualRefresh) unawaited(_stopReadStream());
         if (denied) {
           // Access or scope changed. Drop prior readings before any further
@@ -998,16 +1007,19 @@ class AgencyModel extends ChangeNotifier {
           threadId = '';
           _selectedRunId = '';
           snapshot = {};
-          if (wasScoped) _reloadAgain = true;
+          if (wasScoped) _queuedRefresh ??= Completer<void>();
         }
-        if (!_reloadAgain && !manualRefresh) _scheduleReconnect();
+        if (_queuedRefresh == null && !manualRefresh) _scheduleReconnect();
       }
     } finally {
+      final queued = _queuedRefresh;
+      _queuedRefresh = null;
       refreshing = false;
-      _changed();
-      if (_reloadAgain && !_disposed) {
-        _reloadAgain = false;
-        unawaited(refresh());
+      if (queued != null && !_disposed) {
+        queued.complete(refresh());
+      } else {
+        queued?.complete();
+        _changed();
       }
     }
   }
@@ -1042,7 +1054,7 @@ class AgencyModel extends ChangeNotifier {
     connected = false;
     if (cause is AgencyException && cause.status == 406) {
       error = cause.message;
-      _reloadAgain = false;
+      _cancelQueuedRefresh();
       // Discard any snapshot request that began before the stream rejection.
       unawaited(_stopReadStream());
     } else {
@@ -1529,6 +1541,7 @@ class AgencyModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cancelQueuedRefresh();
     _generation++;
     _invalidateRunReview();
     _events?.cancel();

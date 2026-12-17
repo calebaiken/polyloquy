@@ -58,6 +58,16 @@ Choose **Sign in with browser**. The client requires authorization code with S25
 
 This path requires the opt-in server enrollment adapters and a ready invitation from an enrolled owner. See [owner enrollment](E1_ENROLLMENT_HTTP.md). Ordinary server startup still leaves provider registration administration disabled.
 
+### From an enrolled owner client
+
+1. On a signed-in installation, open **Manage installations** and select **Invite installation**. The option requires a verified current installation. Name the new device, choose Windows or iPhone and check the callback under **Review invitation**. Confirm only for an installation you control. The server requires recent owner MFA. Reverification never repeats a command.
+2. Choose **Create invitation**. A reservation lasts ten minutes from creation. If the response is lost, use **Retry same request** while the panel remains open. Closing the panel discards the request key. Avoid starting a second reservation while the first is unresolved.
+3. Privately transfer the selectable public setup and enrollment ID to the new installation. Verify the agency address on both devices. If you switch apps before requesting the ticket, reopen the installation list, select **Invite installation** and then **Resume invitation**. Only an idle, unexpired reservation eligible for delivery can be paused. The client keeps that public record in memory and checks the session, device and server record again before use.
+4. When the receiving device is ready, choose **Prepare ticket** and **Show ticket once**. Enter the characters directly on that device in order without spaces. The client hides them after at most one minute, on expiry or on losing focus. The visual display does not send the characters to the clipboard or to a screen reader. It cannot prevent photography or screen capture. Avoid sharing the screen. Use the operator-assisted process below if visual entry is inaccessible.
+5. Use **Refresh status** or **Find by enrollment ID** to check the outcome. ID lookup cannot issue a ticket. After a lost or ambiguous delivery, retire the unused reservation with **Retire invitation** and **Confirm retirement** before replacing it. If already claimed, manage the new installation in the directory instead.
+
+### Operator-assisted setup
+
 On the agency host, pass the same export command a JSON file containing the trusted agency origin and the ready enrollment ID.
 
 ```json
@@ -66,7 +76,9 @@ On the agency host, pass the same export command a JSON file containing the trus
 
 The exporter reads the platform, callback and client ID from that reservation. It checks the inviter's active grant, the current agency binding and the reservation's expiry. Transfer the resulting public setup through a trusted channel. Deliver the single-use ticket separately using the owner's delivery endpoint.
 
-On the new installation, paste the setup into **Private agency setup**, choose **Use enrollment invitation**, and enter the enrollment ID. On Windows 0.1.5, select **Enter single-use ticket** to open the Windows password dialog. Enter the 43-character ticket and choose **Continue**. To change it, choose **Replace single-use ticket** and enter the replacement in the empty dialog. Canceling a replacement clears the previously entered ticket. In the shared iOS form, enter the exact 43-character ticket in the masked field. An edit longer than 44 UTF-16 units clears that field, and enrollment checks the exact length and format when submitted.
+### On the receiving device
+
+On the new installation, paste the setup into **Private agency setup**, choose **Use enrollment invitation**, and enter the enrollment ID. On Windows, select **Enter single-use ticket** to open the Windows password dialog. Enter the 43-character ticket and choose **Continue**. To change it, choose **Replace single-use ticket** and enter the replacement in the empty dialog. Canceling a replacement clears the previously entered ticket. In the shared iOS form, enter the exact 43-character ticket in the masked field. An edit longer than 44 UTF-16 units clears that field, and enrollment checks the exact length and format when submitted.
 
 Choose **Enroll with browser** to begin enrollment and complete owner authentication in the system browser. The app sends one claim to the trusted agency, verifies its receipt against an ordinary authenticated device session, then saves the refresh token to protected storage. The ticket stays in memory during the attempt.
 

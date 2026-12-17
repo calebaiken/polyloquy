@@ -12,6 +12,18 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Owner invitations and overlapping reads, 2026-12-17
+
+[Owner steps](NATIVE_AUTH.md#from-an-enrolled-owner-client) · [Windows rehearsal](POSTGRES_IDENTITY_LAB.md#single-use-windows-enrollment)
+
+A signed-in installation can request, check and retire a reservation and confirm one-time delivery. The client separates the public setup and ID from the visual ticket. After losing focus, only the public record for an eligible, unrequested ticket can resume in memory. The session, device and server record must still match. The app never replays a delivery attempt. No new server permission is enabled.
+
+A second rehearsal failed a combined connection and agent check before invitation creation. A controlled overlapping read reproduced early selection completion. The old client returned while disconnected. Callers now share one follow-up snapshot, and an incompatible stream cancels queued readers. An offline test initially waited for the follow-up while holding back its own denial. It now checks the immediate cached view with sending disabled, releases the denial and verifies the view is gone. The original live assertion alone cannot establish the exact cause of that failure.
+
+Strict Dart analysis and 203 Flutter tests across 25 files passed on the revised client. Ten identity guard tests passed. The final Windows rehearsal used the client service to issue and deliver a ticket. Its public setup matched the operator export. The independent readback verified 12 commands, one consumed record and two duplicate rejections (409). After simulated 503 responses, one mock invocation and one passive Inbox delivery survived retry with no activation. Completion occurred 2,268 ms after exit and 23 ms before the next launch. The lab verified two revocations, disposable realm removal, database shutdown, 44 source hashes and no remaining listeners.
+
+Use two separate installations for the next test. Confirm owner sign-in, private transfer, focus loss before delivery, direct ticket entry and sign-in in the system browser. The ticket is visual only and screen capture remains possible. This Windows exercise uses six sequential Flutter test processes, automated forms, a private pipe and a mock provider. Installed owner issuance, a physical iPhone, separate-host trust and operational Linux remain open. Local records are under `docs/local/owner-issue-1217/`.
+
 ### Single-use native enrollment, 2026-12-17
 
 [Reproduction](POSTGRES_IDENTITY_LAB.md#single-use-windows-enrollment) · [Provider profile](E1_ENROLLMENT_ADMINISTRATION.md#pinned-registration-round-trip-2026-12-17)

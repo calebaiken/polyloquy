@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'agency_api.dart';
 import 'agency_devices.dart';
+import 'owner_enrollment.dart';
+import 'owner_invitation_panel.dart';
 import 'session_authorization.dart';
 
 class DeviceManagement extends StatefulWidget {
@@ -20,6 +22,8 @@ class DeviceManagement extends StatefulWidget {
 class _DeviceManagementState extends State<DeviceManagement>
     with WidgetsBindingObserver {
   AgencyDeviceDirectory? _directory;
+  OwnerEnrollment? _owner;
+  PausedInvitation? _paused;
   late Object _authorizationContext;
   AgencyDeviceList? _list;
   AgencyDevice? _selected;
@@ -52,6 +56,9 @@ class _DeviceManagementState extends State<DeviceManagement>
   void _clear() {
     final directory = _directory;
     _directory = null;
+    _paused = null;
+    _owner?.close();
+    _owner = null;
     _selected = null;
     _returnFocusId = null;
     _needsMfa = false;
@@ -64,7 +71,11 @@ class _DeviceManagementState extends State<DeviceManagement>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed && _directory != null) {
-      setState(_clear);
+      final paused = _owner == null ? _paused : _owner!.pause;
+      setState(() {
+        _clear();
+        _paused = paused;
+      });
     }
   }
 
@@ -112,7 +123,7 @@ class _DeviceManagementState extends State<DeviceManagement>
     String notice = '',
     String? refreshedNotice,
   }) async {
-    if (_busy || !_current(directory)) return;
+    if (_busy || _owner != null || !_current(directory)) return;
     setState(() {
       _selected = null;
       _returnFocusId = null;
@@ -145,6 +156,7 @@ class _DeviceManagementState extends State<DeviceManagement>
     if (!_current(directory) ||
         _busy ||
         _selected != null ||
+        _owner != null ||
         !device.canRevoke ||
         _list?.items.contains(device) != true) {
       return;
@@ -270,6 +282,28 @@ class _DeviceManagementState extends State<DeviceManagement>
     final selected = _selected;
     final version = _selectionVersion;
     final verify = widget.onVerifyOwnerMfa;
+    final owner = _owner;
+    if (owner != null) {
+      return OwnerInvitationPanel(
+        key: ObjectKey(owner),
+        owner: owner,
+        paused: _paused,
+        onVerify: verify == null
+            ? null
+            : () async {
+                if (!_current(directory)) return;
+                setState(_clear);
+                await verify();
+              },
+        onClose: () {
+          if (!_current(directory) || !identical(_owner, owner)) return;
+          owner.close();
+          _owner = null;
+          _paused = null;
+          _load(directory);
+        },
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -349,6 +383,29 @@ class _DeviceManagementState extends State<DeviceManagement>
               Wrap(
                 spacing: 8,
                 children: [
+                  if (list != null &&
+                      list.items.any((device) => device.isCurrent))
+                    FilledButton(
+                      onPressed: () {
+                        if (!_current(directory) ||
+                            _busy ||
+                            _owner != null ||
+                            !identical(_list, list) ||
+                            _selected != null) {
+                          return;
+                        }
+                        final current = list.items.singleWhere(
+                          (d) => d.isCurrent,
+                        );
+                        setState(() {
+                          _owner = OwnerEnrollment(
+                            widget.authorization,
+                            current.id,
+                          );
+                        });
+                      },
+                      child: const Text('Invite installation'),
+                    ),
                   if (_needsMfa && verify != null)
                     OutlinedButton(
                       onPressed: () async {

@@ -9,6 +9,55 @@ import 'package:polyloquy/agency_run_plan.dart';
 
 void main() {
   test(
+    'selection waits for the new scope during a background refresh',
+    () async {
+      final agency = await _RecordingAgency.start();
+      final model = agency.model;
+      const deadline = Duration(seconds: 8);
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final nextRead = Completer<void>();
+      final deliver = Completer<void>();
+      var reads = 0;
+      try {
+        await model.connect(agency.origin);
+        await model.selectRoom('room');
+        agency.beforeSnapshot = () async {
+          if (++reads == 1) {
+            started.complete();
+            await release.future;
+          } else {
+            if (!nextRead.isCompleted) nextRead.complete();
+            await deliver.future;
+          }
+        };
+        final background = model.refresh();
+        await started.future.timeout(deadline);
+        final selection = model
+            .selectThread('thread-0')
+            .then((_) => model.connected);
+        expect(model.connected, isFalse);
+        // The second reader must join the navigation and see its new scope.
+        final refresh = model.refresh().then((_) => model.connected);
+        release.complete();
+        await background.timeout(deadline);
+        await nextRead.future.timeout(deadline);
+        expect(model.connected, isFalse);
+        deliver.complete();
+        expect(await selection.timeout(deadline), isTrue);
+        expect(await refresh.timeout(deadline), isTrue);
+        expect(model.threadId, 'thread-0');
+        expect(model.mockAgents.values.first.label, 'Alpha');
+        expect(reads, 2);
+        expect(agency.calls, isEmpty);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        if (!deliver.isCompleted) deliver.complete();
+        await agency.close();
+      }
+    },
+  );
+  test(
     'an incompatible snapshot retires the current stream and keeps the draft',
     () async {
       final agency = await _RecordingAgency.start();
@@ -88,8 +137,11 @@ void main() {
         };
         final pending = model.refresh();
         await snapshotRequested.future.timeout(deadline);
+        final queued = model.refresh();
         rejectStream.complete();
         await rejected.future.timeout(deadline);
+        // Protocol rejection must release queued readers without another read.
+        await queued.timeout(deadline);
 
         agency.eventCursor = 5;
         releaseSnapshot.complete();

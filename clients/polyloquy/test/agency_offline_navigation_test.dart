@@ -217,11 +217,15 @@ void main() {
         model.addListener(observeDirectory);
         try {
           final reading = model.refresh();
+          Future<void>? selection;
           if (status == 404) {
             await scoped.future.timeout(const Duration(seconds: 5));
             // Navigate while the previous discussion's denial is in flight.
-            await model.selectThread('shared');
+            selection = model.selectThread('shared');
+            // Cached reading is immediate. The selection itself now waits for
+            // the follow-up read, which cannot start until we release the 404.
             expect(agency.messages, ['alpha/shared/1']);
+            expect(model.canSubmit, isFalse);
             releaseDenial.complete();
           }
           await reading;
@@ -233,6 +237,8 @@ void main() {
           agency.deniedStatus = 0;
           release.complete();
           await directoryLoaded.future.timeout(const Duration(seconds: 5));
+          await selection?.timeout(const Duration(seconds: 5));
+          expect(agency.messages, isEmpty);
           await model.selectRoom('alpha');
           agency.offline = true;
           await model.selectThread('shared');
