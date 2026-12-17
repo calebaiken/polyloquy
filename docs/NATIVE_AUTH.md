@@ -137,6 +137,19 @@ On Windows, commit `03e43293f7c757699338c2babd9b8da45840e220` passed all 79 Flut
 
 Every normal request/event carries bearer and agency/epoch/workspace headers, with captured connection identity checked before sending and before delivering asynchronous results. A 401 or recognized binding conflict clears the session namespace and stops reconnect. Uncertain ordinary commands retain their original idempotency keys for explicit retry only. The source still restricts execution controls to verified mocks and lacks full owner-flow parity.
 
+### Windows sign-out readback
+
+The Windows client checks the session entry and offline key under the existing exclusive lease. In cold Flutter processes, a failed credential read sometimes arrived with last-error code zero immediately after deletion. The client repeats only this inconclusive read, once. A successful read still means the entry exists. Only a failed read reporting `ERROR_NOT_FOUND` confirms absence. Access denial, another inconclusive response or any other error keeps cleanup unconfirmed. The retry never repeats a write, deletion, remote logout or model request. See Microsoft's [CredReadW return values](https://learn.microsoft.com/en-us/windows/win32/api/wincred/nf-wincred-credreadw) and [GetLastError timing](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror).
+
+To reproduce the storage check, resolve the locked Flutter packages under `clients/polyloquy` and run the following from the repository root on Windows x64 with `FLUTTER_ROOT` set to the matching SDK. Use a per-user temporary directory, a clean Node environment and a Windows account with Credential Manager access.
+
+```powershell
+node scripts/verify-windows-retirement.mjs 20
+if ($LASTEXITCODE) { throw 'Windows sign-out verification failed' }
+```
+
+The runner confirms a vacant random test slot before the first round. Separate Flutter engines sign in, restore and rotate the session, restore and sign out, and verify empty storage. Each successful round uses four processes. A fallback cleanup preserves a failure result. The check uses the Windows store and encrypted draft file with synthetic identity and service responses. Use the [restart rehearsal](POSTGRES_IDENTITY_LAB.md#retrying-after-replacing-the-agency-process) for the combined Keycloak, PostgreSQL and agency test.
+
 ## Verification boundary
 
 Separate serial Flutter component files cover pairing, refresh/storage/lifecycle, transport, widgets, pinned-library signed OIDC over actual local HTTP and an independent Node/SQLite API process. An injected synthetic IdP and browser launcher are not actual Keycloak or system-browser acceptance. Mock Keychain channel tests do not execute Swift or Keychain. Synthetic Windows Credential Manager tests use separate random test items and remove them; no real owner item is accessed.

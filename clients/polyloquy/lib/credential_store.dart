@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:win32/win32.dart';
 
 import 'agency_pairing.dart';
@@ -95,18 +96,28 @@ class WindowsCredentialStore implements CredentialStore, OfflineCacheKeyStore {
   @override
   Future<String?> readCacheKey() => _readProtected(_cacheTarget, 'cache key');
 
+  // A cold engine can see FALSE paired with a zero last-error code after
+  // deletion. Repeat only that ambiguous read, synchronously under the same
+  // lease. Only an explicit ERROR_NOT_FOUND can establish absence.
+  @visibleForTesting
+  static bool credentialFound(Win32Result<bool> Function() read, String kind) {
+    var result = read();
+    if (!result.value && result.error == ERROR_SUCCESS) result = read();
+    if (result.value) return true;
+    if (result.error == ERROR_NOT_FOUND) return false;
+    throw AuthFailure('Protected $kind could not be read');
+  }
+
   Future<String?> _readProtected(String target, String kind) async {
     _check();
     return using((arena) {
       final result = arena<Pointer<CREDENTIAL>>();
-      final read = CredRead(
-        PCWSTR(target.toNativeUtf16(allocator: arena)),
-        CRED_TYPE_GENERIC,
-        result,
-      );
-      if (!read.value) {
-        if (read.error == ERROR_NOT_FOUND) return null;
-        throw AuthFailure('Protected $kind could not be read');
+      final name = PCWSTR(target.toNativeUtf16(allocator: arena));
+      if (!credentialFound(
+        () => CredRead(name, CRED_TYPE_GENERIC, result),
+        kind,
+      )) {
+        return null;
       }
       try {
         final record = result.value.ref, size = record.CredentialBlobSize;
@@ -133,7 +144,11 @@ class WindowsCredentialStore implements CredentialStore, OfflineCacheKeyStore {
   Future<void> replaceCacheKey(String value) =>
       _replaceProtected(_cacheTarget, 'cache key', value);
 
-  Future<void> _replaceProtected(String target, String kind, String value) async {
+  Future<void> _replaceProtected(
+    String target,
+    String kind,
+    String value,
+  ) async {
     _check();
     final bytes = utf8.encode(value);
     if (bytes.isEmpty || bytes.length > maxBytes) {
@@ -183,9 +198,8 @@ class WindowsCredentialStore implements CredentialStore, OfflineCacheKeyStore {
   static void _checkCacheDirectory(Directory directory) {
     final path = directory.path.replaceAll('/', '\\');
     final attributes = using(
-      (arena) => GetFileAttributes(
-        PCWSTR(path.toNativeUtf16(allocator: arena)),
-      ).value,
+      (arena) =>
+          GetFileAttributes(PCWSTR(path.toNativeUtf16(allocator: arena))).value,
     );
     if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
         (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {

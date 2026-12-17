@@ -65,7 +65,7 @@ if (nativeTls) {
   report.remaining = ['installed system browser', 'deployment trust', 'production database', 'iPhone', 'isolated Linux'];
   if (restart) report.restartRequired = true;
   const harness = pair ? ['scripts/support/native-pair.mjs', 'scripts/support/identity-cluster.mjs',
-    'scripts/support/reopened-agency.mjs',
+    'scripts/support/reopened-agency.mjs', 'scripts/support/windows-kernel.mjs',
     'clients/polyloquy/integration_lab/windows_pair.dart', 'clients/polyloquy/lib/agency_devices.dart',
     'clients/polyloquy/lib/owner_enrollment.dart',
     'clients/polyloquy/lib/agency_inbox.dart', 'clients/polyloquy/lib/inbox_local_state.dart',

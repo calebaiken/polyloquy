@@ -12,6 +12,16 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows credential readback, 2026-12-17
+
+[Reproduction and failure rules](NATIVE_AUTH.md#windows-sign-out-readback) · [Agency restart test](POSTGRES_IDENTITY_LAB.md#retrying-after-replacing-the-agency-process)
+
+A storage-only experiment reproduced three sign-out failures in 20 rounds using separate Flutter processes. In all three, the Windows credential read immediately after deletion returned false with last-error zero. The fallback session entry contained the signed-out marker. The test did not determine where the error code was lost. This explains a reproducible failure path, but the earlier combined failures lacked enough detail to attribute every one to it.
+
+The Windows store now repeats that inconclusive read once while holding the same lease. Definitive errors still fail. The same four-process sequence then passed 40 rounds. The committed standalone check passed another 20 rounds in 81 engine launches with no fallback. Both subsequent Keycloak/PostgreSQL rehearsals passed, including the second after sharing the compiler between labs. Separate SQLite checks each found 12 commands, two revocations, one passive Inbox delivery, zero task activations and one mock invocation through agency process replacement. Both test realms were removed and clusters stopped.
+
+Flutter analysis, 217 tests across 27 files, 21 Node checks and four independent chronology tests passed. These are Windows component results. Installed system-browser sign-in, physical iPhone sync, deployment trust and combined Linux recovery remain open. Retain the earlier negative evidence below.
+
 ### Retrying through an agency process replacement, 2026-12-17
 
 [Rehearsal and independent readback](POSTGRES_IDENTITY_LAB.md#retrying-after-replacing-the-agency-process) · [Offline key and file cleanup](NATIVE_AUTH.md#saved-discussions)

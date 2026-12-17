@@ -1,9 +1,9 @@
 // Explicit Windows lab only. No production overrides or external listeners.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -12,6 +12,7 @@ import { Store } from '../../dist/server/storage.js';
 import { bootstrapOwner, enrollOperatorDevice } from '../../dist/server/security.js';
 import { installationClient } from '../keycloak-profile.mjs';
 import { bodyHash, reopenAgency } from './reopened-agency.mjs';
+import { compileWindowsLab } from './windows-kernel.mjs';
 import { exportNativeSetup } from '../export-native-setup.mjs';
 import { startTestProxy, until } from './loopback-proxy.mjs';
 import { nativeCallback, nativeFixture, nativeRequest } from './native-identity.mjs';
@@ -27,18 +28,8 @@ export function compilePair(root, sourceRoot, check) {
     'Shorter per-user temporary directory required');
   mkdirSync(cwd);
   const kernel = join(root, 'pair-' + id + '.dill');
-  check(isAbsolute(process.env.FLUTTER_ROOT ?? ''), 'Local Flutter SDK required');
-  const sdk = join(process.env.FLUTTER_ROOT, 'bin/cache');
-  const engine = join(sdk, 'artifacts/engine');
-  const win = join(engine, 'windows-x64');
-  const result = spawnSync(join(sdk, 'dart-sdk/bin/dartaotruntime.exe'), [
-    join(win, 'frontend_server_aot.dart.snapshot'),
-    '--sdk-root', join(engine, 'common/flutter_patched_sdk') + '/',
-    '--target=flutter', '--no-link-platform', '--packages', '.dart_tool/package_config.json',
-    '--output-dill', kernel, 'integration_lab/windows_pair.dart',
-  ], { cwd: join(sourceRoot, 'clients/polyloquy'), windowsHide: true, timeout: 120000, stdio: 'ignore' });
-  check(result.status === 0, 'Windows pair kernel compilation failed');
-  return { id, cwd, kernel, executable: join(win, 'flutter_tester.exe'), kernelSha256: digest(readFileSync(kernel)) };
+  const executable = compileWindowsLab(sourceRoot, kernel, 'windows_pair', check);
+  return { id, cwd, kernel, executable, kernelSha256: digest(readFileSync(kernel)) };
 }
 
 // Launch a new engine for every cold start. Never import its error text into a
