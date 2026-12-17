@@ -15,7 +15,8 @@ const restart = process.argv[2] === '--postgres-https-native-restart';
 const enroll = restart || process.argv[2] === '--postgres-https-native-enrollment';
 const pair = enroll || process.argv[2] === '--postgres-https-native-pair';
 const nativeTls = pair || process.argv[2] === '--postgres-https-native';
-const recovery = process.argv[2] === '--postgres-https-recovery';
+const restoreWork = process.argv[2] === '--postgres-https-recovery-work';
+const recovery = restoreWork || process.argv[2] === '--postgres-https-recovery';
 const abrupt = process.argv[2] === '--postgres-https-registration-crash';
 const registrationFaults = abrupt || process.argv[2] === '--postgres-https-registration-faults';
 const stack = process.argv[2] === '--postgres-https-stack';
@@ -102,7 +103,10 @@ if (nativeTls) {
 if (recovery) {
   report.evidenceClass = 'Windows two-database restore, isolated PostgreSQL cluster, real Keycloak and compiled agency, automated forms';
   report.remaining = ['Linux service restart and restore', 'installed clients', 'production key custody and configuration', 'trusted deployment'];
+  if (restoreWork) report.recoveryScenario = 'interrupted-inbox';
   for (const file of ['scripts/support/identity-cluster.mjs', 'scripts/support/identity-restore.mjs',
+    ...(restoreWork ? ['scripts/support/recovery-work.mjs', 'dist/server/communications.js',
+      'dist/server/storage.js', 'dist/server/orchestration.js'] : []),
     'dist/server/agency-backup.js', 'dist/server/identity-backup.js', 'dist/server/workspace-backup.js',
     'dist/server/app.js', 'dist/server/security.js']) {
     report.sourceFiles[file] = digest(file);
@@ -139,8 +143,13 @@ try {
   }
   if (recovery) {
     const { verifyIdentityRestore } = await import('./support/identity-restore.mjs');
-    await verifyIdentityRestore({ cluster, issuer, realm, ownerId, clientId, clientInternalId, apiSecret, apiClientId,
-      redirect, check, caseOf, admin, renewAdmin, authorization, exchange, refreshed, request, formPost });
+    const cwd = process.cwd();
+    try {
+      process.chdir(sourceRoot);
+      const recoveryWork = restoreWork ? await import('./support/recovery-work.mjs') : undefined;
+      await verifyIdentityRestore({ cluster, issuer, realm, ownerId, clientId, clientInternalId, apiSecret, apiClientId,
+        redirect, check, caseOf, admin, renewAdmin, authorization, exchange, request, formPost, recoveryWork });
+    } finally { process.chdir(cwd); }
   } else if (stack) {
     await caseOf('Two MFA grants, interruption during streaming, retries, revocation and issuer recovery', async () => {
       // Resolve the compiled entry points from this exact checkout. The

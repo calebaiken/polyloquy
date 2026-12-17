@@ -16,7 +16,7 @@ import { until } from './loopback-proxy.mjs';
 const sha = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 export async function verifyIdentityRestore(context) {
   const { cluster, issuer, realm, ownerId, clientId, clientInternalId, apiSecret, apiClientId,
-    redirect, check, caseOf, admin, renewAdmin, authorization, exchange, refreshed, request, formPost } = context;
+    redirect, check, caseOf, admin, renewAdmin, authorization, exchange, request, formPost, recoveryWork } = context;
   const { folder, sql, emulated = false } = cluster;
   const source = join(folder, 'agency'), target = join(folder, 'restored');
   const scratch = join(folder, 'scratch'), archive = join(folder, 'archive');
@@ -37,8 +37,8 @@ export async function verifyIdentityRestore(context) {
   const appAt = directory => createApp({ dbPath: join(directory, 'forum.sqlite'), workspaceRoot: join(directory, 'workspaces'),
     oidc: { issuer, audience: apiClientId, introspectionClientId: apiClientId, introspectionSecret: apiSecret } });
   function api(app, bearer, binding) {
-    return async (path, body, expected = 200) => {
-      const reply = await app.app.inject({ method: body ? 'POST' : 'GET', url: '/api' + path, headers: {
+    return async (path, body, expected = 200, method = body ? 'POST' : 'GET') => {
+      const reply = await app.app.inject({ method, url: '/api' + path, headers: {
         authorization: 'Bearer ' + bearer, 'x-polyloquy-agency': binding.id, 'x-polyloquy-epoch': binding.epoch,
         'x-polyloquy-workspace': binding.workspaceId,
       }, ...(body ? { payload: body } : {}) });
@@ -47,7 +47,13 @@ export async function verifyIdentityRestore(context) {
     };
   }
   check(/^[a-f0-9-]{36}$/.test(clientInternalId), 'Unexpected client identifier');
-  const sessions = database => sql(database, "SELECT count(*) FROM public.offline_client_session WHERE client_id='" + clientInternalId + "';");
+  let peer, work, interrupted;
+  const sessionCount = recoveryWork ? '2' : '1';
+  const sessions = database => {
+    const ids = [clientInternalId, ...(peer ? [peer.clientInternalId] : [])];
+    const counts = ids.map(id => sql(database, "SELECT count(*) FROM public.offline_client_session WHERE client_id='" + id + "';"));
+    return counts.every(n => n === '1') ? String(ids.length) : counts.every(n => n === '0') ? '0' : 'inconsistent';
+  };
   async function active(token) {
     const reply = await request(issuer + '/protocol/openid-connect/token/introspect',
       formPost({ client_id: apiClientId, client_secret: apiSecret, token }));
@@ -60,14 +66,31 @@ export async function verifyIdentityRestore(context) {
   await caseOf('original owner MFA, protected agency history and approved file', async () => {
     mkdirSync(source);
     mkdirSync(scratch);
+    if (recoveryWork) {
+      const name = 'polyloquy-device-' + randomUUID();
+      const clients = 'realms/' + realm + '/clients';
+      await admin(clients, 'POST', installationClient(name, redirect));
+      const [match] = await admin(clients + '?clientId=' + name);
+      check(match.enabled && match.clientId === name && /^[a-f0-9-]{36}$/.test(match.id) &&
+        match.id !== clientInternalId, 'Unexpected peer registration');
+      peer = { clientId: name, clientInternalId: match.id };
+    }
     const store = new Store(join(source, 'forum.sqlite'));
     try {
       binding = bootstrapOwner(store, { issuer, subject: ownerId });
       enrollOperatorDevice(store, { clientId, idpClientId: clientInternalId, label: 'Disposable original' });
+      if (peer) enrollOperatorDevice(store, { clientId:peer.clientId, idpClientId:peer.clientInternalId,
+        label: 'Disposable peer' });
     } finally { store.close(); }
     const response = await exchange(await authorization());
     check(response.status === 200, 'Original login refused');
     first = response.json();
+    if (peer) {
+      const grant = { client_id: peer.clientId };
+      const other = await exchange(await authorization(grant), grant);
+      check(other.status === 200, 'Peer login refused');
+      peer.session = other.json();
+    }
     if (emulated) {
       // Warm the live issuer endpoints on the emulated CPU. The compiled
       // API retains its own JWKS validation and introspection deadlines.
@@ -95,8 +118,12 @@ export async function verifyIdentityRestore(context) {
       assert.equal(readFileSync(join(source, workspacePath), 'utf8'), fileText);
       assert.equal(before.usage.length, 2);
       assert.equal(before.artifacts.length, 1);
-      return { usage: before.usage.length, artifacts: before.artifacts.length, approvedFile: true };
+      if (peer) work = await recoveryWork.prepareWork({ peer, send, api, app, binding, before, agent, room, thread });
     } finally { await app.app.close(); }
+    if (peer) interrupted = recoveryWork.interruptWork({ directory:source, issuer, audience:apiClientId,
+      secret:apiSecret, bearer:first.access_token, binding, work, check });
+    return { usage: before.usage.length, artifacts: before.artifacts.length, approvedFile: true,
+      ...(peer ? { preRevoked: 1, crashedDuringStream: true } : {}) };
   });
   await caseOf('online identity capture refused, stopped recovery point encrypted', async () => {
     const recipient = spawnSync(openSslExecutable(), ['req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days', '1',
@@ -108,7 +135,7 @@ export async function verifyIdentityRestore(context) {
     const online = backup(false, 'capture-with-identity', source, scratch, cert, refused, input);
     check(online.startsWith('Identity database precondition') && !existsSync(refused), 'Connected issuer not refused cleanly');
     await cluster.stopIdentity();
-    check(sessions(cluster.source) === '1', 'Missing persisted installation session before capture');
+    check(sessions(cluster.source) === sessionCount, 'Missing persisted installation session before capture');
     capture = backup(true, 'capture-with-identity', source, scratch, cert, archive, input);
     assert.deepEqual(readdirSync(scratch), []);
     assert.deepEqual(readdirSync(archive), ['agency-with-identity.cms']);
@@ -138,12 +165,12 @@ export async function verifyIdentityRestore(context) {
     restore = backup(true, 'restore-with-identity', ...args, target, output);
     assert.deepEqual(readdirSync(target).sort(), ['forum.sqlite','workspaces']);
     check(restore.previousEpoch === binding.epoch && restore.epoch !== binding.epoch &&
-      capture.identityBytes === restore.identityBytes && sessions(cluster.target) === '1', 'Incomplete identity restore');
+      capture.identityBytes === restore.identityBytes && sessions(cluster.target) === sessionCount, 'Incomplete identity restore');
     const again = rejected();
     const conflict = backup(false, 'restore-with-identity', ...args, again, output);
-    check(conflict.startsWith('Identity database precondition') && !existsSync(again) && sessions(cluster.target) === '1',
+    check(conflict.startsWith('Identity database precondition') && !existsSync(again) && sessions(cluster.target) === sessionCount,
       'Populated destination reused');
-    return { refused: 4, epochChanged: true, sessionsBeforeRetirement: 1, restoredBytes: restore.identityBytes };
+    return { refused: 4, epochChanged: true, sessionsBeforeRetirement: Number(sessionCount), restoredBytes: restore.identityBytes };
   });
   await caseOf('restored identity, copied grant refused before provider logout, old refresh denied', async () => {
     await cluster.startIdentity(cluster.target);
@@ -151,47 +178,56 @@ export async function verifyIdentityRestore(context) {
     const user = await admin('realms/' + realm + '/users/' + ownerId);
     check(user.id === ownerId && user.totp, 'Restored owner factor missing');
     const copiedTokenActiveAtProvider = await active(first.access_token);
-    let session = first;
-    if (emulated) {
-      // Emulated recovery can outlast the 300-second access token. Require
-      // a real rotation from the restored session before testing local denial.
-      const rotated = await refreshed(first.refresh_token);
-      check(rotated.status === 200, 'Restored provider session unavailable');
-      session = rotated.json();
-      check(session.refresh_token && session.refresh_token !== first.refresh_token &&
-        session.access_token !== first.access_token && await active(session.access_token),
-        'Restored session failed rotation');
-      const keys = await request(issuer + '/protocol/openid-connect/certs');
-      check(keys.status === 200, 'Restored keys missing');
-      const { createLocalJWKSet, jwtVerify } = await import('jose');
-      const { payload, protectedHeader } = await jwtVerify(session.access_token, createLocalJWKSet(keys.json()),
-        { issuer, audience: apiClientId, algorithms: ['RS256'] });
-      check(protectedHeader.typ === 'JWT' && payload.typ === 'Bearer' && payload.azp === clientId &&
-        payload.sub === ownerId && payload.acr === '2' && payload.scope?.split(' ').includes('polyloquy:owner') &&
-        payload.exp - payload.iat === 300 && Number.isInteger(payload.auth_time) && payload.sid && payload.jti,
-        'Restored session identity mismatch');
-    } else check(copiedTokenActiveAtProvider, 'Original access no longer active before retirement');
+    const installations = [{ clientId, clientInternalId, session:first }, ...(peer ? [peer] : [])];
+    const rotate = emulated || !!peer;
+    const refresh = device => request(issuer + '/protocol/openid-connect/token',
+      formPost({ client_id: device.clientId, grant_type: 'refresh_token', refresh_token: device.session.refresh_token }));
     const app = await appAt(target);
-    try { await api(app, session.access_token, { ...binding, epoch: restore.epoch })('/session', undefined, 401); }
-    finally { await app.app.close(); }
+    try {
+      for (const device of installations) {
+        if (rotate) {
+          // Emulated recovery can outlast the access token. Exercise the restored
+          // provider session even for a device previously denied by the agency.
+          const rotated = await refresh(device);
+          check(rotated.status === 200, 'Restored provider session unavailable');
+          const session = rotated.json();
+          check(session.refresh_token && session.refresh_token !== device.session.refresh_token &&
+            session.access_token !== device.session.access_token && await active(session.access_token),
+            'Restored session failed rotation');
+          const keys = await request(issuer + '/protocol/openid-connect/certs');
+          check(keys.status === 200, 'Restored keys missing');
+          const { createLocalJWKSet, jwtVerify } = await import('jose');
+          const { payload, protectedHeader } = await jwtVerify(session.access_token, createLocalJWKSet(keys.json()),
+            { issuer, audience: apiClientId, algorithms: ['RS256'] });
+          check(protectedHeader.typ === 'JWT' && payload.typ === 'Bearer' && payload.azp === device.clientId &&
+            payload.sub === ownerId && payload.acr === '2' && payload.scope?.split(' ').includes('polyloquy:owner') &&
+            payload.exp - payload.iat === 300 && Number.isInteger(payload.auth_time) && payload.sid && payload.jti,
+            'Restored session identity mismatch');
+          device.session = session;
+        } else check(copiedTokenActiveAtProvider, 'Original access no longer active before retirement');
+        await api(app, device.session.access_token, { ...binding, epoch: restore.epoch })('/session', undefined, 401);
+      }
+    } finally { await app.app.close(); }
     await admin('realms/' + realm + '/users/' + ownerId + '/logout', 'POST');
     await until(() => sessions(cluster.target) === '0', 'restored session invalidation');
-    const stale = await refreshed(session.refresh_token);
-    check(stale.status === 400 && stale.json().error === 'invalid_grant', 'Restored refresh remains usable');
-    if (emulated) {
-      check(!await active(session.access_token), 'Provider still recognizes logged-out session');
-      const path = 'realms/' + realm + '/clients/' + clientInternalId;
+    for (const device of installations) {
+      const stale = await refresh(device);
+      check(stale.status === 400 && stale.json().error === 'invalid_grant', 'Restored refresh remains usable');
+      if (!rotate) continue;
+      check(!await active(device.session.access_token), 'Provider still recognizes logged-out session');
+      const path = 'realms/' + realm + '/clients/' + device.clientInternalId;
       const previous = await admin(path);
-      check(previous.id === clientInternalId && previous.clientId === clientId && previous.enabled === true,
+      check(previous.id === device.clientInternalId && previous.clientId === device.clientId && previous.enabled === true,
         'Original installation registration mismatch');
       await admin(path, 'PUT', { enabled: false });
       check((await admin(path)).enabled === false &&
-        sql(cluster.target, "SELECT enabled FROM public.client WHERE id='" + clientInternalId + "';") === 'f',
+        sql(cluster.target, "SELECT enabled FROM public.client WHERE id='" + device.clientInternalId + "';") === 'f',
         'Old installation still enabled');
     }
-    return { copiedTokenActiveAtProvider, copiedGrant: 401, oldRefresh: stale.status, sessionsAfterLogout: 0,
-      ...(emulated ? { restoredRefreshRotated: true, verifiedRestoredClaims: true,
-        loggedOutAccessActive: false, previousClientEnabled: false } : {}) };
+    return { copiedTokenActiveAtProvider, copiedGrant: 401, oldRefresh: 400, sessionsAfterLogout: 0,
+      ...(rotate ? { restoredRefreshRotated: true, verifiedRestoredClaims: true,
+        loggedOutAccessActive: false, previousClientEnabled: false } : {}),
+      ...(peer ? { grantsDenied: installations.length, retired: installations.length } : {}) };
   });
   await caseOf('fresh installation and original MFA recover exact history without executing again', async () => {
     const fresh = 'polyloquy-device-' + randomUUID();
@@ -212,12 +248,21 @@ export async function verifyIdentityRestore(context) {
       check(duplicate.id === run.id, 'Repeated submission created a new run');
       const old = before.approvals[0];
       await send('/approvals/' + old.id, { decision:'approve', digest:old.digest }, 409);
-      await delay(500);
-      const after = await send(state);
-      for (const key of ['rooms','threads','agents','messages','usage','runs','jobs','approvals','artifacts']) assert.deepEqual(after[key], before[key]);
-      check(readFileSync(join(target, workspacePath), 'utf8') === fileText && sessions(cluster.source) === '1', 'File or source state changed');
+      let outcome;
+      if (peer) {
+        outcome = await recoveryWork.checkWork({ send, work, interrupted, before, state });
+      } else {
+        await delay(500);
+        const after = await send(state);
+        for (const key of ['rooms','threads','agents','messages','usage','runs','jobs','approvals','artifacts']) {
+          assert.deepEqual(after[key], before[key]);
+        }
+      }
+      check(readFileSync(join(target, workspacePath), 'utf8') === fileText &&
+        sessions(cluster.source) === sessionCount, 'File or source state changed');
       return { originalTotpReused: true, replacementApi: 200, staleEpoch: 409, approvalReplay: 409,
-        exactHistory: true, exactFile: true, originalUsage: 2, additionalUsage: 0, sourceSessionPreserved: true };
+        exactHistory: true, exactFile: true, originalUsage: 2, additionalUsage: outcome?.charges ?? 0,
+        sourceSessionPreserved: true, ...(outcome ? { work: outcome } : {}) };
     } finally { await app.app.close(); }
   });
 }

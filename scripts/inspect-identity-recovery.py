@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import sqlite3
 import subprocess
 
@@ -90,6 +91,35 @@ def unpack(work, binary, stack, archive, expected_sha256):
     return members, tables
 
 
+def check_device_sessions(binary, dump, agency):
+    # pg_restore writes COPY data to a pipe only. Never execute SQL from the export.
+    result = subprocess.run([binary, "--file=-", "--data-only", "--no-owner", "--no-privileges",
+                             "--table=client", "--table=offline_client_session"],
+                            input=dump, capture_output=True, timeout=60, check=True)
+    blocks = {}
+    current = None
+    for row in result.stdout.split(b"\n"):
+        row = row.removesuffix(b"\r")
+        if current is not None:
+            if row == b"\\.":
+                current = None
+            else:
+                blocks[current].append(dict(zip(columns, row.split(b"\t"), strict=True)))
+        elif row.startswith(b"COPY "):
+            match = re.fullmatch(rb"COPY public\.(client|offline_client_session) \(([^)]+)\) FROM stdin;", row)
+            require(match and match[1] not in blocks)
+            current = match[1]
+            columns = match[2].split(b", ")
+            blocks[current] = []
+    require(current is None and len(blocks) == 2)
+    expected = {device["idpClientId"].encode(): device["clientId"].encode()
+                for data, in table(agency, "security_devices") for device in [json.loads(data)]}
+    clients = {c[b"id"]: c[b"client_id"] for c in blocks[b"client"] if c[b"client_id"].startswith(b"polyloquy-device-")}
+    sessions = [s[b"client_id"] for s in blocks[b"offline_client_session"] if s[b"client_id"] in clients]
+    require(len(expected) == 2 and clients == expected and sorted(sessions) == sorted(expected))
+    return len(sessions)
+
+
 def inspect(args, stack):
     work, binary, receipt = trusted_laboratory(args)
     archive = work / "archive/agency-with-identity.cms"
@@ -108,6 +138,20 @@ def inspect(args, stack):
     old, new = binding(source), binding(restored)
     require(binding(archived) == old and old["epoch"] != new["epoch"] and dict(old, epoch=new["epoch"]) == new)
     require(old["issuer"] == "https://127.0.0.1:18181/realms/" + receipt["realm"])
+    if args.recovery_work:
+        checks = receipt["checks"]
+        require(len(checks) == 9 and all(c["status"] == "PASS" for c in checks))
+        kc = runpy.run_path(str(Path(__file__).with_name("linux-rehearsal") / "audit-keycloak.py"))
+        kc["receipt"](dict(receipt, checks=[checks[1], *checks[4:]]), archive, work=True)
+        devices = [json.loads(r[0]) for r in table(restored, "security_devices")]
+        require(all(d["epoch"] == (new if d["state"] == "active" else old)["epoch"] for d in devices))
+        helper = Path(__file__).with_name("linux-rehearsal") / "audit-work.py"
+        work_audit = runpy.run_path(str(helper))
+        proof = work_audit["inspect_history"](source, restored, receipt, archived)
+        proof["controlsRejected"] = work_audit["verify_controls"](source, restored, receipt)
+        proof["archivedClientSessions"] = check_device_sessions(binary, dump, archived)
+        return {"archiveSha256": args.archive_sha256, "identityBytes": len(dump), "inspectedPostgresTables": tables,
+                "fileBytes": len(members[file]), "newEpoch": True, "privateDumpInRestoredTree": False, **proof}
     counts = {}
     for name in ["rooms", "threads", "agents", "runs", "messages", "artifacts", "usage", "jobs", "approvals"]:
         original = table(source, name)
@@ -130,6 +174,7 @@ if __name__ == "__main__":
     parser.add_argument("report", type=Path)
     parser.add_argument("runtime_sha256")
     parser.add_argument("archive_sha256")
+    parser.add_argument("--recovery-work", action="store_true")
     try:
         with ExitStack() as resources:
             print(json.dumps(inspect(parser.parse_args(), resources)))

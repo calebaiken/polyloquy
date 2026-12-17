@@ -254,6 +254,16 @@ reboot: Power down
                  "PQ-LIVE-STOPPED", "PQ-END 0"]
         log = "\n".join(steps)
         self.assertEqual(verify(log, revision, package, proof), [349, 215])
+        disk = "e" * 64
+        work = (log.replace("PQ-LIVE-START pqoriginal", "PQ-LIVE-EMPTY\nPQ-LIVE-START pqoriginal")
+                .replace("pqoriginal 0|1|1|1|0|0", "pqoriginal 0|1|1|2|0|0")
+                .replace("pqrecovery 0|1|1|1|1|0", "pqrecovery 0|1|1|1|2|0")
+                .replace("PQ-END 0", "PQ-LIVE-COLD " + disk + "\nPQ-END 0"))
+        self.assertEqual(verify(work, revision, package, proof, work_volume=disk), [349, 215])
+        for changed in (log, work.replace(disk, "a" * 64), work.replace("PQ-LIVE-EMPTY", ""),
+                        work.replace("0|1|1|1|2|0", "0|1|1|1|2|1"), work.replace("0|1|1|2|0|0", "0|1|1|1|0|0")):
+            with self.assertRaises(ValueError):
+                verify(changed, revision, package, proof, work_volume=disk)
         for tampered in (log.replace(proof, "0" * 64), log.replace("1|1|1|1|0", "1|1|1|1|1"),
                          log.replace(steps[8], ""), log.replace(steps[9], steps[9] + "\n" + steps[9]),
                          log.replace(steps[15], "PQ-LIVE-FAILED"), log.replace(steps[14], steps[2])):
@@ -289,6 +299,25 @@ reboot: Power down
             trace[4]["fieldNames"] = ["totpSecret"]
             with self.assertRaisesRegex(ValueError, "MFA"):
                 verify(record, archive)
+
+            trace[4]["fieldNames"] = ["otp"]
+            trace.extend(dict(item) for item in trace[-3:])
+            record["recoveryScenario"] = "interrupted-inbox"
+            checks[1].update(preRevoked=1, crashedDuringStream=True)
+            checks[3].update(sessionsBeforeRetirement=2)
+            retirement.update(grantsDenied=2, retired=2)
+            checks[5].update(additionalUsage=1, work=dict(interrupted=1, partialBytes=42, charges=1, estimated=True,
+                             remainingReservation=0, exactRetries=2, conflicts=2, extraInvocations=0))
+            self.assertIs(verify(record, archive, work=True), False)
+            for detail, key, change in [(retirement, "retired", 1), (retirement, "grantsDenied", 1),
+                                        (checks[1], "crashedDuringStream", False), (checks[3], "sessionsBeforeRetirement", 1),
+                                        (checks[5]["work"], "extraInvocations", 1), (checks[5]["work"], "partialBytes", 0),
+                                        (trace[7], "fieldNames", ["totpSecret"])]:
+                original = detail[key]
+                detail[key] = change
+                with self.subTest(detail=key), self.assertRaises(ValueError):
+                    verify(record, archive, work=True)
+                detail[key] = original
 
     def test_guest_marker_alone_and_repeated_boot_ids_do_not_pass(self):
         with TemporaryDirectory() as root:

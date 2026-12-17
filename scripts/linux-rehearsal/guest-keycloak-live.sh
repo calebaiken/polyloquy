@@ -64,6 +64,9 @@ if test -f guest-stack.sh; then
 else
     install -m 0644 guest-keycloak.mjs /opt/pqlive/scripts/linux-rehearsal/
     install -m 0644 identity-restore.mjs loopback-proxy.mjs /opt/pqlive/scripts/support/
+    if test -f recovery-work.mjs; then
+        install -m 0644 recovery-work.mjs /opt/pqlive/scripts/support/
+    fi
 fi
 cd /opt/pqlive
 umask 077
@@ -71,6 +74,31 @@ run=/run/pqlive
 install -d -m 0755 "$run"
 echo PQ-DISPOSABLE-1215 >"$run/guest"
 chmod 0444 "$run/guest"
+# Leave the issuer and temporary keys off the test evidence disk. The host
+# can then read just the cold agency, workspace and ciphertext after shutdown.
+if test -f /run/pqmedia/recovery-work.mjs; then
+    test "$resume" = 0
+    test ! -f /run/pqmedia/guest-stack.sh
+    disks=()
+    for candidate in /sys/block/vd?; do
+        test -r "$candidate/serial" && test "$(cat "$candidate/serial")" = PQ-EMPTY-RECOVERY || continue
+        disks+=("$candidate")
+    done
+    test "${#disks[@]}" = 1
+    recovery_disk="/dev/$(basename "${disks[0]}")"
+    test -b "$recovery_disk"
+    test "$(cat "${disks[0]}/ro")" = 0
+    test "$(lsblk -nro TYPE "$recovery_disk")" = disk
+    test "$(blockdev --getsize64 "$recovery_disk")" = 67108864
+    test -z "$(ls "${disks[0]}/holders")"
+    test -z "$(lsblk -nro MOUNTPOINT "$recovery_disk")"
+    cmp -s -n 67108864 "$recovery_disk" /dev/zero
+    mkdir /var/lib/pqlive
+    mkfs.ext4 -q -E nodiscard -L PQRESTORE "$recovery_disk"
+    mount -t ext4 -o nosuid,noexec,nodev "$recovery_disk" /var/lib/pqlive
+    test "$(findmnt -no SOURCE /var/lib/pqlive)" = "$recovery_disk"
+    echo PQ-LIVE-EMPTY
+fi
 install -d -m 0700 -o polyloquy -g polyloquy /var/lib/pqlive "$run/operator"
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=127.0.0.1 \
     -addext 'subjectAltName=IP:127.0.0.1' -keyout "$run/issuer.key" -out "$run/issuer.crt" 2>"$run/cert.log"
@@ -211,7 +239,13 @@ FROM public.client c WHERE c.client_id LIKE 'polyloquy-device-%';
 SQL
 )
     echo "PQ-LIVE-SQL $database $result"
-    if test "$database" = pqoriginal; then
+    if test -f /run/pqmedia/recovery-work.mjs; then
+        if test "$database" = pqoriginal; then
+            test "$result" = '0|1|1|2|0|0'
+        else
+            test "$result" = '0|1|1|1|2|0'
+        fi
+    elif test "$database" = pqoriginal; then
         test "$result" = '0|1|1|1|0|0'
     else
         test "$result" = '0|1|1|1|1|0'
@@ -221,3 +255,8 @@ stop_cluster
 test ! -e "$data/postmaster.pid"
 test -z "$(ss -H -ltn 'sport = :18181 or sport = :15432')"
 echo PQ-LIVE-STOPPED
+if test -n "${recovery_disk:-}"; then
+    sync
+    umount /var/lib/pqlive
+    echo "PQ-LIVE-COLD $(sha256sum "$recovery_disk" | cut -d' ' -f1)"
+fi

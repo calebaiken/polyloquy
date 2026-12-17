@@ -12,6 +12,22 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Paired restore with an interrupted inbox task, 2026-12-17
+
+[Debian procedure](../scripts/linux-rehearsal/KEYCLOAK.md#restore-an-interrupted-inbox-task) · [Windows procedure](POSTGRES_IDENTITY_LAB.md#interrupted-inbox-and-two-original-installations) · [Independent comparison](../scripts/linux-rehearsal/audit-work.py)
+
+Windows and an offline Debian 13.8 guest independently exercised the compiled [653cbc1 release](https://github.com/calebaiken/polyloquy/commit/653cbc1a7bae54a44f676bac94597244a8588b92) with Keycloak and PostgreSQL. The 43 compiled files matched the release. The recovery medium SHA-256 was `5f59de61a3a78d71d6ae20f218bd288bd95f41d8aab26e21b1f289aa885addac`. Neither exercise changed the service or authorization model.
+
+Two original installations signed in via automated MFA forms. The first approved a mock file write. The second sent an inbox request and was locally revoked. The first activated it in a separate agency process, which exited immediately after persisting nonempty streaming output. The archive captured the unfinished task and outstanding reservation. Capture with the issuer online and four invalid restore attempts failed. A clean paired restore changed the agency epoch.
+
+Both original installations obtained rotated provider grants. The recovered agency refused both before provider logout. The lab then confirmed that logout invalidated both refresh and access tokens and disabled both old registrations. A replacement installation signed in using the existing factor. The previous epoch and repeated approval were rejected. An exact send and activation returned the original objects, while two conflicting retries failed. Both environments preserved the 35-byte approved file, the 50-byte partial reply and the original completed operation. One estimated usage entry accounted for the interrupted attempt, with no reservation left and no new invocation.
+
+All six Debian checks passed. The host verified clean shutdown, emulator exit 0, the volume digest and both stopped agency databases. Independent PostgreSQL reads found no sessions for disabled clients. The temporary Debian recipient key expired with the guest. Windows passed nine combined checks and nine single-device regression checks. The Windows inspector separately decrypted each archive, checked the workspace and inspected the PostgreSQL dumps. It matched both archived installation sessions to their SQLite device bindings in the combined test. Both Windows clusters stopped and confirmed test realm cleanup. The combined inspector rejected eight changes on separate in-memory databases in each environment. The 13 Python and seven Node tests passed. All three readbacks matched after lossless compression.
+
+The local evidence directory is `docs/local/restore-work-1217/`. The test images from 18 earlier disposable runs are retained in a local deduplicated ZIP with a manifest and individual reconstruction tool. Two independent readers verified every original byte before the temporary copies were cleared.
+
+These checks used direct requests to the compiled agency, synthetic owner accounts, real local identity providers and mock inference. They do not certify unattended operator cutover, offline custody of a production key, end-to-end installed clients or live billing. The next recovery test should exercise the packaged service through nginx after cutover, drain the agency’s provider cleanup queue and verify another restart.
+
 ### Authenticated Debian reboot, 2026-12-17
 
 [Reproduction steps](../scripts/linux-rehearsal/STACK.md#reopen-the-same-agency-after-a-full-reboot) · [Guest check](../scripts/linux-rehearsal/stack-reboot.mjs) · [Independent audit](../scripts/linux-rehearsal/audit-stack.py)

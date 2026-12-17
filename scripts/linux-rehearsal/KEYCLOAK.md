@@ -53,7 +53,43 @@ The test provisions an owner, registers a public client, enrolls TOTP and perfor
 
 The operator logs out the recovered owner, verifies rejection of the rotated refresh and access tokens and disables the previous client registration. The driver requires a new installation to sign in using the original TOTP factor. It checks the stale epoch, repeated approval and replay of the original submission, including stored usage and the approved file. A separate peer-authenticated SQL read after shutdown checks that no disabled installation has a retained client session. The test keeps both synthetic databases isolated and powers the guest down. It does not automate production cutover or test a public endpoint.
 
+## Restore an interrupted inbox task
+
+Use a fresh overlay of the stopped Keycloak staging image from the procedure above. This variant tests two original MFA installations and a replacement. It stops the original provider, captures an agency interrupted during streaming, restores into the empty second database and starts the recovered issuer in isolation. The compiled agency processes use the request handler directly with real Keycloak validation. The [separate service test](STACK.md) covers nginx and systemd.
+
+Use the verified QEMU executables and [guest function](README.md#make-the-test-media). This host used WHPX with `clearcpuid=hypervisor` in the guest kernel command line after `ro`. Attach only the new blank 64 MiB disk shown here. The guest checks the serial, size, holders, mounts and all bytes before formatting. It writes synthetic test evidence there. The temporary decryption key remains in guest memory. Keep the backing chain, volume and logs private.
+
+```powershell
+$ram = 768
+$mem = Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory
+if (($mem.CommitLimit - $mem.CommittedBytes) -lt (($ram + 860) * 1MB) -or
+    $mem.AvailableMBytes -lt ($ram + 280) -or (Get-PSDrive -Name (Get-Location).Drive.Name).Free -lt 2250MB) {
+    throw 'Insufficient headroom for media and guest'
+}
+foreach ($path in 'work.iso','work.qcow2','work.raw','work.log') {
+    if (Test-Path -LiteralPath $path) { throw 'Choose a new test directory' }
+}
+python -I -S -B "$tools/make-seed.py" @inputs --kc-live --recovery-work --output work.iso
+if ($LASTEXITCODE) { throw 'Media creation failed' }
+qemu-img create -f qcow2 -b kcstage.qcow2 -F qcow2 work.qcow2 4G
+if ($LASTEXITCODE) { throw 'Overlay creation failed' }
+$blank = [IO.File]::Open((Join-Path $PWD 'work.raw'), 'CreateNew', 'Write', 'None')
+try { $blank.SetLength(64MB) } finally { $blank.Dispose() }
+$volume = @('-drive','if=none,id=pqstate,format=raw,file=work.raw',
+            '-device','virtio-blk-pci,drive=pqstate,serial=PQ-EMPTY-RECOVERY')
+Invoke-PolyloquyGuest work.qcow2 work.iso work.log $ram -fwInputs $volume -WindowsHypervisor
+python -I -S -B "$tools/audit-work.py" kcstage.log work.log work.raw $sevenZip `
+    --revision $candidateRevision --package-sha256 $newHash
+if ($LASTEXITCODE) { throw 'Combined recovery audit failed' }
+```
+
+The six guest checks cover the hardened realm, original grants and crash, encrypted capture, rejected restore attempts and clean restore, rejection and retirement of both old grants, and fresh enrollment. The two databases must have zero external connections during the final SQL read. The original must have two enabled installations. The replacement database must have one enabled installation, two disabled originals and zero client sessions for disabled registrations.
+
+After poweroff, the host matches the boot, receipt, ciphertext and unmounted volume digests. It verifies the original completed operation and the interrupted task, including the final committed text, event order, delivery, one estimated charge, no new invocation and no repeated tool action. It also rejects changes on eight private memory copies. An additional [Windows rehearsal](../../docs/POSTGRES_IDENTITY_LAB.md#interrupted-inbox-and-two-original-installations) can independently decrypt its own archive and verify both provider sessions. Operator key custody, installed clients, external routing and real provider billing remain separate.
+
 ## Read back from the host
+
+Use this full partition procedure only for the single-device test.
 
 After a clean shutdown and QEMU exit, follow [the read-only partition procedure](README.md#verify-from-outside-the-guest) with `kclive.qcow2` and a fresh `kcread` directory. Confirm the offset and ext4 size. Keep sidecars, lock files and the postmaster PID file in the selection so an unsafe snapshot cannot pass.
 

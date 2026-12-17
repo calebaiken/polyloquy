@@ -25,10 +25,14 @@ def check_stage(path):
     return boot
 
 
-def markers(log, revision, digest, receipt_digest):
+def markers(log, revision, digest, receipt_digest, *, work_volume=None):
     require(re.fullmatch("[0-9a-f]{40}", revision) and re.fullmatch("[0-9a-f]{64}", digest),
             "Expected release pins")
-    expected = [f"PQ-LIVE-PACKAGE {revision} {digest}", "PQ-LIVE-START pqoriginal", "PQ-LIVE-READY pqoriginal"]
+    expected = [f"PQ-LIVE-PACKAGE {revision} {digest}"]
+    if work_volume is not None:
+        require(re.fullmatch("[0-9a-f]{64}", work_volume), "Invalid disk digest")
+        expected.append("PQ-LIVE-EMPTY")
+    expected.extend(("PQ-LIVE-START pqoriginal", "PQ-LIVE-READY pqoriginal"))
     for n in range(1, 7):
         expected.append(f"PQ-LIVE-CHECK {n}")
         if n == 3:
@@ -36,8 +40,11 @@ def markers(log, revision, digest, receipt_digest):
         if n == 5:
             expected.extend(("PQ-LIVE-START pqrecovery", "PQ-LIVE-READY pqrecovery"))
         expected.append(f"PQ-LIVE-PASS {n}")
-    expected.extend(("PQ-LIVE-VERIFIED " + receipt_digest, "PQ-LIVE-SQL pqoriginal 0|1|1|1|0|0",
-                     "PQ-LIVE-SQL pqrecovery 0|1|1|1|1|0", "PQ-LIVE-STOPPED"))
+    clients = 2 if work_volume else 1
+    expected.extend(("PQ-LIVE-VERIFIED " + receipt_digest, f"PQ-LIVE-SQL pqoriginal 0|1|1|{clients}|0|0",
+                     f"PQ-LIVE-SQL pqrecovery 0|1|1|1|{clients}|0", "PQ-LIVE-STOPPED"))
+    if work_volume:
+        expected.append("PQ-LIVE-COLD " + work_volume)
     matches = re.findall(r"^PQ-LIVE-[^\n]*", log, re.MULTILINE)
     waits = re.findall(r"^PQ-LIVE-READY pq(?:original|recovery) ([0-9]+)$", log, re.MULTILINE)
     require(len(waits) == 2 and [re.sub(r"^(PQ-LIVE-READY \w+) \d+$", r"\1", s) for s in matches] == expected
@@ -45,28 +52,41 @@ def markers(log, revision, digest, receipt_digest):
     return list(map(int, waits))
 
 
-def receipt(record, archive):
+def receipt(record, archive, *, work=False):
     profile, original, capture, restored, retirement, replacement = (c["details"] for c in record["checks"])
     require(profile["observedVersion"] == "26.8.2" and profile["accessSeconds"] == 300 and
             profile["refreshReuse"] == 0 and profile["registration"] is False, "Unexpected owner profile")
-    require(original == dict(usage=2, artifacts=1, approvedFile=True) and capture["scratchEmpty"] and
+    expected = dict(usage=2, artifacts=1, approvedFile=True)
+    if work:
+        require(record.get("recoveryScenario") == "interrupted-inbox" and
+                retirement["grantsDenied"] == retirement["retired"] == 2, "Missing peer retirement")
+        expected.update(preRevoked=1, crashedDuringStream=True)
+    require(original == expected and capture["scratchEmpty"] and
             capture["liveCaptureRefused"] and capture["sha256"] == digest(archive) and
             capture["bytes"] == restored["restoredBytes"] > 0 and restored["epochChanged"] and
-            restored["refused"] == 4 and restored["sessionsBeforeRetirement"] == 1, "Recovery receipt")
+            restored["refused"] == 4 and restored["sessionsBeforeRetirement"] == (2 if work else 1), "Recovery receipt")
     require(type(retirement["copiedTokenActiveAtProvider"]) is bool and retirement["copiedGrant"] == 401
             and retirement["restoredRefreshRotated"] and retirement["verifiedRestoredClaims"]
             and retirement["oldRefresh"] == 400
             and retirement["sessionsAfterLogout"] == 0 and retirement["loggedOutAccessActive"] is False
             and retirement["previousClientEnabled"] is False, "Incomplete provider retirement")
-    require(replacement == dict(originalTotpReused=True, replacementApi=200, staleEpoch=409,
-                                approvalReplay=409, exactHistory=True, exactFile=True, originalUsage=2,
-                                additionalUsage=0, sourceSessionPreserved=True), "Incorrect re-enrollment")
+    expected = dict(originalTotpReused=True, replacementApi=200, staleEpoch=409,
+                    approvalReplay=409, exactHistory=True, exactFile=True, originalUsage=2,
+                    additionalUsage=int(work), sourceSessionPreserved=True)
+    if work:
+        size = replacement["work"]["partialBytes"]
+        require(isinstance(size, int) and size > 0, "Empty partial reply")
+        expected["work"] = dict(interrupted=1, partialBytes=size, charges=1, estimated=True, remainingReservation=0,
+                                exactRetries=2, conflicts=2, extraInvocations=0)
+    require(replacement == expected, "Incorrect re-enrollment")
     trace = record["formTrace"]
-    require([x["stage"] for x in trace] == ["authorization", "after-password", "after-otp"] * 2
-            and [x["callbackCode"] for x in trace] == [False, False, True] * 2
+    count = 3 if work else 2
+    require([x["stage"] for x in trace] == ["authorization", "after-password", "after-otp"] * count
+            and [x["callbackCode"] for x in trace] == [False, False, True] * count
             and all(not x["callbackError"] for x in trace)
-            and "totpSecret" in trace[1]["fieldNames"] and "otp" in trace[4]["fieldNames"]
-            and "totpSecret" not in trace[4]["fieldNames"], "Missing two distinct MFA challenges")
+            and "totpSecret" in trace[1]["fieldNames"]
+            and all("otp" in x["fieldNames"] and "totpSecret" not in x["fieldNames"] for x in trace[4::3]),
+            "Missing distinct MFA challenges")
     return retirement["copiedTokenActiveAtProvider"]
 
 

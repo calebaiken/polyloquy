@@ -163,6 +163,8 @@ def make(args):
             else:
                 modules.extend(("linux-rehearsal/guest-keycloak.mjs", "support/identity-restore.mjs",
                                 "support/loopback-proxy.mjs"))
+                if args.recovery_work:
+                    modules.append("support/recovery-work.mjs")
             for module in modules:
                 files[Path(module).name] = (HERE.parent / module).read_bytes().replace(b"\r\n", b"\n")
         elif args.kc_stage:
@@ -216,7 +218,10 @@ if __name__ == "__main__":
     mode.add_argument("--kc-stack", type=Path, metavar="DEB_DIRECTORY")
     mode.add_argument("--identity-only", action="store_true")
     parser.add_argument("--stack-reboot", action="store_true", help="Reopen the same stack on a second boot")
+    parser.add_argument("--recovery-work", action="store_true", help="Restore two MFA grants and an in-flight task")
     options = parser.parse_args()
+    if options.recovery_work and not options.kc_live:
+        parser.error("--recovery-work requires --kc-live")
     if options.stack_reboot and not options.kc_stack:
         parser.error("--stack-reboot requires --kc-stack")
     make(options)

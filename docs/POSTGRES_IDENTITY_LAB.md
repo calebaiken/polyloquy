@@ -122,6 +122,26 @@ Run the independent Windows verifier against the original, trusted, small test f
 python -I -S -B scripts/inspect-identity-recovery.py $lab '<absolute path to this rehearsal report.json>' $env:POLYLOQUY_RUNTIME_SHA256 '<retained CMS SHA-256>'
 ```
 
+### Interrupted inbox and two original installations
+
+For a separate combined recovery run, use the same protected lab, pinned inputs, compiled release and checks above. Require 1,628 MiB of available commit, 1,048 MiB of available physical memory and 420 MiB free disk. Use the following command instead of the single-device invocation.
+
+```powershell
+node --max-old-space-size=128 --v8-pool-size=1 scripts/verify-keycloak.mjs --postgres-https-recovery-work (Join-Path $lab 'bootstrap.json')
+if ($LASTEXITCODE) { throw 'Check cleanup and the private report before retrying' }
+```
+
+Check the new report for nine passes, HTTP and SQL cleanup on both databases, and the same stopped-process conditions. Retain the paired archive digest separately. Use the disconnected readback only on this test fixture.
+
+```powershell
+python -I -S -B scripts/inspect-identity-recovery.py $lab $reportPath $env:POLYLOQUY_RUNTIME_SHA256 $archiveSha256 --recovery-work
+if ($LASTEXITCODE) { throw 'Preserve the fixture and investigate the failed readback' }
+```
+
+The second owner installation sends a passive request. The first revokes that peer, then activates the delivery. A disposable agency child exits during the first nonempty committed output update. The capture must include the still-running task, partial text, outstanding reservation and both original provider sessions. The restored agency must reject both installations even when the restored issuer signs new access tokens for them. Logout and registration retirement precede replacement enrollment. The replacement must use the existing TOTP factor, see the preserved work and be unable to repeat the approved write.
+
+The inspector independently decrypts the test archive, matches the original SQLite rows and events, and associates each archived PostgreSQL session with its exact client and device. It compares the restored history and rejects eight single-field changes in memory. The expected accounting change is a single estimated charge for the interrupted invocation. The new estimate does not represent another provider call. The [Debian procedure](../scripts/linux-rehearsal/KEYCLOAK.md#restore-an-interrupted-inbox-task) uses the same driver and a separate stopped volume.
+
 ## Two Windows installations with Keycloak
 
 This check uses two independent device registrations for one synthetic owner. Each phase launches a fresh Windows Flutter tester process. They use the same exact loopback callback **in sequence**. Automated forms supply the owner's password and one-time codes. Flutter performs PKCE, the callback, token exchange, protected storage, session checks and renewal. Operator registration bypasses ticket entry in this check. No system browser, installed UI, second host or physical phone is exercised.
