@@ -93,7 +93,7 @@ Offline checks after building the server run with `python -I -S -B tests/windows
 
 Use only the protected disposable Windows fixture from the preceding HTTPS procedure. Require the original lab to have finished, PostgreSQL to have stopped successfully and the pinned runtime and optimized build to be intact. Use a new lab if provenance or the private ACL is uncertain. This exercise uses the compiled agency and a new cluster. It never starts the prior cluster.
 
-The original one-day issuer certificate may have expired. The recovery command generates a fresh certificate and key for `127.0.0.1` in its new private directory. On the project's pinned Node 24.17.0 it uses [thread-local TLS trust](https://nodejs.org/api/tls.html#tlssetdefaultcacertificatescerts) before opening any HTTPS connections. It records the SHA-256 fingerprint of the certificate in DER form. The Windows trust store and original files are unchanged. This applies only to the recovery CLI. Other HTTPS lab modes still require the original live issuer and its certificate.
+The original one-day issuer certificate may have expired. The recovery command generates a fresh certificate and key for `127.0.0.1` in its new private directory. On the project's pinned Node 24.17.0 it uses [thread-local TLS trust](https://nodejs.org/api/tls.html#tlssetdefaultcacertificatescerts) before opening any HTTPS connections. It records the SHA-256 fingerprint of the certificate in DER form. The Windows trust store and original files are unchanged. The two-installation test below also uses a fresh cluster and certificate. The original single-client and retirement tests require the original live issuer and its certificate.
 
 The generated Quarkus files change during the first Keycloak build. Immediately after the trusted original run, measure those four generated files and keep their digest separately. All other runtime files are checked against the detached compact inventory. A local measurement alone cannot establish vendor authenticity. Use an independently retained build digest on subsequent runs.
 
@@ -121,3 +121,38 @@ Run the independent Windows verifier against the original, trusted, small test f
 ```powershell
 python -I -S -B scripts/inspect-identity-recovery.py $lab '<absolute path to this rehearsal report.json>' $env:POLYLOQUY_RUNTIME_SHA256 '<retained CMS SHA-256>'
 ```
+
+## Two Windows installations with Keycloak
+
+This check uses two independent device registrations for one synthetic owner. Each phase launches a fresh Windows Flutter tester process. They use the same exact loopback callback **in sequence**. Automated forms supply the owner's password and one-time codes. Flutter performs PKCE, the callback, token exchange, protected storage, session checks and renewal. Operator registration bypasses ticket entry in this check. No system browser, installed UI, second host or physical phone is exercised.
+
+### Run from the repository root
+
+1. Use the stopped, private fixture and separately retained inventory and build digests described in [recovery](#coordinated-postgresql-and-agency-recovery-rehearsal). Apply the same directory ownership, resource and trust checks. Leave 15432, 18181 and 18282 free. Keep the test user's temporary path short enough for Win32 cache files. No administrator or real owner account is needed.
+2. Build the committed server with the locked Node packages and TypeScript configuration. Use the project Flutter SDK with its Windows desktop engine artifacts and prepare the locked client packages. Set `FLUTTER_ROOT` to the absolute SDK directory. Use the same pinned Windows nginx binary as in the single-client check. Keep `POLYLOQUY_RUNTIME_SHA256`, `POLYLOQUY_KEYCLOAK_BUILD_SHA256` and `$lab` from the stopped fixture procedure. Use a dedicated shell with no Node options, extra CAs or TLS overrides.
+3. Run the following commands. The command prints the exact receipt path at shutdown. Use that path for the separate readback. Preserve a failed receipt and confirm shutdown before a retry.
+
+```powershell
+$env:POLYLOQUY_TEST_NGINX = (Resolve-Path '<verified nginx.exe>').Path
+node node_modules/typescript/bin/tsc -p tsconfig.server.json
+if ($LASTEXITCODE) { throw 'Server build failed' }
+Push-Location clients/polyloquy
+try {
+    & "$env:FLUTTER_ROOT/bin/flutter.bat" pub get --offline --enforce-lockfile
+    if ($LASTEXITCODE) { throw 'Client setup failed' }
+} finally { Pop-Location }
+node --test tests/native-identity-lab.test.mjs
+if ($LASTEXITCODE) { throw 'Protocol guard tests failed' }
+node --max-old-space-size=136 --v8-pool-size=1 scripts/verify-keycloak.mjs --postgres-https-native-pair (Join-Path $lab 'bootstrap.json')
+if ($LASTEXITCODE) { throw 'Review the redacted report and verify shutdown' }
+python -I -S -B scripts/verify-native-pair.py $lab '<absolute path to this rehearsal report.json>'
+if ($LASTEXITCODE) { throw 'Independent readback failed' }
+```
+
+### What the evidence establishes
+
+The first registration creates a room, discussion and saved mock agent. The second submits a bounded task. After admission the test converts the first receipt to HTTP 503. Both clients exit. The scheduler finishes the work before the next process starts. The sender restores its encrypted draft, rotates the refresh token and explicitly retries the same command. The agency returns the original run with 201. Both clients compare message IDs, text and run ID against the committed history.
+
+The first registration revokes the sender. On reconnect the sender gets 401 and clears the saved cache and key. PostgreSQL still has both provider sessions at this point. The surviving installation can reopen the same history and sign out. Both local retirement jobs are pending when the test agency stops. The harness removes the disposable realm and checks its absence over HTTP and SQL. Separate provider retirement coverage remains in the single-client procedure.
+
+The Python verifier opens the stopped SQLite file read-only and checks integrity, identities, audit order, statuses, request and usage accounting, transcript digest, timing and retirement bindings. It relies on launch timestamps and cleanup evidence in the local report. Retain its receipt hash separately. Confirm PostgreSQL stop 0 and status 3, and check that no owned processes or listeners remain. Private fixtures, databases, generated keys and detailed receipts stay outside Git.

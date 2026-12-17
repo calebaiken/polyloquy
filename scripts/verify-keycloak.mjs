@@ -3,13 +3,18 @@
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { jwtVerify, createRemoteJWKSet } from 'jose';
 import { identityForms } from './support/identity-forms.mjs';
 import { installationClient, apiClientId, keycloakVersion } from './keycloak-profile.mjs';
 
 const check = (condition, message) => { if (!condition) { const error = Error(message); error.safeMessage = message; throw error; } };
-const nativeTls = process.argv[2] === '--postgres-https-native';
+const sourceRoot = fileURLToPath(new URL('../', import.meta.url));
+const digest = file => createHash('sha256').update(readFileSync(join(sourceRoot, file))).digest('hex');
+const pair = process.argv[2] === '--postgres-https-native-pair';
+const nativeTls = pair || process.argv[2] === '--postgres-https-native';
 const recovery = process.argv[2] === '--postgres-https-recovery';
+const freshCluster = pair || recovery;
 const tls = nativeTls || recovery || process.argv[2] === '--postgres-https-retirement';
 check((tls || ['--loopback-lab', '--postgres-lab', '--postgres-retirement-lab'].includes(process.argv[2])) && process.argv.length === 4, 'Explicit lab mode and bootstrap credential file required');
 const retirementMode = ['--postgres-retirement-lab', '--postgres-https-retirement'].includes(process.argv[2]);
@@ -18,10 +23,10 @@ const base = tls ? 'https://127.0.0.1:18181' : 'http://127.0.0.1:18181';
 const root = dirname(resolve(process.argv[3]));
 if (tls) {
   const record = JSON.parse(readFileSync(join(root, 'process.json'), 'utf8'));
-  check(process.platform === 'win32' && (!nativeTls || !process.stdin.isTTY && !process.stdout.isTTY) &&
+  check(process.platform === 'win32' && (!nativeTls || pair || !process.stdin.isTTY && !process.stdout.isTTY) &&
     record.transport === 'https' && record.bind === '127.0.0.1' && record.port === 18181 &&
-    record.postgresStarted && (recovery ? record.finishedAt && record.postgresStopped : !record.finishedAt) && !process.env.NODE_TLS_REJECT_UNAUTHORIZED &&
-    ((recovery && !process.env.NODE_EXTRA_CA_CERTS) ||
+    record.postgresStarted && (freshCluster ? record.finishedAt && record.postgresStopped : !record.finishedAt) && !process.env.NODE_TLS_REJECT_UNAUTHORIZED &&
+    (freshCluster ? !process.env.NODE_EXTRA_CA_CERTS :
       resolve(process.env.NODE_EXTRA_CA_CERTS ?? '') === join(root, 'issuer.crt')), 'Use the opt-in Windows TLS test');
 }
 const credentials = JSON.parse(readFileSync(resolve(process.argv[3]), 'utf8'));
@@ -38,20 +43,24 @@ mkdirSync(receiptRoot, { recursive: false });
 const report = { startedAt: new Date().toISOString(), realm, version: keycloakVersion,
   evidenceClass: 'actual Keycloak with HTTP form driver and real Polyloquy API; not native or production',
   transport: tls ? 'loopback HTTPS issuer, process-only test trust, local PostgreSQL' : 'loopback HTTP', database: postgresMode ? 'actual isolated PostgreSQL18.6, verified by SQL realm/pool readback; not production' : 'isolated H2 dev-file; PostgreSQL acceptance OPEN',
-  sourceFiles: Object.fromEntries(['scripts/keycloak-profile.mjs', 'scripts/support/identity-forms.mjs', 'scripts/verify-keycloak.mjs', 'server/security.ts', 'server/app.ts', ...(postgresMode ? ['scripts/postgres-lab.mjs', 'scripts/start-keycloak-postgres-lab.ps1'] : []),...(retirementMode?['scripts/support/retirement-lab.mjs','scripts/keycloak-retirement-profile.mjs','scripts/verify-device-retirement.mjs','server/device-cleanup.ts','server/keycloak-device-admin.ts','server/storage.ts']:[])].map(file => [file, createHash('sha256').update(readFileSync(file)).digest('hex')])),
+  sourceFiles: Object.fromEntries(['scripts/keycloak-profile.mjs', 'scripts/support/identity-forms.mjs', 'scripts/verify-keycloak.mjs', 'server/security.ts', 'server/app.ts', ...(postgresMode ? ['scripts/postgres-lab.mjs', 'scripts/start-keycloak-postgres-lab.ps1'] : []),...(retirementMode?['scripts/support/retirement-lab.mjs','scripts/keycloak-retirement-profile.mjs','scripts/verify-device-retirement.mjs','server/device-cleanup.ts','server/keycloak-device-admin.ts','server/storage.ts']:[])].map(file => [file, digest(file)])),
   checks: [], cleanup: 'not attempted', remaining: [...(postgresMode ? ['production PostgreSQL operations, TLS and backup/restore'] : ['PostgreSQL']), 'trusted HTTPS', 'system browser and native client', 'OS credential/cache storage', 'iPhone', 'isolated Linux operations'] };
 if (nativeTls) {
   report.evidenceClass = 'Windows Flutter native session with automated Keycloak forms and real API, isolated credentials';
   report.transport = 'loopback HTTPS for issuer and nginx, process-only test trust, HTTP callback and local PostgreSQL';
   report.remaining = ['installed system browser', 'deployment trust', 'production database', 'iPhone', 'isolated Linux'];
-  for (const file of ['scripts/stage-windows-identity.py', 'scripts/export-native-setup.mjs', 'packaging/linux/loopback-https.conf',
+  const harness = pair ? ['scripts/support/native-pair.mjs', 'scripts/support/identity-cluster.mjs',
+    'clients/polyloquy/integration_lab/windows_pair.dart', 'clients/polyloquy/lib/agency_devices.dart',
+    'clients/polyloquy/lib/agency_model.dart', 'dist/server/orchestration.js', 'dist/server/storage.js'] :
+    ['scripts/stage-windows-identity.py', 'clients/polyloquy/integration_lab/live_identity_test.dart'];
+  for (const file of [...harness, 'scripts/export-native-setup.mjs', 'packaging/linux/loopback-https.conf',
     'scripts/support/native-identity.mjs', 'scripts/support/loopback-proxy.mjs',
     'scripts/support/retirement-lab.mjs', 'scripts/keycloak-retirement-profile.mjs',
     'dist/server/device-cleanup.js', 'dist/server/keycloak-device-admin.js',
-    'clients/polyloquy/integration_lab/live_identity_test.dart', 'dist/server/app.js', 'dist/server/security.js',
+    'dist/server/app.js', 'dist/server/security.js',
     'clients/polyloquy/lib/oidc_transport.dart', 'clients/polyloquy/lib/offline_discussions.dart', 'clients/polyloquy/lib/agency_api.dart',
     'clients/polyloquy/lib/native_oidc.dart', 'clients/polyloquy/lib/native_session.dart', 'clients/polyloquy/lib/credential_store.dart']) {
-    report.sourceFiles[file] = createHash('sha256').update(readFileSync(file)).digest('hex');
+    report.sourceFiles[file] = digest(file);
   }
 }
 if (recovery) {
@@ -60,7 +69,7 @@ if (recovery) {
   for (const file of ['scripts/support/identity-cluster.mjs', 'scripts/support/identity-restore.mjs',
     'dist/server/agency-backup.js', 'dist/server/identity-backup.js', 'dist/server/workspace-backup.js',
     'dist/server/app.js', 'dist/server/security.js']) {
-    report.sourceFiles[file] = createHash('sha256').update(readFileSync(file)).digest('hex');
+    report.sourceFiles[file] = digest(file);
   }
 }
 function save() { writeFileSync(join(receiptRoot, 'report.json'), JSON.stringify(report, null, 2)); }
@@ -73,12 +82,16 @@ async function caseOf(name, method) {
 }
 const driver = identityForms({ base, issuer, realm, redirect, clientId, credentials, report, check });
 const { removeRealm, request, admin, renewAdmin, authorization, exchange, refreshed, token, formPost, ownerPassword } = driver;
-let app, ownerId, clientInternalId, apiSecret, session, cluster;
+let app, ownerId, clientInternalId, apiSecret, session, cluster, compiled;
 try {
-  if (recovery) {
+  if (freshCluster) {
     await caseOf('fresh isolated PostgreSQL cluster and owned HTTPS issuer', async () => {
       const { recoveryCluster } = await import('./support/identity-cluster.mjs');
       cluster = recoveryCluster(root, credentials, report, check);
+      if (pair) {
+        const { compilePair } = await import('./support/native-pair.mjs');
+        compiled = compilePair(root, sourceRoot, check);
+      }
       await cluster.start();
     });
   }
@@ -92,6 +105,12 @@ try {
     const { verifyIdentityRestore } = await import('./support/identity-restore.mjs');
     await verifyIdentityRestore({ cluster, issuer, realm, ownerId, clientId, clientInternalId, apiSecret, apiClientId,
       redirect, check, caseOf, admin, renewAdmin, authorization, exchange, refreshed, request, formPost });
+  } else if (pair) {
+    await caseOf('Two Windows installations, MFA, disconnected completion, retry and peer revocation', async () => {
+      const { verifyPair } = await import('./support/native-pair.mjs');
+      return verifyPair({ root, compiled, cluster, admin, realm, issuer, ownerId, clientId, clientInternalId,
+        apiSecret, apiClientId, redirect, postgres, check, authorize: url => authorization({}, false, url) });
+    });
   } else if (nativeTls) {
     await caseOf('Windows PKCE, MFA, credential rotation, draft, local revocation and provider retirement over TLS', async () => {
       const { verifyNative } = await import('./support/native-identity.mjs');
@@ -117,6 +136,7 @@ finally {
         await cluster.startIdentity(cluster.source);
         await renewAdmin();
       }
+      if (pair) await renewAdmin();
       await removeRealm();
       if (postgres) report.postgresCleanup = await postgres.inspect(realm, 0);
       report.cleanup = 'PASS: created disposable realm deleted; absence confirmed' + (postgres ? ' through HTTP and PostgreSQL SQL readback' : '');

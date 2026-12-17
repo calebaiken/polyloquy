@@ -1,0 +1,283 @@
+// Opt-in Windows integration lab. The only browser substitute hands the
+// authorization URL to the parent. Code exchange and refresh stay in Flutter.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:polyloquy/agency_api.dart';
+import 'package:polyloquy/agency_devices.dart';
+import 'package:polyloquy/agency_model.dart';
+import 'package:polyloquy/agency_pairing.dart';
+import 'package:polyloquy/credential_store.dart';
+import 'package:polyloquy/native_oidc.dart';
+import 'package:polyloquy/native_session.dart';
+import 'package:polyloquy/oidc_transport.dart';
+
+void check(bool ok) {
+  if (!ok) throw StateError('Pair rehearsal failed');
+}
+
+Future<void> emit(String kind, [String? value]) async {
+  stdout.writeln(jsonEncode({'kind': kind, 'value': value}));
+  await stdout.flush();
+}
+
+Future<int> probe(AgencyPairing pairing) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+  try {
+    final request = await client.getUrl(pairing.origin.resolve('/api/session'));
+    request.followRedirects = false;
+    final response = await request.close().timeout(const Duration(seconds: 8));
+    await response.drain<void>();
+    return response.statusCode;
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<void> revokePeer(NativeSession session) async {
+  final directory = AgencyDeviceDirectory.secure(session);
+  try {
+    final devices = (await directory.load()).items;
+    final other = devices.singleWhere((d) => !d.isCurrent);
+    check(devices.length == 2 && other.canRevoke);
+    final result = await directory.revoke(other);
+    check(result.deviceId == other.id && result.idpCleanup == 'pending');
+    final fresh = (await directory.load()).items;
+    check(
+      fresh.singleWhere((d) => d.isCurrent).isActive &&
+          !fresh.singleWhere((d) => d.id == other.id).isActive,
+    );
+  } finally {
+    directory.close();
+  }
+}
+
+const prompt = 'Check whether the same task survives a lost receipt.';
+
+Future<void> exercise(
+  NativeSession session,
+  WindowsCredentialStore vault,
+  String phase,
+  String draft,
+) async {
+  final model = AgencyModel();
+  try {
+    final cache = session.authenticatedDiscussionCache()!;
+    await model.connectSecure(session, cache: cache);
+    check(model.connected);
+    if (phase == 'prepare') await model.createRoom('Isolated work');
+    await model.selectRoom(model.list('rooms').single['id'] as String);
+    if (phase == 'prepare') {
+      await model.createThread('One request');
+      await model.createAgent('Observer');
+    }
+    await model.selectThread(model.list('threads').single['id'] as String);
+    check(
+      model.connected && model.mockAgents.values.single.label == 'Observer',
+    );
+    if (phase == 'prepare' || phase == 'submit') {
+      check(
+        model.draft.isEmpty &&
+            model.list('messages').isEmpty &&
+            model.list('runs').isEmpty &&
+            !model.hasPendingSubmission,
+      );
+      if (phase == 'submit') {
+        model.selectAgent(model.mockAgents.keys.single);
+        model.setDraft(prompt);
+        check(model.canSubmit);
+        await model.submit();
+        check(model.hasPendingSubmission && model.error.isNotEmpty);
+      }
+      model.setDraft(draft);
+    } else {
+      check(
+        model.draft == draft &&
+            model.hasPendingSubmission == (phase == 'retry'),
+      );
+      await model.foreground();
+      if (phase == 'retry') {
+        check(model.canRetryPending && model.pendingPrompt == prompt);
+        await model.retryPending();
+      }
+      check(
+        model.connected && !model.hasPendingSubmission && model.draft == draft,
+      );
+      final messages = model.list('messages');
+      final run = model.list('runs').single;
+      check(
+        messages.length == 2 &&
+            messages.first['content'] == prompt &&
+            run['state'] == 'completed' &&
+            run['invocations'] == 1,
+      );
+      final view = jsonEncode([
+        run['id'],
+        for (final m in messages) [m['id'], m['content']],
+      ]);
+      await emit('history', sha256.convert(utf8.encode(view)).toString());
+    }
+    await model.waitForDiscussionCache();
+    final saved = (await cache.read()).single;
+    check(
+      model.discussionCacheWarning == null &&
+          saved.draft == draft &&
+          (phase == 'submit'
+              ? saved.pending?.prompt == prompt
+              : saved.pending == null),
+    );
+    final file =
+        (await (await vault.cacheDirectory()).list().toList()).single as File;
+    final data = latin1.decode(await file.readAsBytes());
+    check(!data.contains(draft) && !data.contains(prompt));
+  } finally {
+    model.dispose();
+  }
+}
+
+Future<void> run() async {
+  final line = await stdin
+      .transform(utf8.decoder)
+      .transform(const LineSplitter())
+      .first;
+  check(line.length <= 16384 && Platform.isWindows);
+  final config = jsonDecode(line) as Json;
+  final phase = config['phase'] as String;
+  final id = config['id'] as String;
+  final root = Directory.current;
+  check(
+    RegExp(r'^[a-f0-9]{32}$').hasMatch(id) &&
+        root.resolveSymbolicLinksSync() == root.path &&
+        root.path.endsWith('\\pair-$id'),
+  );
+  final peer = config['peer'] == true;
+  final label = peer ? 'peer' : 'owner';
+  check(
+    (peer
+            ? {'submit', 'retry', 'denied', 'cleanup'}
+            : {'prepare', 'revoke', 'logout', 'cleanup'})
+        .contains(phase),
+  );
+  final vault = WindowsCredentialStore.forTest(
+    'Polyloquy.test.$id-$label',
+    '${root.path}/$label.lock',
+  );
+  Future<void> empty() async {
+    check(
+      await vault.read() == null &&
+          await vault.readCacheKey() == null &&
+          await (await vault.cacheDirectory()).list().isEmpty,
+    );
+  }
+
+  final first = phase == 'prepare' || phase == 'submit';
+  final session = NativeSession(
+    vault,
+    driverFactory: (binding) => NativeOidcDriver(
+      binding,
+      testBrowser: NativeBrowserFlow(
+        timeout: const Duration(seconds: 75),
+        launch: (uri) async {
+          check(first);
+          await emit('authorization', uri.toString());
+          return true;
+        },
+      ),
+    ),
+  );
+  try {
+    await vault.open();
+    if (phase == 'cleanup') {
+      await session.logout(revoke: false);
+      await empty();
+      return;
+    }
+    final pairing = AgencyPairing.parse(jsonEncode(config['setup']));
+    check(
+      !pairing.testLoopback &&
+          pairing.platform == 'windows' &&
+          pairing.issuer.origin == 'https://127.0.0.1:18181' &&
+          pairing.origin.host == '127.0.0.1' &&
+          pairing.origin.scheme == 'https' &&
+          pairing.redirectUri.toString() == 'http://127.0.0.1:18282/callback',
+    );
+    try {
+      await probe(pairing);
+      throw StateError('Unexpected certificate trust');
+    } on HandshakeException {
+      // Trust these two disposable certificates for this process only.
+      SecurityContext.defaultContext
+        ..setTrustedCertificatesBytes(
+          utf8.encode(config['issuerCert'] as String),
+        )
+        ..setTrustedCertificatesBytes(utf8.encode(config['cert'] as String));
+    }
+    check(await probe(pairing) == 401);
+    final draft = 'Private $label draft $id';
+    if (first) {
+      await empty();
+      await emit('vacant');
+      await session.login(pairing);
+    } else {
+      final previous = jsonDecode((await vault.read())!)['refresh'] as String;
+      final saved = (await session.readSavedDiscussions()).single;
+      check(
+        previous.isNotEmpty &&
+            saved.draft == draft &&
+            saved.pending == null &&
+            !session.signedIn &&
+            session.authenticatedDiscussionCache() == null,
+      );
+      if (phase == 'denied') {
+        check(saved.messages.length == 2);
+        try {
+          await session.restore();
+          throw StateError('Revoked client reconnected');
+        } on AuthFailure catch (error) {
+          check(error.code == 'agency_status_401');
+        }
+        check(
+          !session.signedIn &&
+              await vault.readCacheKey() == null &&
+              await (await vault.cacheDirectory()).list().isEmpty,
+        );
+        await session.logout(revoke: false);
+        await empty();
+        return;
+      }
+      await session.restore();
+      final current = jsonDecode((await vault.read())!)['refresh'] as String;
+      check(current.isNotEmpty && current != previous);
+    }
+    check(session.signedIn && session.pairing.namespace == pairing.namespace);
+    await exercise(session, vault, phase, draft);
+    if (phase == 'revoke') {
+      await revokePeer(session);
+      // Keep the revoker active until the peer has proved its denial.
+    }
+    if (phase == 'logout') {
+      check(await session.logout());
+      await empty();
+    }
+  } finally {
+    await session.dispose();
+  }
+}
+
+Future<void> main() async {
+  try {
+    await run().timeout(const Duration(seconds: 110));
+    await emit('done');
+    exit(0);
+  } catch (_, stack) {
+    final lines = RegExp(r'windows_pair\.dart:(\d+)')
+        .allMatches('$stack')
+        .take(3)
+        .map((m) => m[1])
+        .join(',');
+    await emit('failed', lines);
+    exit(1);
+  }
+}

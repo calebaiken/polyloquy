@@ -89,8 +89,16 @@ async function finishRetirement(config, dbPath, device) {
   return inspect(dbPath, device, 'complete', check);
 }
 
-export async function verifyNative(config) {
-  const { root, issuer, ownerId, clientId, clientInternalId, apiSecret, apiClientId, redirect, postgres, check, authorize } = config;
+export async function nativeCallback(callback, redirect, check) {
+  check(callback.origin + callback.pathname === redirect && !callback.username && !callback.password &&
+    !callback.hash && !callback.searchParams.has('error') && callback.searchParams.get('code') &&
+    callback.searchParams.getAll('code').length === 1, 'Unexpected authorization redirect');
+  const result = await fetch(callback, { redirect: 'error', signal: AbortSignal.timeout(5000) });
+  await result.arrayBuffer();
+  check(result.status === 200 && result.headers.get('cache-control') === 'no-store', 'Native callback refused');
+}
+
+export function nativeFixture(root, check) {
   const nginx = process.env.POLYLOQUY_TEST_NGINX;
   check(nginx && isAbsolute(nginx), 'Absolute nginx executable required');
   const nginxSha256 = createHash('sha256').update(readFileSync(nginx)).digest('hex');
@@ -102,6 +110,12 @@ export async function verifyNative(config) {
     '-subj', '/CN=Disposable agency', '-addext', 'subjectAltName=IP:127.0.0.1', '-out', 'agency.crt', '-keyout', 'agency.key'],
   { windowsHide: true, env, cwd: directory, timeout: 15000, stdio: 'ignore' });
   const cert = readFileSync(join(directory, 'agency.crt'), 'utf8');
+  return { directory, dbPath, env, nginx, nginxSha256, cert };
+}
+
+export async function verifyNative(config) {
+  const { root, issuer, ownerId, clientId, clientInternalId, apiSecret, apiClientId, redirect, postgres, check, authorize } = config;
+  const { directory, dbPath, env, nginx, nginxSha256, cert } = nativeFixture(root, check);
   const store = new Store(dbPath);
   let device;
   try {
@@ -121,11 +135,7 @@ export async function verifyNative(config) {
     console.log(JSON.stringify({ type: 'setup', setup, cert }));
     const request = await receive(reader, check);
     const callback = await authorize(nativeRequest(request.authorization, config, check));
-    check(callback.origin + callback.pathname === redirect && !callback.username && !callback.password &&
-      !callback.hash && callback.searchParams.getAll('code').length === 1, 'Unexpected authorization redirect');
-    const result = await fetch(callback, { redirect: 'error', signal: AbortSignal.timeout(5000) });
-    await result.arrayBuffer();
-    check(result.status === 200 && result.headers.get('cache-control') === 'no-store', 'Native callback refused');
+    await nativeCallback(callback, redirect, check);
     reply = await receive(reader, check);
     check(reply.phase === 'complete' && Number.isInteger(reply.profileBytes) && reply.profileBytes > 0 &&
       reply.profileBytes <= 2560, 'Native client did not finish');
