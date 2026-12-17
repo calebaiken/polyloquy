@@ -21,13 +21,18 @@ export interface KeycloakEnrollmentOptions {
  testLoopback?:boolean;fetch?:typeof fetch;
  /** Direct deletion of known unconsumed orphans is a separate explicit choice. */
  allowPendingRetirement?:boolean;
+ /** Keycloak 26.8.2 resets the approved offline revocation flag on native create.
+  * Opt in only for that pinned deployment. Never used on existing grants. */
+ enforceNativeRevocationOnCreate?:boolean;
 }
 
 export class KeycloakEnrollmentAdmin implements EnrollmentProvisionAdapter,EnrollmentProfileReader {
  readonly issuer:string;
+ readonly #enforceNativeRevocation:boolean;
  readonly #base:string;readonly #clientId:string;readonly #secret:string;readonly #store:Store;readonly #custody:RegistrationCustody;readonly #fetch:typeof fetch;readonly #retirement:boolean;
  readonly #operations=new Set<Operation>();readonly #idleWaiters=new Set<()=>void>();#closed=false;#creating=false;#reading=0;#retiring=false;
  constructor(options:KeycloakEnrollmentOptions){
+  this.#enforceNativeRevocation=options.enforceNativeRevocationOnCreate===true;
   let issuer:URL;try{issuer=new URL(options.issuer);}catch{throw unavailable();}
   const match=issuer.pathname.match(/^((?:\/[A-Za-z0-9_-]+)*)\/realms\/([A-Za-z0-9][A-Za-z0-9_.-]{0,79})$/);
   if(issuer.href!==options.issuer||issuer.username||issuer.password||issuer.search||issuer.hash||!match||match[2]!.toLowerCase()==='master'||(issuer.protocol!=='https:'&&!(options.testLoopback===true&&issuer.protocol==='http:'&&issuer.hostname==='127.0.0.1'&&issuer.port)))throw unavailable();
@@ -86,6 +91,38 @@ export class KeycloakEnrollmentAdmin implements EnrollmentProvisionAdapter,Enrol
   if(validateProfile)validateEnrollmentClientReadback(target,profile);
   this.#active(signal);return profile;
  }
+ // Keycloak's OIDCLoginProtocolFactory.setupClientDefaults sets this flag
+ // false when no backchannel URL exists. Native clients have no such endpoint.
+ // One bound update may enforce the original profile during creation only.
+ async #confirmCreated(target:RegistrationTarget,id:string,signal:AbortSignal){
+  const first=await this.#readKnown(target,id,signal,false);
+  const attributes=z.record(z.string(),z.unknown()).parse(first.attributes);
+  const flag='backchannel.logout.revoke.offline.tokens';
+  if(!this.#enforceNativeRevocation||attributes[flag]!=='false'){
+   validateEnrollmentClientReadback(target,first);
+   return first;
+  }
+  if(attributes['backchannel.logout.url']!=null||first.adminUrl||first.managementUrl)throw unavailable();
+  // This comparison is only a precondition for the PUT. Neither this object
+  // nor the PUT response may serve as the verified enrollment profile.
+  validateEnrollmentClientReadback(target,{...first,attributes:{...attributes,[flag]:'true'}});
+  this.#active(signal);
+  this.#record(target,'provisioning');
+  const known=this.#known(this.#custody.read(target.enrollmentId),target,id);
+  const url=this.#publicClientUrl(target);
+  const response=await this.#request(url,{
+   method:'PUT',headers:{authorization:'Bearer '+known.token,'content-type':'application/json'},
+   body:JSON.stringify(enrollmentClientProfile(target)),
+  },200,signal,true);
+  const value=response.value!;
+  if(value.id!==id||value.clientId!==target.clientId)throw unavailable();
+  // Preserve a rotated credential for operator recovery even if the local
+  // operation was cancelled before the provider finished the write.
+  this.#custody.replaceSignature(target.enrollmentId,known.token,registrationToken(value.registrationAccessToken));
+  this.#active(signal);
+  this.#record(target,'provisioning');
+  return this.#readKnown(target,id,signal,true);
+ }
  async create(raw:EnrollmentProvisionTarget,external:AbortSignal):Promise<unknown>{
   const target=checkedRegistrationTarget(raw);if(this.#creating)throw unavailable();const operation=this.#enter(external);this.#creating=true;let begun=false;
   try{
@@ -96,7 +133,7 @@ export class KeycloakEnrollmentAdmin implements EnrollmentProvisionAdapter,Enrol
    this.#active(operation.signal);this.#record(target,'provisioning');
    if(response.location!==null&&response.location!==this.#publicClientUrl(target))throw unavailable();
    const known=this.#known(this.#custody.read(target.enrollmentId),target);
-   const profile=await this.#readKnown(target,known.id,operation.signal,true);
+   const profile=await this.#confirmCreated(target,known.id,operation.signal);
    this.#record(target,'provisioning');return profile;
   }catch{if(begun){try{this.#custody.uncertain(target);}catch{}}throw unavailable();}
   finally{this.#creating=false;this.#leave(operation);}

@@ -12,6 +12,18 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Single-use native enrollment, 2026-12-17
+
+[Reproduction](POSTGRES_IDENTITY_LAB.md#single-use-windows-enrollment) · [Provider profile](E1_ENROLLMENT_ADMINISTRATION.md#pinned-registration-round-trip-2026-12-17)
+
+Two fresh Windows rehearsals passed with a real disposable Keycloak realm, PostgreSQL and one operator grant each. A signed-in Flutter test client issued the invitation. The second client authenticated separately and claimed it. Both repeat delivery and repeat claim returned 409. The service token had the single scoped create role. Six administrative probes and an unrelated client scope were refused with 403. Anonymous creation failed. Both clients rotated credentials and recovered separate drafts. Peer access was refused with 401 while both provider sessions still existed.
+
+The independent SQLite checks found 12 matched commands per run, a consumed enrollment, one mock invocation at zero cost, one passive delivery, no activation and two local revocations. The mock finished 2,273 and 2,269 ms after closing the last client, respectively, and 39 and 43 ms before the next launch. Realm removal, stopped PostgreSQL, source hashes and listener shutdown were checked. Provider retirement jobs remained pending before realm removal. The verifier also accepted the earlier seven- and nine-command fixtures and rejected 23 modified reports in memory.
+
+Early runs exposed built-in service scope and subject assumptions, a rejected owner scope and a reset logout flag. A later attempt failed the Flutter logout check despite a recorded HTTP 200 and both server revocations. Its precise cause is unresolved. We separated the checks for cleanup and confirmation before the two passing runs. No sign-out requirement was relaxed. Retain the failures in the local record.
+
+Strict TypeScript, server and web builds, Dart analysis, 10 protocol guards and 319 regression tests passed, including 26 registration cases. See the ignored `docs/local/native-invite-1217/` handoff. This tests six sequential Flutter tester processes with automated forms on a single PC. The invitation issuer is test code. Installed issuance, manual transfer, system-browser sign-in, live provider fault recovery, trusted cross-host operation, a physical iPhone and operational Linux remain open. Production startup and the 0.1.21 installer are unchanged.
+
 ### Inbox recovery, 2026-12-17
 
 [Windows 0.1.21 build 22](../packaging/windows/README.md#0121-windows-package-verification) from `b8cc797` passed fresh installation on retry and upgrade from 0.1.20. The first run lost keyboard focus. The passing runs used the blank setup field to focus the application. An independent read of the cabinet verified the 18 installed files and both upgrade rules. Five portable package tests and three staging tests passed. The package is unsigned. Nine modified identity receipts were rejected, including missing Inbox evidence and altered delivery history.

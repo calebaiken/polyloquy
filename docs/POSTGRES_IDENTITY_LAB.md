@@ -156,3 +156,20 @@ The first registration creates a room, discussion and saved mock agent, then sav
 The first registration revokes the sender. On reconnect the sender gets 401 and clears the saved cache and key. PostgreSQL still has both provider sessions at this point. The surviving installation can reopen the same history and sign out. Both local retirement jobs are pending when the test agency stops. The harness removes the disposable realm and checks its absence over HTTP and SQL. Separate provider retirement coverage remains in the single-client procedure.
 
 The Python verifier opens the stopped SQLite file read-only and checks integrity, identities, audit order, statuses, request and usage accounting, transcript and delivery digests, timing and retirement bindings. For the extended case it requires nine ordered commands, two request records, one delivery and no activated agent task. It relies on launch timestamps and cleanup evidence in the local report. Retain its receipt hash separately. Confirm PostgreSQL stop 0 and status 3, and check that no owned processes or listeners remain. Private fixtures, databases, generated keys and detailed receipts stay outside Git.
+
+### Single-use Windows enrollment
+
+Use the prerequisites and build commands in [Two Windows installations with Keycloak](#two-windows-installations-with-keycloak). Use these commands in place of the final guard, rehearsal and readback steps. Keep the private fixture outside the repository's tracked files. On this Windows host the rehearsal required at least 1,536 MiB of commit headroom, 1,024 MiB of available RAM and 420 MiB of free disk at launch.
+
+```powershell
+node --test --test-concurrency=1 tests/native-identity-lab.test.mjs tests/native-enrollment-lab.test.mjs
+if ($LASTEXITCODE) { throw 'Protocol guard tests failed' }
+node --max-old-space-size=136 --v8-pool-size=1 scripts/verify-keycloak.mjs --postgres-https-native-enrollment (Join-Path $lab 'bootstrap.json')
+if ($LASTEXITCODE) { throw 'Check the redacted report and confirm shutdown' }
+python -I -S -B scripts/verify-native-pair.py $lab '<absolute path to this rehearsal report.json>'
+if ($LASTEXITCODE) { throw 'Independent readback failed' }
+```
+
+Only the first installation receives an operator grant. It uses a recent MFA session to request a ten-minute Windows invitation. The second registration is created by the [restricted adapter](E1_ENROLLMENT_ADMINISTRATION.md#pinned-registration-round-trip-2026-12-17). The harness verifies that only the first grant exists before claim and passes the invitation through a private pipe. The peer uses the native enrollment path with its own PKCE and MFA login. The two duplicate requests, delivery and claim, must both return 409. Replayed delivery, a late claim, or an extra registration cannot count as success.
+
+The independent verifier expects 12 audited owner commands, five enrollment HTTP outcomes in order (200, 200, 409, 200, 409), one consumed record without a ticket hash, the correct registration bindings, two local revocations, one mock invocation and one passive delivery. It compares command attempts with results and requires the client observations including cleanup and the peer's 401. Timestamps, provider responses and vault observations come from the test report. They cannot be reconstructed from agency SQLite alone. Verify shutdown as above. The invitation transfer and authentication forms are automated. Physical transfer, human browser use and separate machines remain unverified.

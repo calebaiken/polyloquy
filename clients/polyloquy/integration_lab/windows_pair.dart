@@ -36,6 +36,60 @@ Future<int> probe(AgencyPairing pairing) async {
   }
 }
 
+Future<void> requireConsumed(AgencyApi api, String path, Json body) async {
+  try {
+    await api.request(path, method: 'POST', body: body, strictJsonBytes: 4096);
+  } on AgencyException catch (error) {
+    if (error.status == 409) return;
+    rethrow;
+  }
+  throw StateError('One-time enrollment action repeated');
+}
+
+Future<void> invite(NativeSession session, String id) async {
+  final api = AgencyApi.secure(session);
+  try {
+    final ready = await api.request(
+      '/api/enrollments',
+      method: 'POST',
+      strictJsonBytes: 4096,
+      body: {
+        'requestKey': id,
+        'label': 'Second Windows lab',
+        'platform': 'windows',
+        'redirectUri': session.pairing.redirectUri.toString(),
+      },
+    ) as Json;
+    check(
+      isAgencyUuid(ready['id']) &&
+          ready['state'] == 'ready' &&
+          ready['deliveryAvailable'] == true,
+    );
+    final path = '/api/enrollments/${ready['id']}/delivery';
+    final value = await api.request(
+      path,
+      method: 'POST',
+      body: {},
+      strictJsonBytes: 4096,
+    ) as Json;
+    check(
+      value['enrollmentId'] == ready['id'] &&
+          value['expiresAt'] == ready['expiresAt'],
+    );
+    await requireConsumed(api, path, {});
+    // The parent reads this private pipe. No arguments, log or setup file.
+    await emit(
+      'invitation',
+      jsonEncode({
+        'enrollmentId': value['enrollmentId'],
+        'ticket': value['ticket'],
+      }),
+    );
+  } finally {
+    api.close();
+  }
+}
+
 Future<void> revokePeer(NativeSession session) async {
   final directory = AgencyDeviceDirectory.secure(session);
   try {
@@ -289,7 +343,22 @@ Future<void> run() async {
     if (first) {
       await empty();
       await emit('vacant');
-      await session.login(pairing);
+      if (phase == 'submit' && config['enroll'] == true) {
+        final invitation = config['invitation'] as Json;
+        await session.enroll(
+          pairing,
+          enrollmentId: invitation['enrollmentId'] as String,
+          ticket: invitation['ticket'] as String,
+        );
+        final api = AgencyApi.secure(session);
+        try {
+          await requireConsumed(api, '/api/enrollments/claim', invitation);
+        } finally {
+          api.close();
+        }
+      } else {
+        await session.login(pairing);
+      }
     } else {
       final previous = jsonDecode((await vault.read())!)['refresh'] as String;
       final saved = (await session.readSavedDiscussions()).single;
@@ -324,13 +393,19 @@ Future<void> run() async {
     }
     check(session.signedIn && session.pairing.namespace == pairing.namespace);
     await exercise(session, vault, phase, draft);
+    if (phase == 'prepare' && config['enroll'] == true) {
+      await invite(session, id);
+    }
     if (phase == 'revoke') {
       await revokePeer(session);
       // Keep the revoker active until the peer has proved its denial.
     }
     if (phase == 'logout') {
-      check(await session.logout());
+      // Distinguish local cleanup errors, residual state and a missing
+      // server confirmation without printing exceptions or credentials.
+      final confirmed = await session.logout();
       await empty();
+      check(confirmed);
     }
   } finally {
     await session.dispose();

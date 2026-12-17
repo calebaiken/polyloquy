@@ -14,6 +14,7 @@ import { installationClient } from '../keycloak-profile.mjs';
 import { exportNativeSetup } from '../export-native-setup.mjs';
 import { startTestProxy, until } from './loopback-proxy.mjs';
 import { nativeCallback, nativeFixture, nativeRequest } from './native-identity.mjs';
+import { invitationForPeer, prepareEnrollment, verifyConsumption } from './enrollment-lab.mjs';
 
 const digest = input => createHash('sha256').update(input).digest('hex');
 
@@ -48,7 +49,7 @@ function runner(config, fixture, devices) {
   const env = { ...fixture.env, PATH: process.env.PATH, PATHEXT: process.env.PATHEXT };
   const issuerCert = readFileSync(join(cluster.folder, 'issuer.crt'), 'utf8');
   const launches = [];
-  async function launch(phase, device, history) {
+  async function launch(phase, device, history, invitation) {
     const first = phase === 'prepare' || phase === 'submit';
     check(first !== owned.has(device), 'Unexpected credential target state');
     const started = Date.now();
@@ -73,18 +74,20 @@ function runner(config, fixture, devices) {
     }
     try {
       proc.stdin.end(JSON.stringify({ id, phase, peer: device === devices[1],
-        setup: device.setup, issuerCert, cert: fixture.cert }) + '\n');
+        setup: device.setup, issuerCert, cert: fixture.cert, enroll: config.enroll, invitation }) + '\n');
       if (first) {
         await expect('vacant');
         owned.add(device);
         const url = nativeRequest(await expect('authorization'), { issuer, clientId: device.clientId, redirect }, check);
         await nativeCallback(await authorize(url), redirect, check);
       }
+      const handoff = config.enroll && phase === 'prepare' ? await expect('invitation') : undefined;
       if (history) check(await expect('history') === history, phase + ' history differs from committed agency');
       await expect('done');
       check(await closed === 0, phase + ' client shutdown failed');
       launches.push({ phase, pid: proc.pid, started, exited: Date.now() });
       if (['denied', 'logout', 'cleanup'].includes(phase)) owned.delete(device);
+      return handoff;
     } finally {
       if (proc.exitCode === null && proc.signalCode === null) proc.kill();
       await closed;
@@ -142,24 +145,41 @@ function inspect(path, observations, exitTime, reopenTime, check) {
   } finally { db.close(); }
 }
 
-async function exercise(config, fixture, devices, app, proxy, observations) {
+async function exercise(config, fixture, devices, app, proxy, observations, enrollment) {
   const { attempts, deliveries, responseCodes, mailCodes, authenticatedSessions } = observations;
   const { check, redirect, postgres } = config;
   const { dbPath } = fixture;
   for (const device of devices) {
     device.setup = exportNativeSetup(dbPath, { origin: proxy.origin, deviceId: device.id, platform: 'windows', redirectUri: redirect });
   }
-  const [owner, peer] = devices;
+  const owner = devices[0];
   const { launch, launches, clear } = runner(config, fixture, devices);
-  const clientIds = devices.map(d => d.idpClientId);
+  const record = () => {
+    const rows = app.store.db.prepare('SELECT data FROM security_enrollments').all();
+    check(rows.length === 1, 'Expected one enrollment record');
+    return JSON.parse(rows[0].data);
+  };
   const bothSignedIn = async () => {
+    const clientIds = devices.map(d => d.idpClientId);
     const rows = await postgres.clientSessionCounts(clientIds);
     return clientIds.every(id => rows.some(r => r.clientId === id && r.sessions === 1));
   };
   try {
-    await launch('prepare', owner);
+    const handoff = await launch('prepare', owner);
     check(attempts.length === 0 && deliveries.length === 0, 'Opening the project submitted work');
-    await launch('submit', peer);
+    let invitation;
+    if (enrollment) {
+      const pending = record();
+      invitation = invitationForPeer(handoff, pending, check);
+      const setup = exportNativeSetup(dbPath, { origin: proxy.origin, enrollmentId: pending.id });
+      check(setup.clientId === pending.clientId && pending.actorDeviceId === owner.id &&
+        app.store.db.prepare('SELECT COUNT(*) AS n FROM security_devices').get().n === 1,
+        'Premature device access');
+      devices.push({ id: pending.deviceId, clientId: pending.clientId, idpClientId: pending.idpClientId, setup });
+    }
+    const peer = devices[1];
+    await launch('submit', peer, undefined, invitation);
+    if (enrollment) verifyConsumption(record(), devices, config.enrollmentTrace, observations.invitationCodes, check);
     const exited = launches.at(-1).exited;
     check(attempts.length === 1 && deliveries.length === 1 && attempts[0].status === 201, 'First admission missing');
     await until(bothSignedIn, 'two independent provider sessions');
@@ -190,6 +210,7 @@ async function exercise(config, fixture, devices, app, proxy, observations) {
       'Local device retirement did not persist');
     return { agency: basename(fixture.directory), kernelSha256: config.compiled.kernelSha256,
       nginxSha256: fixture.nginxSha256, launches, ...counts, providerSessions: [1, 1],
+      ...(enrollment ? { enrollment: { ...enrollment.evidence, codes: observations.invitationCodes } } : {}),
       pkce: 'S256', otpLogins: 2, rejectedUntrustedTLS: true, responseCodes, mailCodes, authenticatedSessions,
       separateDrafts: true, rotatedBoth: true, peerRestore, ownerStillAuthorized: true,
       vaultCleanup: true, localRevocations: 2, providerRetirement: 'pending until disposable realm removal' };
@@ -200,25 +221,30 @@ export async function verifyPair(config) {
   const { root, admin, realm, issuer, ownerId, clientId, clientInternalId, apiSecret, apiClientId, redirect, check } = config;
   const fixture = nativeFixture(root, check);
   const { directory, dbPath, env, nginx, cert } = fixture;
-  const secondId = 'polyloquy-device-' + randomUUID();
-  const clients = 'realms/' + realm + '/clients';
-  await admin(clients, 'POST', installationClient(secondId, redirect));
-  const [second] = await admin(clients + '?clientId=' + secondId);
-  check(second.clientId === secondId && second.id !== clientInternalId, 'Second registration missing');
+  const enrollment = config.enroll ? await prepareEnrollment(config) : null;
+  let second;
+  if (!enrollment) {
+    const secondId = 'polyloquy-device-' + randomUUID();
+    const clients = 'realms/' + realm + '/clients';
+    await admin(clients, 'POST', installationClient(secondId, redirect));
+    [second] = await admin(clients + '?clientId=' + secondId);
+    check(second.clientId === secondId && second.id !== clientInternalId, 'Second registration missing');
+  }
   const store = new Store(dbPath);
   let devices;
   try {
     bootstrapOwner(store, { issuer, subject: ownerId });
-    devices = [
-      enrollOperatorDevice(store, { clientId, idpClientId: clientInternalId, label: 'First Windows lab' }),
-      enrollOperatorDevice(store, { clientId: secondId, idpClientId: second.id, label: 'Second Windows lab' }),
-    ];
+    devices = [enrollOperatorDevice(store, { clientId, idpClientId: clientInternalId, label: 'First Windows lab' })];
+    if (second) devices.push(enrollOperatorDevice(store,
+      { clientId: second.clientId, idpClientId: second.id, label: 'Second Windows lab' }));
   } finally { store.close(); }
   const app = await createApp({ dbPath, workspaceRoot: join(directory, 'tools'), startScheduler: 'after-listen',
+    enrollmentFactory: enrollment?.factory,
     oidc: { issuer, audience: apiClientId, introspectionClientId: apiClientId, introspectionSecret: apiSecret } });
   let proxy;
   try {
-    const observations = { attempts: [], deliveries: [], responseCodes: [], mailCodes: [], authenticatedSessions: [] };
+    const observations = { attempts: [], deliveries: [], responseCodes: [], mailCodes: [], authenticatedSessions: [],
+      invitationCodes: [] };
     const routes = new Map([
       ['/api/threads/:id/runs', { sends: observations.attempts, codes: observations.responseCodes }],
       ['/api/rooms/:roomId/communications', { sends: observations.deliveries, codes: observations.mailCodes }],
@@ -226,6 +252,7 @@ export async function verifyPair(config) {
     const submission = req => req.method === 'POST' ? routes.get(req.routeOptions.url) : undefined;
     app.app.addHook('onResponse', async (req, reply) => {
       submission(req)?.codes.push(reply.statusCode);
+      if (req.routeOptions.url?.startsWith('/api/enrollments')) observations.invitationCodes.push(reply.statusCode);
       if (req.url === '/api/session' && req.headers.authorization) {
         observations.authenticatedSessions.push(reply.statusCode);
       }
@@ -246,7 +273,7 @@ export async function verifyPair(config) {
     const backend = new URL(await app.app.listen({ port: 0, host: '127.0.0.1' }));
     app.startRuntime();
     proxy = await startTestProxy({ root: directory, env, nginx, backend, ca: cert });
-    return await exercise(config, fixture, devices, app, proxy, observations);
+    return await exercise(config, fixture, devices, app, proxy, observations, enrollment);
   } finally {
     try { await proxy?.close(); } finally { await app.app.close(); }
   }

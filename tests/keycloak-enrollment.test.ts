@@ -55,6 +55,66 @@ test('one exact create plus fresh RAT readback returns no administrative credent
  const saved=JSON.stringify(f.store.db.prepare('SELECT data FROM security_enrollments').all());assert.equal(saved.includes(rat),false);assert.equal(saved.includes(resigned),false);assert.equal(f.store.db.prepare('SELECT COUNT(*) AS n FROM security_devices').get()?.n,1);
  f.ready(raw);assert.deepEqual(await f.admin.read(f.profileTarget(),new AbortController().signal),f.profile());await assert.rejects(f.create());assert.equal(f.requests.filter(r=>r.method==='POST'&&r.url.endsWith('/default')).length,1);
 });
+const revokeFlag='backchannel.logout.revoke.offline.tokens';
+for(const scenario of ['corrected','already-correct','disabled','wrong-profile','callback','cancelled','foreign-reply','stale-read','retired','lost-update'] as const){
+ test('native logout policy on newly created client: '+scenario,async t=>{
+  const f=await fixture(t);
+  const rotated='synthetic-rotated-'+randomUUID();
+  const path=issuer+'/clients-registrations/default/'+f.target.clientId;
+  const seen:string[]=[];
+  const initial=f.profile();
+  const drift={...initial,attributes:{...initial.attributes,[revokeFlag]:'false'}};
+  const controller=new AbortController();
+  const admin=new KeycloakEnrollmentAdmin({...f.options,
+   enforceNativeRevocationOnCreate:scenario!=='disabled',
+   fetch:async(input,init)=>{
+    if(String(input)!==path)return f.options.fetch(input,init);
+    const method=init?.method??'GET';
+    const auth=new Headers(init?.headers).get('authorization');
+    seen.push(method);
+    assert.equal(init?.redirect,'error');
+    if(method==='PUT'){
+     assert.equal(auth,'Bearer '+resigned);
+     assert.deepEqual(JSON.parse(String(init?.body)),enrollmentClientProfile(f.target));
+     if(scenario==='lost-update')throw Error('synthetic lost update');
+     if(scenario==='retired')f.retire();
+     return json({...initial,id:scenario==='foreign-reply'?randomUUID():initial.id,registrationAccessToken:rotated});
+    }
+    if(seen.length===1){
+     assert.equal(auth,'Bearer '+rat);
+     if(scenario==='cancelled')controller.abort();
+     if(scenario==='wrong-profile')drift.directAccessGrantsEnabled=true;
+     if(scenario==='callback')Object.assign(drift.attributes,{'backchannel.logout.url':'https://other.invalid/logout'});
+     return json({...scenario==='already-correct'?initial:drift,registrationAccessToken:resigned});
+    }
+    assert.equal(auth,'Bearer '+rotated);
+    return json({...scenario==='stale-read'||seen.length>3?drift:initial,registrationAccessToken:rotated});
+   }});
+  t.after(()=>{admin.close();});
+  const attempt=admin.create(f.target,controller.signal);
+  if(scenario==='corrected'||scenario==='already-correct'){
+   const result=await attempt;
+   assert.deepEqual(result,initial);
+   assert.deepEqual(seen,scenario==='corrected'?['GET','PUT','GET']:['GET']);
+   if(scenario==='corrected'){
+    assert.equal(f.vault.read(f.target.enrollmentId).registrationToken,rotated);
+    f.ready(result);
+    await assert.rejects(admin.read(f.profileTarget(),controller.signal));
+    assert.deepEqual(seen,['GET','PUT','GET','GET']);
+   }
+  }else{
+   await assert.rejects(attempt);
+   const entry=f.vault.read(f.target.enrollmentId);
+   assert.equal(entry.phase,'uncertain');
+   assert.deepEqual(seen,['foreign-reply','retired','lost-update'].includes(scenario)?['GET','PUT']:
+      scenario==='stale-read'?['GET','PUT','GET']:['GET']);
+   if(scenario==='retired')assert.equal(entry.registrationToken,rotated);
+   if(scenario==='foreign-reply')assert.equal(entry.registrationToken,resigned);
+  }
+  assert.equal(f.store.db.prepare('SELECT COUNT(*) AS n FROM security_devices').get()?.n,1);
+ });
+}
+
 test('canonical dedicated HTTPS and separate server principal are mandatory',async t=>{
  const f=await fixture(t);for(const patch of [{issuer:'https://idp.invalid/realms/master'},{issuer:issuer+'/'},{issuer:issuer+'?other=true'},{issuer:'http://idp.invalid/realms/registration-component'},{clientId:'polyloquy-api'},{secret:'short'}])assert.throws(()=>new KeycloakEnrollmentAdmin({...f.options,...patch}));assert.equal(Reflect.set(f.admin,'issuer','https://foreign.invalid/realms/other'),false);
 });

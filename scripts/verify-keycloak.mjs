@@ -11,7 +11,8 @@ import { installationClient, apiClientId, keycloakVersion } from './keycloak-pro
 const check = (condition, message) => { if (!condition) { const error = Error(message); error.safeMessage = message; throw error; } };
 const sourceRoot = fileURLToPath(new URL('../', import.meta.url));
 const digest = file => createHash('sha256').update(readFileSync(join(sourceRoot, file))).digest('hex');
-const pair = process.argv[2] === '--postgres-https-native-pair';
+const enroll = process.argv[2] === '--postgres-https-native-enrollment';
+const pair = enroll || process.argv[2] === '--postgres-https-native-pair';
 const nativeTls = pair || process.argv[2] === '--postgres-https-native';
 const recovery = process.argv[2] === '--postgres-https-recovery';
 const freshCluster = pair || recovery;
@@ -55,6 +56,12 @@ if (nativeTls) {
     'dist/server/communications.js',
     'clients/polyloquy/lib/agency_model.dart', 'dist/server/orchestration.js', 'dist/server/storage.js'] :
     ['scripts/stage-windows-identity.py', 'clients/polyloquy/integration_lab/live_identity_test.dart'];
+  if (enroll) {
+    report.enrollmentTrace = [];
+    harness.push('scripts/support/enrollment-lab.mjs', 'clients/polyloquy/lib/native_enrollment.dart',
+      ...['enrollment', 'enrollment-state', 'enrollment-coordinator', 'enrollment-claim', 'enrollment-profile',
+        'enrollment-http', 'enrollment-vault', 'keycloak-enrollment'].map(name => 'dist/server/' + name + '.js'));
+  }
   for (const file of [...harness, 'scripts/export-native-setup.mjs', 'packaging/linux/loopback-https.conf',
     'scripts/support/native-identity.mjs', 'scripts/support/loopback-proxy.mjs',
     'scripts/support/retirement-lab.mjs', 'scripts/keycloak-retirement-profile.mjs',
@@ -111,6 +118,7 @@ try {
     await caseOf('Two Windows installations, MFA, disconnected completion, retry and peer revocation', async () => {
       const { verifyPair } = await import('./support/native-pair.mjs');
       return verifyPair({ root, compiled, cluster, admin, realm, issuer, ownerId, clientId, clientInternalId,
+        enroll, enrollmentTrace: report.enrollmentTrace, request,
         apiSecret, apiClientId, redirect, postgres, check, authorize: url => authorization({}, false, url) });
     });
   } else if (nativeTls) {

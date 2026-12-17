@@ -33,6 +33,16 @@ def verify(root, report_path):
     require(re.fullmatch(r"api-[a-zA-Z0-9]{6}", details["agency"]), "Unexpected agency directory")
     path = root / details["agency"] / "agency.sqlite"
     require(path.resolve(strict=True) == path and path.is_file(), "Unexpected database location")
+    # These client observations have no equivalent in SQLite. Refuse missing
+    # or contradictory evidence even when the service committed both revocations.
+    require(details["pkce"] == "S256" and details["otpLogins"] == 2 and
+            details["providerSessions"] == [1, 1] and details["rejectedUntrustedTLS"] is True and
+            details["authenticatedSessions"] == [200] * 6 + [401, 200] and
+            details["peerRestore"] == 401 and details["ownerStillAuthorized"] is True and
+            details["separateDrafts"] is True and details["rotatedBoth"] is True and
+            details["vaultCleanup"] is True and details["localRevocations"] == 2 and
+            details["providerRetirement"] == "pending until disposable realm removal",
+            "Unexpected authentication, local cleanup or revocation evidence")
     launches = details["launches"]
     require([p["phase"] for p in launches] == ["prepare", "submit", "retry", "revoke", "denied", "logout"]
             and all(p["started"] < p["exited"] for p in launches)
@@ -95,7 +105,14 @@ def verify(root, report_path):
                     (owner["id"], "/api/rooms/:id/agents", 201), (peer["id"], "/api/threads/:id/runs", 503),
                     (peer["id"], "/api/threads/:id/runs", 201), (owner["id"], "/api/devices/:id/revoke", 200),
                     (owner["id"], "/api/session/logout", 200)]
-        actual = [(r["deviceId"], r["route"], r["statusCode"]) for r in events("command_result")]
+        results = events("command_result")
+        def command_identity(event):
+            return tuple(event[key] for key in ("requestId", "deviceId", "accountId", "route", "method"))
+
+        require([command_identity(e) for e in results] ==
+                [command_identity(e) for e in events("command_attempt")] and
+                len({e["requestId"] for e in results}) == len(results), "Command audit mismatch")
+        actual = [(r["deviceId"], r["route"], r["statusCode"]) for r in results]
         if mail:
             route = "/api/rooms/:roomId/communications"
             expected.insert(3, (peer["id"], route, 503))
@@ -103,12 +120,53 @@ def verify(root, report_path):
             require([code for _, path, code in actual if path == route] == details["mailCodes"],
                     "Inbox receipt mismatch")
         run_codes = [code for _, path, code in actual if path == "/api/threads/:id/runs"]
+        grants = rows("security_enrollments")
+        invited = "enrollment" in details
+        require(len(grants) == int(invited) and invited == ("enrollmentTrace" in report),
+                "Enrollment evidence missing or inconsistent")
+        if invited:
+            require(mail, "Inbox evidence missing for enrolled device")
+            invite = details["enrollment"]
+            calls = [["token", 200], ["create", 201], ["read", 200],
+                     ["enforce", 200], ["read", 200], ["read", 200]]
+            require(report["enrollmentTrace"] == invite["provider"] == calls and
+                    invite["restrictedRole"] == "create-client" and invite["denied"] == [403] * 6 and
+                    invite["outOfProfile"] == 403 and invite["anonymous"] in (400, 401, 403),
+                    "Registration authority or profile check failed")
+            grant, = grants
+            require(grant["state"] == "consumed" and grant["createOutstanding"] is False and
+                    "secretHash" not in grant and grant["claimAttempts"] == 1 and
+                    grant["actorDeviceId"] == owner["id"] and grant["deviceId"] == peer["id"] and
+                    grant["clientId"] == peer["clientId"] and grant["idpClientId"] == peer["idpClientId"] and
+                    grant["epoch"] == peer["epoch"] == owner["epoch"] and
+                    grant["issuer"] == "https://127.0.0.1:18181/realms/" + report["realm"] and
+                    grant["platform"] == "windows" and grant["redirectUri"] == "http://127.0.0.1:18282/callback" and
+                    grant["createdAt"] <= grant["consumedAt"] < grant["expiresAt"] == grant["createdAt"] + 600000 and
+                    launches[0]["started"] <= grant["createdAt"] <= launches[0]["exited"] and
+                    launches[1]["started"] <= grant["consumedAt"] <= launches[1]["exited"],
+                    "Enrollment binding or expiration mismatch")
+            for stage in ("reserved", "provisioning", "ready", "claim_attempt", "consumed"):
+                entry, = events("enrollment_" + stage)
+                require(entry["enrollmentId"] == grant["id"], "Unexpected enrollment event")
+                if stage in ("reserved", "consumed"):
+                    require(entry["actorDeviceId"] == owner["id"], "Wrong enrolling installation")
+            require(entry["deviceId"] == peer["id"] and not events("enrollment_uncertain") and
+                    not events("enrollment_retired"), "Unexpected enrollment outcome")
+            routes = ["/api/enrollments"] + ["/api/enrollments/:id/delivery"] * 2 + ["/api/enrollments/claim"] * 2
+            codes = [200, 200, 409, 200, 409]
+            outcomes = events("enrollment_http_result")
+            require([e["requestId"] for e in outcomes[:3]] == [e["requestId"] for e in results[3:6]] and
+                    len({e["requestId"] for e in outcomes}) == len(routes) and invite["codes"] == codes and
+                    [(e["method"], e["route"], e["statusCode"]) for e in outcomes] ==
+                    list(zip(["POST"] * 5, routes, codes)), "Unexpected enrollment audit")
+            expected[3:3] = [(owner["id"], path, code) for path, code in zip(routes[:3], codes[:3])]
         require(actual == expected and run_codes == details["responseCodes"],
                 "Unexpected command, actor or receipt")
         require([(e["actorDeviceId"], e["deviceId"]) for e in events("device_revoked")] ==
                 [(owner["id"], peer["id"]), (owner["id"], owner["id"])], "Unexpected revocation order")
     return {"reportSha256": sha(report_bytes), "integrity": "ok", "commands": len(actual),
             "submissions": details["responseCodes"], "invocations": run["invocations"],
+            **({"enrollment": codes, "consumed": 1} if invited else {}),
             **({"passiveDeliveries": 1, "inboxReceipts": details["mailCodes"], "activations": 0} if mail else {}),
             "closedToFinishMs": elapsed, "finishToNextStartMs": launches[2]["started"] - finished,
             "historySha256": details["history"], "revoked": 2}
