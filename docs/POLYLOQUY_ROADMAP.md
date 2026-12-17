@@ -8,7 +8,9 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 [Four isolated Debian boots](ALPHA_PROGRESS.md#measured-recovery-and-disconnected-work-2026-12-17) verified task completion without an HTTPS listener, interruption accounting, authentication recovery and credential rotation at 832 MiB and 1 GiB. [Repeat under temporary limits](../scripts/linux-rehearsal/STACK.md#measure-service-resources-and-disconnected-work) after changes to the workload or service release. The larger guest had more measured headroom in both cases.
 
-Next for [E3](https://github.com/calebaiken/polyloquy/issues/9), extend the disconnected interval across several bounded work requests. Verify sustained resource use, queue limits, event continuity, reconnect behavior and single charging across repeated cycles. Deployment sizing, operator key custody, trusted private routing, installed Windows acceptance and physical iPhone tests remain open.
+[Four more disconnected batches](ALPHA_PROGRESS.md#four-disconnected-batches-2026-12-17) completed 32 mock tasks with four simultaneous jobs at most. Both protocol clients matched the database after each return, including a planned agency restart. The 832 MiB guest reached only 29.40 MiB of available memory. [E3](https://github.com/calebaiken/polyloquy/issues/9) remains open for deployment sizing, operator key custody, trusted private routing and long-running service verification.
+
+Next, exercise the shared Flutter client's saved cursor, reconnect and retry paths against the same bounded workload in an isolated Windows run. Keep the clean Windows account installation and upgrade, physical iPhone tests and installed two-device acceptance separate.
 
 ## Supervised recovery and device cleanup, 2026-12-17
 

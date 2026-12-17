@@ -154,6 +154,8 @@ def make(args):
         elif args.kc_live or args.kc_stack:
             files["guest-exercise.sh"] = (HERE / "guest-keycloak-live.sh").read_bytes().replace(b"\r\n", b"\n")
             modules = ["keycloak-profile.mjs", "support/identity-forms.mjs"]
+            if args.queue_reconnect:
+                modules.extend(("linux-rehearsal/guest-queue.sh", "linux-rehearsal/queue-client.mjs"))
             if args.measure_resources:
                 modules.append("linux-rehearsal/guest-resources.py")
             if args.stack_reboot:
@@ -235,7 +237,11 @@ if __name__ == "__main__":
                         help="Rotate the disposable introspection credential during service recovery")
     parser.add_argument("--measure-resources", action="store_true",
                         help="Measure a single boot of the supervised stack or rotating recovery under lab limits")
+    parser.add_argument("--queue-reconnect", action="store_true",
+                        help="Exit both clients and reopen them across repeated queue drains")
     options = parser.parse_args()
+    if options.queue_reconnect and not (options.kc_stack and options.measure_resources):
+        parser.error("--queue-reconnect requires --kc-stack and --measure-resources")
     if options.measure_resources and (options.stack_reboot or not (options.kc_stack or options.rotate_service_secret)):
         parser.error("--measure-resources requires a single --kc-stack boot or --rotate-service-secret")
     if options.rotate_service_secret and not options.recovery_service:

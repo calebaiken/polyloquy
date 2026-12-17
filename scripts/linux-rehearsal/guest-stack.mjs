@@ -53,6 +53,8 @@ async function run() {
   await wait('online');
   stage = 'proxy';
   const record = await exerciseKeycloak({ origin: 'https://127.0.0.1:8443', ca, issuer, first, second, forms, report, mark,
+    prepare: existsSync('/run/pqmedia/guest-queue.sh')
+      ? (await import('./queue-client.mjs')).prepare : undefined,
     unattended: existsSync('/run/pqmedia/guest-resources.py') ? async () => {
       signal('unattended');
       await wait('reconnected');
@@ -74,7 +76,7 @@ async function run() {
 
 // Run the same protocol against a disposable Windows cluster or the Debian services.
 export async function exerciseKeycloak({ origin, ca, issuer, first, second, forms, report, mark,
-  restart, interrupt, outage, reconnect, save, unattended }) {
+  restart, interrupt, outage, reconnect, save, unattended, prepare }) {
   const { probe, send, exercise } = stackClient(origin, ca);
   await probe();
   mark('PROXY-CHECKED');
@@ -99,6 +101,7 @@ export async function exerciseKeycloak({ origin, ca, issuer, first, second, form
   check(trace[1].fieldNames.includes('totpSecret') && trace[4].fieldNames.includes('otp') &&
     !trace[4].fieldNames.includes('totpSecret') && a.session.deviceId !== b.session.deviceId);
   mark('MFA-TWO');
+  if (prepare) return prepare(send, issuer, first, second, a, b);
   const { record, confirm } = await exercise(a, b, { mark, restart, interrupt, unattended });
   const rotated = await forms.refreshed(a.refresh);
   check(rotated.status === 200 && rotated.json().refresh_token !== a.refresh);

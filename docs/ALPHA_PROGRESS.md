@@ -12,6 +12,27 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Four disconnected batches, 2026-12-17
+
+[Reproduction steps](../scripts/linux-rehearsal/STACK.md#repeat-queue-drains-with-both-clients-closed) · [Host audit](../scripts/linux-rehearsal/audit-queue.py) · [E3](https://github.com/calebaiken/polyloquy/issues/9)
+
+The verified [release](https://github.com/calebaiken/polyloquy/commit/653cbc1a7bae54a44f676bac94597244a8588b92) ran on a fresh, offline Debian 13.8 guest with one CPU and 832 MiB of RAM. The test medium had SHA-256 `ca1a832434823f8af65bb749ad9b7c42a3c5c1aca07046baa6c0d49d343bce96`. Readback checked all 43 compiled files and 76 vendor archives. Two protocol clients signed in with MFA through the local Keycloak and PostgreSQL services. Each new client process rotated its own refresh token. The agency restarted after the second drain, before either client reconnected.
+
+| Sender | Running / queued at disconnect | Drain, seconds | Observed offline, seconds | Events replayed per client |
+| --- | --- | ---: | ---: | ---: |
+| A | 4 / 4 | 4.024 | 14.025 | 177 |
+| B | 4 / 4 | 4.234 | 14.234 | 182 |
+| A | 4 / 4 | 4.240 | 14.241 | 183 |
+| B | 4 / 4 | 4.243 | 14.244 | 183 |
+
+Both clients were closed and nginx was stopped during each drain. Across 32 completed tasks the stopped database showed one attempt, one reply and one priced mock usage entry per task. The simulation totaled 204,098 microdollars. All 36 peer retries returned existing work. Four changed requests and four attempts to exceed the lineage cap returned HTTP 409. Both clients matched the database for their replay and selected snapshot fields at each return.
+
+The sampler recorded 777 readings over 196.374 seconds with a maximum gap of 270 ms. CPU was 34.68% busy. Available memory fell to 29.40 MiB with 3.140 seconds of memory pressure. Free state space fell to 44.41 MiB. There was no swap, observed service limit hit or OOM kill. This short run leaves little memory margin and does not establish deployment capacity.
+
+An earlier boot ended without a terminal record. The next reached the admission limit during batch four. The Windows test reproduced HTTP 429 during batch two. Pacing the test bursts preserved all eight simultaneous activation requests and the original server limit. The final Windows check used a synthetic issuer and an active loopback proxy. It matched the 32 tasks, 32 charges, 36 retries, eight refusals and total simulated cost. Streaming produced different event counts on Windows, with both clients matching their own database.
+
+Each host audit rejected eleven altered records. The repeated Debian audit and all four previous resource reports were byte-identical to the first reports. All 22 Python and nine Node rehearsal tests passed. Detailed evidence stays in `docs/local/queue-1217/`. Physical iPhone, installed Windows and two-device testing remain open, along with trusted private routing, operator custody and long-running service validation. No live inference was purchased or performed.
+
 ### Measured recovery and disconnected work, 2026-12-17
 
 [Reproduction steps and limits](../scripts/linux-rehearsal/STACK.md#measure-service-resources-and-disconnected-work) · [Guest sampler](../scripts/linux-rehearsal/guest-resources.py) · [Host verifier](../scripts/linux-rehearsal/audit-resources.py)

@@ -96,6 +96,39 @@ The limits apply to temporary units and a runtime-only agency override. The memo
 
 CPU time and memory peaks use the last or highest sampled kernel counters for each cgroup lifetime. A final increment between samples can be missed. Busy CPU excludes idle and I/O wait. Pressure reports cumulative microseconds when at least one task was stalled for each resource. Categories can overlap. Whole-guest measurements include the test driver and sampler. The brief outage and deterministic workload do not establish long-running reliability or live-provider performance.
 
+## Repeat queue drains with both clients closed
+
+Use the fresh single-boot procedure above, with one CPU, the temporary service limits and a blank `PQ-EMPTY-STACK` disk. Build the ISO with the following command in place of the regular stack build. Use new filenames or a fresh working directory for each attempt.
+
+```powershell
+python -I -S -B "$tools/make-seed.py" @inputs --kc-stack $packages --measure-resources --queue-reconnect --output stack.iso
+if ($LASTEXITCODE) { throw 'Queue media creation failed' }
+```
+
+The two separate installation registrations use the same synthetic owner. The initial client completes both MFA logins and exits. On each later start, a short-lived [client process](queue-client.mjs) exchanges its own saved refresh token, requires rotation and checks the agency, epoch and device session. Client state stays in a private directory on guest tmpfs. Never use a real grant.
+
+1. Alternate the sender over four rounds. Address eight distinct agents using the priced streaming mock. Deliver a ninth request in the same lineage. Activate only the first eight concurrently. Allow 4.1 seconds before each submission and retry burst for the normal shared admission limit of 32 requests replenished at eight per second.
+2. [Stop nginx](guest-queue.sh) after the sender exits. Check that no client process, HTTPS listener or established agency connection remains. A read-only SQLite observer must see four running and four queued tasks. Require eight completions in under 30 seconds and ten more seconds with unchanged event, task, result and usage counts.
+3. Restart nginx each round and the agency after the second drain. Reopen both clients concurrently. Compare the ordered room events from the previous cursor in pages of 23, as well as run, message, usage and inbox data. Through the other registration, repeat the send and all eight activations. A version change and the ninth activation must both return HTTP 409.
+4. After clean guest shutdown, run the [host audit](audit-queue.py) on the stopped volume. Use the same pins and verified reader as the ordinary stack audit. Preserve the original disks, serial output and report privately.
+
+```powershell
+python -I -S -B "$tools/audit-queue.py" kcstage.log stack.log agency.raw $sevenZip `
+    --revision $candidateRevision --package-sha256 $newHash
+if ($LASTEXITCODE) { throw 'Queue audit failed' }
+```
+
+The host reconstructs concurrency from every job transition, pairs command attempts with results and checks each charge and reply against the recorded outage. It independently reconstructs both clients’ replay and snapshot hashes from SQLite. It also requires four measured proxy gaps spanned by the expected agency process. The audit must reject all eleven alterations to in-memory copies.
+
+For a separate Windows process check, use a compiled checkout with the pinned Windows nginx path, Node and Python as above.
+
+```powershell
+node --max-old-space-size=96 --v8-pool-size=1 scripts/linux-rehearsal/check-queue.mjs $nginx
+if ($LASTEXITCODE) { throw 'Windows queue check failed' }
+```
+
+Windows exercises the same requests, restart and SQLite checks with a synthetic issuer and two in-process clients. It leaves the proxy running. Only the Debian exercise tests the absence of both client processes and the HTTPS listener. Neither exercise installs a native client, contacts a model provider or measures production capacity.
+
 ## Reopen the same agency after a full reboot
 
 Use the same checks and **new** overlay, agency disk and log from the fresh-run procedure above. Make this choice before building the medium or starting QEMU. This variant runs the first exercise, stops the services cleanly after the earlier process crash, then reboots Debian once and starts the stack again from the per-boot hook. It exercises continuity of the existing databases. Recovery from a backup must instead invalidate the old device grants.

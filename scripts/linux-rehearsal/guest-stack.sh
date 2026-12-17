@@ -118,6 +118,10 @@ if test "$resume" = 1; then
         NODE_EXTRA_CA_CERTS="$run/issuer.crt" node --max-old-space-size=80 --v8-pool-size=1 "$handoff" client
 else
 touch "$run/online"
+if test -f "$media/guest-queue.sh"; then
+    wait "$driver"
+    source "$media/guest-queue.sh"
+else
 if test -n "$observer"; then
     wait_client unattended 0.05
     # Both clients are waiting on the same local barrier. Remove their only
@@ -203,6 +207,7 @@ wait_client reconnect
 start_issuer pqoriginal
 touch "$run/returned"
 wait "$driver"
+fi
 fi
 stop_services
 stop_issuer

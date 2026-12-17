@@ -40,11 +40,14 @@ def summarize_unit(samples, policy, starts):
                 observedThrottledUs=sum(series[-1]["throttledUs"] for series in epochs.values()))
 
 
-def summarize(rows, log, recovery):
+def summarize(rows, log, recovery, *, queue=False):
     second = "pq-issuer-pqrecovery-2" if recovery else "pq-issuer-pqoriginal-2"
     first = "pq-issuer-pqoriginal-1"
     policies = {"pqpostgres": (128, 64, 100), first: (512, 128, 100), second: (512, 128, 100),
                 "polyloquy": (224, 64, 90), "pqproxy": (48, 16, 100)}
+    if queue:
+        require(not recovery, "Queue test cannot reuse the recovery profile")
+        del policies[second]  # the queue keeps the original issuer running
     require(2 <= len(rows) <= 7200 and not rows[0]["units"] and not rows[-1]["units"],
             "Missing startup or shutdown samples")
     by_name = {name: [] for name in policies}
@@ -72,7 +75,8 @@ def summarize(rows, log, recovery):
     units = {}
     for name, samples in by_name.items():
         starts = [int(x) for x in re.findall(r"^PQ-STACK-LISTEN " + name + r" \d+ (\d+)$", log, re.M)]
-        count = {"polyloquy": 3, "pqproxy": 1 if recovery else 2}.get(name, 0)
+        counts = {"polyloquy": 2, "pqproxy": 5} if queue else {"polyloquy": 3, "pqproxy": 1 if recovery else 2}
+        count = counts.get(name, 0)
         require(len(set(starts)) == len(starts) == count, "Wrong service starts")
         units[name] = summarize_unit(samples, policies[name], starts)
     begin, end = rows[0], rows[-1]
@@ -87,17 +91,18 @@ def summarize(rows, log, recovery):
                 pressureSomeUs={k: v - begin["stallsUs"][k] for k, v in end["stallsUs"].items()}, services=units)
 
 
-def proxy_gap(rows, log, interval_ms):
-    # The first agency process must span the entire sampled gap between
+def proxy_gap(rows, log, interval_ms, index=0):
+    # The same agency process must span the entire sampled gap between
     # the two independently identified proxy lifetimes.
     proxy = [int(p) for p in re.findall(r"^PQ-STACK-LISTEN pqproxy 8443 (\d+)$", log, re.M)]
-    agency = int(re.search(r"^PQ-STACK-LISTEN polyloquy 4317 (\d+)$", log, re.M)[1])
+    agencies = re.findall(r"^PQ-STACK-LISTEN polyloquy 4317 (\d+)$", log, re.M)
+    agency = int(agencies[0 if index < 2 else 1])  # planned restart after batch two
 
     def indices(pid):
         return [i for i, row in enumerate(rows)
                 if pid in row["units"].get("pqproxy", {}).get("processes", ())]
 
-    left, right = max(indices(proxy[0])), min(indices(proxy[1]))
+    left, right = max(indices(proxy[index])), min(indices(proxy[index + 1]))
     gap = rows[left+1:right]
     require(len(gap) >= 2 and rows[right]["ms"] - rows[left]["ms"] >= interval_ms and
             all("pqproxy" not in row["units"] and "pq-issuer-pqoriginal-1" in row["units"] and
@@ -106,7 +111,7 @@ def proxy_gap(rows, log, interval_ms):
     return dict(samples=len(gap), sampleSpanMs=gap[-1]["ms"] - gap[0]["ms"])
 
 
-def verify(path, log, boot, *, recovery, interval_ms=None):
+def verify(path, log, boot, *, recovery, interval_ms=None, drains=None):
     require(not path.is_symlink() and 0 < path.stat().st_size <= 32 * MIB, "Wrong sample file")
     raw = path.read_bytes()
     digest = sha256(raw).hexdigest()
@@ -115,7 +120,10 @@ def verify(path, log, boot, *, recovery, interval_ms=None):
             log.index("\nPQ-RESOURCES " + digest + "\n") < log.index(cold), "Unbound telemetry")
     header, *rows = map(json.loads, raw.splitlines())
     require(header == dict(boot=boot, cpus=1, hz=100), "Wrong boot or CPU")
-    report = dict(boot=boot, sha256=digest, **summarize(rows, log, recovery))
-    if not recovery:
+    report = dict(boot=boot, sha256=digest, **summarize(rows, log, recovery, queue=drains is not None))
+    if drains is not None:
+        require(len(drains) == 4, "Wrong queue interval count")
+        report["proxyGaps"] = [proxy_gap(rows, log, duration, i) for i, duration in enumerate(drains)]
+    elif not recovery:
         report["proxyGap"] = proxy_gap(rows, log, interval_ms)
     return report

@@ -61,6 +61,9 @@ install -m 0644 keycloak-profile.mjs /opt/pqlive/scripts/
 install -m 0644 identity-forms.mjs /opt/pqlive/scripts/support/
 if test -f guest-stack.sh; then
     install -m 0644 guest-stack.mjs stack-api.mjs /opt/pqlive/scripts/linux-rehearsal/
+    if test -f guest-queue.sh; then
+        install -m 0644 queue-client.mjs /opt/pqlive/scripts/linux-rehearsal/
+    fi
 else
     install -m 0644 guest-keycloak.mjs /opt/pqlive/scripts/linux-rehearsal/
     install -m 0644 identity-restore.mjs loopback-proxy.mjs /opt/pqlive/scripts/support/
