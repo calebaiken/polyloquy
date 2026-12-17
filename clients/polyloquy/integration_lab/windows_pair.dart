@@ -246,6 +246,55 @@ Future<void> exercise(
   }
 }
 
+// Identify the last session operation without capturing arguments or errors.
+class _TestVault extends WindowsCredentialStore {
+  _TestVault(super.target, super.lockPath) : super.forTest();
+
+  String step = 'idle';
+
+  @override
+  Future<void> remove() async {
+    step = 'remove';
+    await super.remove();
+    step = 'readback';
+  }
+
+  @override
+  Future<String?> read() async {
+    final value = await super.read();
+    if (step == 'readback') {
+      step = value == null ? 'cleared' : 'residual';
+    }
+    return value;
+  }
+}
+
+// Only collect presence after a failed logout, while the test vault is still
+// leased. Never return values, OS messages, filenames or exception strings.
+class _CleanupFailure implements Exception {
+  final String presence;
+  _CleanupFailure(this.presence);
+
+  static Future<_CleanupFailure> inspect(_TestVault vault) async {
+    final step = vault.step;
+    Future<String> present(Future<bool> Function() probe) async {
+      try {
+        return await probe() ? '1' : '0';
+      } catch (_) {
+        return '?';
+      }
+    }
+
+    final session = await present(() async => await vault.read() != null);
+    final key = await present(() async => await vault.readCacheKey() != null);
+    final files = await present(() async {
+      final directory = await vault.cacheDirectory();
+      return !await directory.list(followLinks: false).isEmpty;
+    });
+    return _CleanupFailure('$step/$session$key$files');
+  }
+}
+
 Future<void> run() async {
   final line = await stdin
       .transform(utf8.decoder)
@@ -269,7 +318,7 @@ Future<void> run() async {
             : {'prepare', 'revoke', 'logout', 'cleanup'})
         .contains(phase),
   );
-  final vault = WindowsCredentialStore.forTest(
+  final vault = _TestVault(
     'Polyloquy.test.$id-$label',
     '${root.path}/$label.lock',
   );
@@ -388,8 +437,13 @@ Future<void> run() async {
     if (phase == 'logout') {
       // Distinguish local cleanup errors, residual state and a missing
       // server confirmation without printing exceptions or credentials.
-      final confirmed = await session.logout();
-      await empty();
+      final bool confirmed;
+      try {
+        confirmed = await session.logout();
+        await empty();
+      } catch (_) {
+        throw await _CleanupFailure.inspect(vault);
+      }
       check(confirmed);
     }
   } finally {
@@ -402,6 +456,9 @@ Future<void> main() async {
     await run().timeout(const Duration(seconds: 110));
     await emit('done');
     exit(0);
+  } on _CleanupFailure catch (failure) {
+    await emit('cleanup_failed', failure.presence);
+    exit(1);
   } catch (_, stack) {
     final lines = RegExp(r'windows_pair\.dart:(\d+)')
         .allMatches('$stack')

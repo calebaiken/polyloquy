@@ -22,7 +22,38 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def verify(root, report_path):
+def verify_restart(details, finished, launches, timestamps):
+    restart = details["agencyRestart"]
+    old, new = restart["originalPid"], restart["replacementPid"]
+    require(len(launches) == 6 and all(type(row[key]) is int and row[key] > 0
+                                      for row in launches for key in ("pid", "started", "exited")),
+            "Invalid client process record")
+    require(all(type(pid) is int and pid > 0 for pid in (old, new)) and old != new and
+            new not in {row["pid"] for row in launches[2:]} and
+            old not in {row["pid"] for row in launches},
+            "Agency process identity mismatch")
+    offline, ready = restart["offlineAt"], restart["readyAt"]
+    require(all(type(restart[key]) is int for key in
+                ("offlineAt", "readyAt", "closedAt", "unavailable", "unauthenticated", "exitCode")) and
+            restart["unavailable"] == 502 and restart["unauthenticated"] == 401 and restart["exitCode"] == 0 and
+            finished < offline < ready <= launches[2]["started"] and
+            launches[-1]["exited"] <= restart["closedAt"], "Missing disconnected restart")
+    # Both replays and both retirement requests must be recorded by the
+    # replacement. Cross-check the ordering against SQLite's own clock.
+    phases = [0] * 6 + [1, 1, 2, 2, 3, 5]
+    require(len(timestamps) == len(phases), "Restart requires both enrollment and mail")
+    for created, phase in zip(timestamps, phases):
+        instant = datetime.fromisoformat(created.replace("Z", "+00:00"))
+        require(instant.tzinfo is not None, "Command timestamp has no time zone")
+        when = round(instant.timestamp() * 1000)
+        require(launches[phase]["started"] <= when <= launches[phase]["exited"],
+                "Command outside client lifetime")
+    # The two probes bracket the handoff. They do not time the exact outage.
+    return {"restartVerified": True, "probeIntervalMs": ready - offline,
+            "postRestartCommands": 4, "replacementExit": 0}
+
+
+def verify(root, report_path, *, require_restart=False):
     report_bytes = report_path.read_bytes()
     report = json.loads(report_bytes)
     cluster = report["recoveryCluster"]
@@ -162,9 +193,18 @@ def verify(root, report_path):
             expected[3:3] = [(owner["id"], path, code) for path, code in zip(routes[:3], codes[:3])]
         require(actual == expected and run_codes == details["responseCodes"],
                 "Unexpected command, actor or receipt")
+        restart = report.get("restartRequired", False)
+        require(type(restart) is bool and restart == ("agencyRestart" in details) and
+                (restart or not require_restart), "Restart evidence missing or inconsistent")
+        restart_proof = {}
+        if restart:
+            require(mail and invited and "scripts/support/reopened-agency.mjs" in report["sourceFiles"],
+                    "Restart evidence is incomplete")
+            timestamps = db.execute("SELECT created_at FROM events WHERE type='security.command_result' ORDER BY id")
+            restart_proof = verify_restart(details, finished, launches, [row[0] for row in timestamps])
         require([(e["actorDeviceId"], e["deviceId"]) for e in events("device_revoked")] ==
                 [(owner["id"], peer["id"]), (owner["id"], owner["id"])], "Unexpected revocation order")
-    return {"reportSha256": sha(report_bytes), "integrity": "ok", "commands": len(actual),
+    return {"reportSha256": sha(report_bytes), "integrity": "ok", "commands": len(actual), **restart_proof,
             "submissions": details["responseCodes"], "invocations": run["invocations"],
             **({"enrollment": codes, "consumed": 1} if invited else {}),
             **({"passiveDeliveries": 1, "inboxReceipts": details["mailCodes"], "activations": 0} if mail else {}),
@@ -183,8 +223,9 @@ def issuer_matches(report, jobs, devices):
 
 if __name__ == "__main__":
     try:
-        root_path, receipt = map(Path, sys.argv[1:])
-        print(json.dumps(verify(root_path.resolve(strict=True), receipt)))
+        strict = sys.argv[1:2] == ["--require-restart"]
+        root_path, receipt = map(Path, sys.argv[2:] if strict else sys.argv[1:])
+        print(json.dumps(verify(root_path.resolve(strict=True), receipt, require_restart=strict)))
     except VerificationError as exc:
         sys.exit(str(exc))
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, sqlite3.Error):

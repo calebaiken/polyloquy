@@ -447,6 +447,30 @@ class EncryptedDiscussionCache implements DiscussionCache {
   @override
   Future<void> clear() => clearStorage(_store);
 
+  static Future<bool> _removeCacheFile(
+    OfflineCacheKeyStore store,
+    String name,
+  ) async {
+    // A Windows reader can briefly deny deletion even after our own handles
+    // close. The key has already been retired or its failure recorded. Only
+    // retry a sharing violation, rechecking directory and file type each time.
+    for (var attempt = 0; ; attempt++) {
+      final file = await _file(store, name);
+      if (!await _fileExists(file)) return true;
+      try {
+        await file.delete();
+        return !await _fileExists(file);
+      } on FileSystemException catch (error) {
+        if (!Platform.isWindows ||
+            error.osError?.errorCode != 32 ||
+            attempt >= 4) {
+          rethrow;
+        }
+        await Future<void>.delayed(Duration(milliseconds: 20 << attempt));
+      }
+    }
+  }
+
   static Future<void> clearStorage(OfflineCacheKeyStore store) async {
     var failed = false;
     try {
@@ -470,9 +494,7 @@ class EncryptedDiscussionCache implements DiscussionCache {
     }
     for (final name in [_name, '$_name.tmp']) {
       try {
-        final file = await _file(store, name);
-        if (await _fileExists(file)) await file.delete();
-        failed |= await _fileExists(file);
+        if (!await _removeCacheFile(store, name)) failed = true;
       } catch (_) {
         failed = true;
       }

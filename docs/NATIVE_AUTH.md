@@ -114,6 +114,8 @@ The cache reserves each retained discussion's draft and metadata first. The rema
 
 [Windows process verification](../packaging/windows/README.md#protected-draft-recovery-in-flutter-processes) exercises the lease, encrypted storage, lost receipts and confirmed device revocation with disposable credentials.
 
+On Windows, sign-out first removes the offline key and checks that it is gone. If another reader temporarily denies deletion of the encrypted file or its staging file, the source client retries only Windows sharing error 32 after 20, 40, 80 and 160 ms. It checks the directory and file type again before each attempt. A persistent lock, an unexpected file type or a key removal failure still produces a cleanup warning. Close any reader and retry sign-out. This change follows the 0.1.23 installer.
+
 ### Managing a second installation
 
 From signed-in connection settings, **Manage installations** reads the authenticated session and its device list. The owner can inspect the full ID, label and grant state of each installation. To retire a peer, select **Revoke** and confirm its full ID. The current installation uses the separate sign-out action.

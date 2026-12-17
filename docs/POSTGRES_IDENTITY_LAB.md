@@ -176,6 +176,29 @@ This exercises the issuing service. Flutter widget tests cover confirmation, foc
 
 The independent verifier expects 12 audited owner commands, five enrollment HTTP outcomes in order (200, 200, 409, 200, 409), one consumed record without a ticket hash, the correct registration bindings, two local revocations, one mock invocation and one passive delivery. It compares command attempts with results and requires the client observations including cleanup and the peer's 401. Timestamps, provider responses and vault observations come from the test report. They cannot be reconstructed from agency SQLite alone. Verify shutdown as above. The invitation transfer and authentication forms are automated. Physical transfer, human browser use and separate machines remain unverified.
 
+### Retrying after replacing the agency process
+
+Use the same prerequisites, build and disposable fixture as the single-use enrollment rehearsal above. Budget another 65 MiB for the Flutter kernel before the server's disk check. Run from the repository root.
+
+```powershell
+node --test --test-concurrency=1 tests/native-identity-lab.test.mjs tests/native-enrollment-lab.test.mjs tests/native-agency-restart.test.mjs
+if ($LASTEXITCODE) { throw 'Protocol guard tests failed' }
+python -I -S -B tests/native_restart_test.py
+if ($LASTEXITCODE) { throw 'Chronology controls failed' }
+node --max-old-space-size=136 --v8-pool-size=1 scripts/verify-keycloak.mjs --postgres-https-native-restart (Join-Path $lab 'bootstrap.json')
+if ($LASTEXITCODE) { throw 'Check the redacted report and confirm shutdown' }
+python -I -S -B scripts/verify-native-pair.py --require-restart $lab '<absolute path to this rehearsal report.json>'
+if ($LASTEXITCODE) { throw 'Independent restart readback failed' }
+```
+
+The original service enrolls the second installation. It commits an Inbox delivery and a mock run, but the test substitutes HTTP 503 for both responses. After both client processes exit and the mock finishes, the coordinator closes the agency listener, scheduler and database. The loopback proxy must return 502. A separate Node process reopens the same database and listens on the same port. An unauthenticated probe must receive 401 before a client can resume. The new process has no enrollment adapter or response fault injection.
+
+Both explicit retries must return 201 with the original IDs and identical request fingerprints. The auditor opens SQLite read-only and checks the command timeline against the six client process lifetimes, single invocation, passive delivery, matching history and both revocations. The strict option rejects older receipts without a restart. The coordinator, proxy and identity service remain up through the handoff. This exercises a controlled agency replacement after completion. Abrupt mid-inference failure, a machine reboot, physical devices and a live provider need separate evidence.
+
+If the final owner sign-out throws or the local emptiness check fails, the lab checks for a leftover session entry, offline key and files while it still holds the lease. Each observation is present, absent or unknown. A session entry may be a signed-out marker, and a key may be a replacement. Presence alone cannot establish that a credential is usable. An empty result after an error still fails the rehearsal. The separate cleanup launch and disposable realm teardown cannot turn that failure into a pass.
+
+The diagnostic stage reflects the session entry only. `idle` precedes removal, `remove` indicates that removal threw, `readback` indicates that the next read did not finish successfully, `residual` indicates a nonempty read after removal, and `cleared` indicates an empty read. Only these fixed labels and presence states are allowed in the report.
+
 ### Interrupted registration across agency restarts
 
 Use a clean build of this revision with the stopped disposable Windows fixture and the two independently retained runtime digests described above. This mode starts its own PostgreSQL cluster and Keycloak realm. Keep the original private ACL and clean process environment. Keep both loopback ports free. The driver supplies new temporary test trust to each process. Never substitute a shared realm or a live agency.

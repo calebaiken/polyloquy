@@ -11,6 +11,7 @@ import { createApp } from '../../dist/server/app.js';
 import { Store } from '../../dist/server/storage.js';
 import { bootstrapOwner, enrollOperatorDevice } from '../../dist/server/security.js';
 import { installationClient } from '../keycloak-profile.mjs';
+import { bodyHash, reopenAgency } from './reopened-agency.mjs';
 import { exportNativeSetup } from '../export-native-setup.mjs';
 import { startTestProxy, until } from './loopback-proxy.mjs';
 import { nativeCallback, nativeFixture, nativeRequest } from './native-identity.mjs';
@@ -42,6 +43,13 @@ export function compilePair(root, sourceRoot, check) {
 
 // Launch a new engine for every cold start. Never import its error text into a
 // receipt. The form driver sees a public PKCE challenge, never the verifier.
+export function cleanupDiagnostic(value) {
+  const match = typeof value === 'string' && /^(idle|remove|readback|cleared|residual)\/([01?]{3})$/.exec(value);
+  if (!match) return 'Invalid cleanup diagnostic';
+  const [session, key, files] = [...match[2]].map(bit => ({ '1': 'present', '0': 'absent', '?': 'unknown' })[bit]);
+  return 'Logout cleanup failed (' + match[1] + '). Session ' + session + ', key ' + key + ', files ' + files;
+}
+
 function runner(config, fixture, devices) {
   const { check, issuer, redirect, authorize, cluster, compiled } = config;
   const { id, cwd, kernel, executable } = compiled;
@@ -66,6 +74,9 @@ function runner(config, fixture, devices) {
       const { value } = await reader.next();
       check(value && value.length <= 16384, phase + ' engine exited before ' + kind);
       const frame = JSON.parse(value);
+      if (frame.kind === 'cleanup_failed' && phase === 'logout') {
+        check(false, cleanupDiagnostic(frame.value));
+      }
       if (frame.kind === 'failed' && /^[0-9,]{0,25}$/.test(frame.value)) {
         check(false, phase + ' Flutter assertion lines ' + frame.value);
       }
@@ -102,6 +113,10 @@ function runner(config, fixture, devices) {
   return { launch, launches, clear };
 }
 
+function sameBody(attempt, original) {
+  return attempt.hash ? attempt.hash === bodyHash(original.body) : isDeepStrictEqual(attempt.body, original.body);
+}
+
 function inspect(path, observations, exitTime, reopenTime, check) {
   const { attempts, deliveries } = observations;
   const db = new DatabaseSync(path, { readOnly: true });
@@ -123,7 +138,7 @@ function inspect(path, observations, exitTime, reopenTime, check) {
       message.body === deliveries[0].body.body && isDeepStrictEqual(message.recipientAgentIds, [agent.id]) &&
       delivery.communicationId === message.id && delivery.agentId === agent.id && delivery.status === 'delivered' &&
       !delivery.taskId && rows('agent_tasks').length === 0, 'Mail was duplicated, misaddressed or activated');
-    check(deliveries.every(a => a.status === 201 && a.id === message.id && isDeepStrictEqual(a.body, deliveries[0].body)),
+    check(deliveries.every(a => a.status === 201 && a.id === message.id && sameBody(a, deliveries[0])),
       'Retry changed the admitted delivery');
     const messages = rows('messages');
     const [prompt, answer] = messages;
@@ -134,7 +149,7 @@ function inspect(path, observations, exitTime, reopenTime, check) {
       usage.jobId === job.id && artifact.content === answer.content && answer.content.length > 0 &&
       !JSON.stringify(messages).includes(' draft ') && request.id === run.requestKey &&
       [request, job, usage, artifact, answer].every(row => row.runId === run.id), 'Broken transcript linkage');
-    check(attempts.every(a => a.status === 201 && a.id === run.id && isDeepStrictEqual(a.body, attempts[0].body)),
+    check(attempts.every(a => a.status === 201 && a.id === run.id && sameBody(a, attempts[0])),
       'Retry changed the admitted command or run');
     const completed = Date.parse(run.updatedAt);
     check(exitTime < completed && completed < reopenTime, 'Task did not finish between client processes');
@@ -145,7 +160,7 @@ function inspect(path, observations, exitTime, reopenTime, check) {
   } finally { db.close(); }
 }
 
-async function exercise(config, fixture, devices, app, proxy, observations, enrollment) {
+async function exercise(config, fixture, devices, app, proxy, observations, enrollment, restart) {
   const { attempts, deliveries, responseCodes, mailCodes, authenticatedSessions } = observations;
   const { check, redirect, postgres } = config;
   const { dbPath } = fixture;
@@ -188,29 +203,35 @@ async function exercise(config, fixture, devices, app, proxy, observations, enro
     // Use the start of the first independent read as a conservative bound.
     const reopened = Date.now();
     const counts = inspect(dbPath, observations, exited, reopened, check);
-    await launch('retry', peer, counts.history);
-    check(attempts.length === 2 && deliveries.length === 2, 'Explicit retry missing');
-    await launch('revoke', owner, counts.history);
-    // Restore and the two device-directory reads all check the current binding.
-    check(isDeepStrictEqual(authenticatedSessions, [200, 200, 200, 200, 200, 200]),
-      'Unexpected session status before peer reconnect');
-    await launch('denied', peer);
-    const peerRestore = authenticatedSessions.at(-1);
-    check(peerRestore === 401, 'Peer was not denied by the agency');
-    check(await bothSignedIn(), 'Expected local denial before provider retirement');
-    await launch('logout', owner, counts.history);
+    const stopReplacement = restart ? await restart() : null;
+    let agencyRestart;
+    try {
+      await launch('retry', peer, counts.history);
+      await launch('revoke', owner, counts.history);
+      await launch('denied', peer);
+      check(await bothSignedIn(), 'Expected local denial before provider retirement');
+      await launch('logout', owner, counts.history);
+    } finally {
+      if (stopReplacement) agencyRestart = await stopReplacement();
+    }
+    // The replacement returns its observations only after closing the database.
+    check(isDeepStrictEqual(authenticatedSessions, [200, 200, 200, 200, 200, 200, 401, 200]),
+      'Unexpected session status or missing local denial');
+    const peerRestore = authenticatedSessions[6];
     check(attempts.length === 2 && deliveries.length === 2 &&
       isDeepStrictEqual(inspect(dbPath, observations, exited, reopened, check), counts),
       'History or accounting changed after retry');
     check(isDeepStrictEqual(responseCodes, [503, 201]) && isDeepStrictEqual(mailCodes, [503, 201]),
       'Unexpected final submission status codes');
-    check(authenticatedSessions.length === 8 && authenticatedSessions.at(-1) === 200,
-      'Revoking installation did not retain authority');
-    const retired = app.store.db.prepare('SELECT data FROM security_devices').all().map(r => JSON.parse(r.data));
+    const readback = new DatabaseSync(dbPath, { readOnly: true });
+    let retired;
+    try { retired = readback.prepare('SELECT data FROM security_devices').all().map(r => JSON.parse(r.data)); }
+    finally { readback.close(); }
     check(retired.length === 2 && retired.every(d => d.state === 'revoked' && d.idpCleanup === 'pending'),
       'Local device retirement did not persist');
     return { agency: basename(fixture.directory), kernelSha256: config.compiled.kernelSha256,
       nginxSha256: fixture.nginxSha256, launches, ...counts, providerSessions: [1, 1],
+      ...(agencyRestart ? { agencyRestart } : {}),
       ...(enrollment ? { enrollment: { ...enrollment.evidence, codes: observations.invitationCodes } } : {}),
       pkce: 'S256', otpLogins: 2, rejectedUntrustedTLS: true, responseCodes, mailCodes, authenticatedSessions,
       separateDrafts: true, rotatedBoth: true, peerRestore, ownerStillAuthorized: true,
@@ -242,7 +263,7 @@ export async function verifyPair(config) {
   const app = await createApp({ dbPath, workspaceRoot: join(directory, 'tools'), startScheduler: 'after-listen',
     enrollmentFactory: enrollment?.factory,
     oidc: { issuer, audience: apiClientId, introspectionClientId: apiClientId, introspectionSecret: apiSecret } });
-  let proxy;
+  let proxy, closed = false;
   try {
     const observations = { attempts: [], deliveries: [], responseCodes: [], mailCodes: [], authenticatedSessions: [],
       invitationCodes: [] };
@@ -274,8 +295,13 @@ export async function verifyPair(config) {
     const backend = new URL(await app.app.listen({ port: 0, host: '127.0.0.1' }));
     app.startRuntime();
     proxy = await startTestProxy({ root: directory, env, nginx, backend, ca: cert });
-    return await exercise(config, fixture, devices, app, proxy, observations, enrollment);
+    const restart = config.restart ? async () => {
+      await app.app.close();
+      closed = true;
+      return reopenAgency(config, fixture, proxy, backend, observations);
+    } : null;
+    return await exercise(config, fixture, devices, app, proxy, observations, enrollment, restart);
   } finally {
-    try { await proxy?.close(); } finally { await app.app.close(); }
+    try { await proxy?.close(); } finally { if (!closed) await app.app.close(); }
   }
 }

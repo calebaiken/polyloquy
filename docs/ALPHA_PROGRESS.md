@@ -12,6 +12,20 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Retrying through an agency process replacement, 2026-12-17
+
+[Rehearsal and independent readback](POSTGRES_IDENTITY_LAB.md#retrying-after-replacing-the-agency-process) · [Offline key and file cleanup](NATIVE_AUTH.md#saved-discussions)
+
+The opt-in Windows run used automated Keycloak forms, two MFA logins, one consumed invitation, six Flutter engine launches and separate temporary vaults. It replaced the agency listener and scheduler with a new process on the same database after disconnected completion. The test proxy observed 502 while the listener was down and 401 at the protected endpoint after restart. Clients explicitly retried a mock run and an Inbox delivery whose first responses were replaced with 503 after commit. Successful replays returned the same IDs with 201.
+
+Eight isolated attempts used successive test revisions. All eight stopped databases passed integrity and foreign key checks. Each recorded 12 commands, one invocation, one passive delivery, zero agent activations, two revoked devices and a successful remote logout. All eight disposable realms were removed and their PostgreSQL clusters stopped. Four attempts passed the whole rehearsal, including the final revision and two with temporary diagnostic tracing. Four failed at local sign-out. The failures remain failures even though fallback cleanup completed.
+
+One failure showed a remaining session entry, with neither cache key nor files present. This may have been the signed-out marker. The cause is unresolved. A separate 65-iteration Windows credential and encrypted draft loop did not reproduce the failure. The final test vault reports the failing operation and only three presence flags on error. Its successful run therefore does not identify the earlier cause. Repeat under the same conditions when disk space permits, and keep sign-out acceptance open.
+
+The Windows cache change retries only a sharing violation during removal and rechecks each file before another attempt. A real Windows file handle reproduced the short-lock failure on the prior implementation. The transient and persistent lock tests passed with the change. Persistent locks still raise an error after key retirement. The change is in source and is outside the 0.1.23 installer.
+
+Flutter analysis and all 214 tests across 26 files passed, as did the final lab entry analysis, 21 Node checks and four Python tests. The read-only verifier rejected 12 altered receipts and a prior successful receipt missing the restart. Test results and synthetic databases remain local. Installed browser sign-in, trusted private HTTPS, signed iPhone operation, isolated Linux service recovery, abrupt mid-inference interruption and a real provider remain separate checks. No change to permissions, registration authority or deployment settings.
+
 ### Windows 0.1.23, 2026-12-17
 
 [Native client 76398d5](https://github.com/calebaiken/polyloquy/commit/76398d5888c4195b3fcdf1a35893d87ac6c66d5c) · [Windows package checks](../packaging/windows/README.md#0123-windows-package-verification)

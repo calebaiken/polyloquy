@@ -2,12 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyloquy/agency_inbox.dart';
 import 'package:polyloquy/agency_pairing.dart';
 import 'package:polyloquy/credential_store.dart';
 import 'package:polyloquy/agency_run_plan.dart';
 import 'package:polyloquy/offline_discussions.dart';
+
+import 'package:win32/win32.dart' as win;
 
 import 'auth_support.dart';
 
@@ -518,6 +521,73 @@ void main() {
       expect(await sealed().exists(), isFalse);
     },
   );
+
+  for (final transient in [true, false]) {
+    test(
+      'Windows removal while another reader blocks deletion, transient=$transient',
+      () async {
+        await cache.write([discussion()]);
+        final handle = using(
+          (arena) => win.CreateFile(
+            win.PCWSTR(
+              sealed().absolute.path
+                  .replaceAll('/', '\\')
+                  .toNativeUtf16(allocator: arena),
+            ),
+            win.GENERIC_READ,
+            win.FILE_SHARE_READ,
+            null,
+            win.OPEN_EXISTING,
+            win.FILE_ATTRIBUTE_NORMAL,
+            null,
+          ).value,
+        );
+        expect(handle, isNot(win.INVALID_HANDLE_VALUE));
+        var released = false;
+        void release() {
+          if (released) return;
+          released = true;
+          expect(win.CloseHandle(handle).value, isTrue);
+        }
+
+        try {
+          // Verify that the test actually holds a Windows sharing violation.
+          await expectLater(
+            sealed().delete(),
+            throwsA(
+              isA<FileSystemException>().having(
+                (error) => error.osError?.errorCode,
+                'sharing violation',
+                32,
+              ),
+            ),
+          );
+          if (transient) {
+            await Future.wait([
+              cache.clear(),
+              Future<void>.delayed(const Duration(milliseconds: 45), () {
+                expect(storage.value, isNull);
+                release();
+              }),
+            ]);
+          } else {
+            await expectLater(
+              cache.clear(),
+              throwsA(isA<OfflineCacheFailure>()),
+            );
+            expect(storage.value, isNull);
+            expect(await sealed().exists(), isTrue);
+            release();
+            await cache.clear();
+          }
+          expect(await sealed().exists(), isFalse);
+        } finally {
+          release();
+        }
+      },
+      skip: !Platform.isWindows,
+    );
+  }
 
   test(
     'retirement reports refused removal and leaves prior ciphertext unreadable',
