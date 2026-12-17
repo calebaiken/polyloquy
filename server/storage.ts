@@ -273,7 +273,29 @@ export class Store {
     for(const subscriber of this.events.listeners('event')){try{(subscriber as (event:AuditEvent)=>void)(event);}catch{/* Broken client reconnects from durable cursor. */}}
   }
   replay(roomId: string, after: number, limit = 500): AuditEvent[] {
-    return this.db.prepare('SELECT * FROM events WHERE room_id=? AND id>? ORDER BY id LIMIT ?').all(roomId, after, limit).map(row => ({ id:Number(row.id),roomId:String(row.room_id),...(row.run_id ? { runId:String(row.run_id) } : {}),type:String(row.type),data:JSON.parse(String(row.data)) as unknown,createdAt:String(row.created_at) }));
+    return Array.from(this.replayRows(roomId, after, limit, Number.MAX_SAFE_INTEGER), event => {
+      if (!event) throw new Error('Invalid stored event');
+      return event;
+    });
+  }
+
+  // Read one row at a time. A null sentinel identifies a frame too large to
+  // admit without materializing its JSON in JS. The caller must not skip it.
+  *replayRows(roomId: string, after: number, limit: number, maxBytes: number): Generator<AuditEvent | null> {
+    const query = this.db.prepare(`SELECT id, room_id, run_id, type, created_at,
+      CASE WHEN octet_length(data) <= ? THEN data END AS data
+      FROM events WHERE room_id=? AND id>? ORDER BY id LIMIT ?`);
+    for (const row of query.iterate(maxBytes, roomId, after, limit)) {
+      if (row.data === null) {
+        yield null;
+        return;
+      }
+      yield {
+        id: Number(row.id), roomId: String(row.room_id),
+        ...(row.run_id ? {runId: String(row.run_id)} : {}),
+        type: String(row.type), data: JSON.parse(String(row.data)) as unknown, createdAt: String(row.created_at),
+      };
+    }
   }
   cursor(): number { return Number(this.db.prepare('SELECT MAX(id) AS id FROM events').get()?.id ?? 0); }
   private releaseLock() { if (this.lockPath) { try { if (readFileSync(this.lockPath,'utf8') === String(process.pid)) unlinkSync(this.lockPath); } catch { /* Preserve foreign or inaccessible lock. */ } } }

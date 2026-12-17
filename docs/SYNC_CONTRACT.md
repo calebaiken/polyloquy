@@ -55,11 +55,15 @@ interface ReplayPage {
 }
 ```
 
-`roomId` is required. `after` is a nonnegative safe integer; `limit` is 1–500 and defaults to 100. Unknown query fields are rejected. The server reads at most `limit + 1` room events, returns at most `limit`, and sets `hasMore` from the lookahead. `nextCursor` is the last returned ID, or the supplied cursor for an empty page. `headCursor` is the current global high-water mark; other-room IDs may lie between returned events. It is informational and is not permission to skip unapplied events.
+`roomId` is required. `after` is a nonnegative safe integer. `limit` is 1–500 and defaults to 100. Unknown query fields are rejected. The server reads up to `limit + 1` room events and returns the longest safe prefix within the row limit and a 4 MiB UTF-8 JSON budget. The envelope and commas count toward the budget. A page can end before the row limit. `hasMore` indicates a remaining event. `nextCursor` is the last returned ID or the supplied cursor on an empty page. `headCursor` is the global high-water mark, which can include other rooms. Never advance past unapplied events.
 
 Read the next page after `nextCursor` while `hasMore` is true. New writes may increase the head between pages; this is catch-up, not a permanently frozen historical export. A later SSE connection after the last applied cursor closes the read/subscribe gap. Repeating a read neither consumes delivery state nor changes the database. Missing room gives404; future cursor gives409; malformed query gives400. Existing local Host/Origin/cross-site checks apply unchanged. Room scoping here is the current local-owner boundary, not multi-user authorization.
 
-The new page is bounded by row count, not a strict serialized-byte budget. Event payloads retain the existing forum limits. Large-history memory/bandwidth validation and explicit byte/retention limits remain production requirements before remote exposure; the local transport proof does not establish that load gate.
+If the very next event cannot fit, the server returns HTTP 413. Refresh the authoritative snapshot before reconnecting. A read never skips an oversized event or returns an empty page with `hasMore` set.
+
+SSE catch-up reads at most 64 rows per turn. When a write fills the output buffer, delivery pauses until drain and then rereads SQLite after the accepted ID. This includes commits made during the pause. The stream closes after 15 seconds without drain. Secure streams retain the 1 MiB queued-output and frame limit, check delivery rights at each write, and close on revocation even while paused. The client can recover from the authoritative snapshot on disconnect.
+
+Large multi-device load testing, retention policy and production capacity measurements remain open.
 
 ## Writes, conflicts and offline behavior
 

@@ -57,7 +57,7 @@ if (stack) {
     'scripts/support/loopback-proxy.mjs', 'packaging/linux/loopback-https.conf',
     ...['guest-stack.mjs', 'stack-api.mjs', 'check-stack-api.mjs', 'check-stack-snapshot.py',
       'audit-stack.py', 'audit.py'].map(name => 'scripts/linux-rehearsal/' + name),
-    ...['app', 'main', 'operator', 'security', 'storage', 'communications', 'orchestration',
+    ...['app', 'main', 'operator', 'security', 'storage', 'event-delivery', 'communications', 'orchestration',
       'providers/mock'].map(name => 'dist/server/' + name + '.js')]) report.sourceFiles[file] = digest(file);
 }
 if (registrationFaults) {

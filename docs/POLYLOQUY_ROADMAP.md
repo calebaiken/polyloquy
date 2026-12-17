@@ -4,6 +4,10 @@ This roadmap continues the accepted foundation. It does not replace working prov
 
 Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub milestones [A](https://github.com/calebaiken/polyloquy/milestone/1), [B](https://github.com/calebaiken/polyloquy/milestone/2), [C](https://github.com/calebaiken/polyloquy/milestone/3), [D](https://github.com/calebaiken/polyloquy/milestone/4) and [E](https://github.com/calebaiken/polyloquy/milestone/5) hold the persistent project record. [A1](https://github.com/calebaiken/polyloquy/issues/1) is delivered; [A2](https://github.com/calebaiken/polyloquy/issues/2) remains separate. The authoritative BYO-VPS clarification brings **E0 shared-state/runtime proof** forward now, followed by E1 security/pairing review and E2 native-client spike. [B inbox activation](https://github.com/calebaiken/polyloquy/issues/3) remains the next runtime-domain increment and can advance independently of client packaging.
 
+## Bounded replay, 2026-12-17
+
+[Windows evidence](ALPHA_PROGRESS.md#bounded-replay-and-slow-connections-2026-12-17) covers byte-limited JSON pages, recovery after backpressure, revocation during a stalled write and agreement with Dart across multi-page history. Repeat the interruption check from the new release on a fresh Debian overlay, then test slow connections and offline recovery with installed clients.
+
 ## Streaming interruption, 2026-12-17
 
 [E1](https://github.com/calebaiken/polyloquy/issues/6) and [E3](https://github.com/calebaiken/polyloquy/issues/9) now share a [two-client interruption check](ALPHA_PROGRESS.md#interrupted-inbox-work-over-https-2026-12-17). The Windows HTTPS run with Keycloak and PostgreSQL preserved interrupted mock work across a forced agency replacement. Next, verify automatic restart on a fresh Debian overlay with the updated medium, then repeat recovery with installed clients on trusted private HTTPS. The independent checks for encrypted restore and disconnected Dart clients remain separate.

@@ -12,6 +12,18 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Bounded replay and slow connections, 2026-12-17
+
+[Sync contract](SYNC_CONTRACT.md#implemented-local-json-catch-up) · [Event delivery](../server/event-delivery.ts) · [Dart HTTPS check](../scripts/verify-loopback-https.mjs)
+
+All three new regression tests failed on the preceding server. The authenticated connection ended early, a deliberately stalled writer received extra frames, and JSON replay exceeded 4 MiB. The updated Windows run passed all 334 tests with zero skips. A single authenticated stream carried 82 ordered events (7,693,229 bytes) including concurrent and live writes. Revocation removed the stalled listener immediately. A 52-event UTF-8 history split into 4,085,142 and 2,162,792 byte pages. A larger individual event returned 413 at its own cursor.
+
+The separate nginx check used Dart clients and a synthetic issuer. All 80 messages survived a multipart snapshot. Two replay pages and one stream agreed on the 80 IDs. Two clients exited during mock work and agreed on reopening. Retrying activation produced one invocation.
+
+With real Keycloak, PostgreSQL and disposable MFA on Windows, two protocol clients completed the ten-stage interruption exercise. One mock job completed and another remained interrupted, with two invocations in total. An independent readback verified 45 events and rejected six altered controls. Local revocation and issuer outage checks passed. The temporary realm was absent from both HTTP and SQL readback after cleanup. All 26 recorded input hashes matched the isolated source and build.
+
+The work used automated login forms and loopback HTTPS. Installed-client pairing, system browser behavior, physical iPhone, trusted private HTTPS, Linux service restart and sustained multi-device load remain open. Detailed receipts stay local under `docs/local/replay-1217/`.
+
 ### Interrupted inbox work over HTTPS, 2026-12-17
 
 [Rehearsal and audit](../scripts/linux-rehearsal/STACK.md#interruption-and-evidence) · [Windows Keycloak procedure](../scripts/linux-rehearsal/STACK.md#windows-with-keycloak-and-postgresql)

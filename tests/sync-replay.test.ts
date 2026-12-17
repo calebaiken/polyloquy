@@ -269,6 +269,58 @@ test('snapshot, replay and SSE negotiate one synchronization version before allo
   }
 });
 
+test('JSON replay bounds UTF-8 bytes, preserves a readable prefix and never skips an oversized event', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'polyloquy-byte-page-'));
+  const { app, store } = await createApp({ dbPath: ':memory:', workspaceRoot: root, startScheduler: false });
+  try {
+    const roomId = randomUUID(), scope = {roomId}, ceiling = 4 * 1024 * 1024;
+    store.put('rooms', { id: roomId, name: 'Reading', context: '', createdAt: new Date().toISOString() });
+    const expected = [];
+    const other = randomUUID();
+    store.put('rooms', {id: other, name: 'Other', context: '', createdAt: new Date().toISOString()});
+    const text = 'π𝄞\n"'.repeat(12000);
+    for (let i = 0; i < 52; i++) {
+      expected.push(store.event('message.updated', { text, i }, scope).id);
+      if (i % 3 === 0) store.event('unrelated', { i }, { roomId: other });
+    }
+    const path = '/api/events/replay?protocolVersion=1&limit=500&roomId=' + roomId + '&after=';
+    const seen: number[] = [], sizes: number[] = [];
+    let after = 0;
+    for (;;) {
+      const result = await app.inject(path + after);
+      assert.equal(result.statusCode, 200);
+      assert.ok(result.rawPayload.length <= ceiling, 'Replay exceeded 4 MiB');
+      sizes.push(result.rawPayload.length);
+      const page = result.json<ReplayPage>();
+      assert.ok(page.events.length && page.nextCursor > after);
+      for (const event of page.events) {
+        const data = event.data as {text: string; i: number};
+        assert.ok(event.roomId === roomId && data.text === text && data.i === seen.length);
+        seen.push(event.id);
+      }
+      after = page.nextCursor;
+      if (!page.hasMore) break;
+      assert.ok(sizes.length < 4);
+    }
+    assert.deepEqual(seen, expected);
+    assert.equal(sizes.length, 2);
+    t.diagnostic(JSON.stringify({ bytesPerPage: sizes, events: seen.length }));
+    const prefix = store.event('small', {}, scope);
+    store.event('oversized', { content: 'x'.repeat(ceiling) }, scope);
+    const last = store.event('last', {}, scope);
+    const good = (await app.inject(path + after)).json<ReplayPage>();
+    assert.deepEqual(good.events, [{ id: prefix.id, type: 'small', data: {}, roomId, createdAt: prefix.createdAt }]);
+    assert.ok(good.hasMore && good.nextCursor === prefix.id);
+    const refused = await app.inject(path + prefix.id);
+    assert.equal(refused.statusCode, 413);
+    assert.match(refused.json().error, /snapshot/i);
+    assert.equal(store.cursor(), last.id);
+  } finally {
+    await app.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('SSE rejects the effective future cursor and accepts the fresh global snapshot cursor', async () => {
   const root = mkdtempSync(join(tmpdir(), 'polyloquy-replay-'));
   const { app, store } = await createApp({ dbPath: ':memory:', workspaceRoot: root, startScheduler: false });

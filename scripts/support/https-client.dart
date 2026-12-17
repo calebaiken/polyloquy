@@ -67,6 +67,35 @@ Future<Object?> command(AgencyApi api, _TestGrant grant, Json input) async {
               e.value['content'] == String.fromCharCode(0x4e00 + e.key) * 20000,
         ),
       };
+    case 'replay':
+      final room = input['room'] as String;
+      final ids = <int>[];
+      var after = 0, pages = 0;
+      while (true) {
+        final page = await api.request(
+          '/api/events/replay?roomId=$room&protocolVersion=1&limit=500&after=$after',
+        );
+        if (++pages > 80 ||
+            page['roomId'] != room ||
+            page['protocolVersion'] != 1) {
+          throw StateError('Invalid replay page');
+        }
+        for (final event in page['events']) {
+          if (event['roomId'] != room ||
+              event['id'] <= after ||
+              event['data']['content'] !=
+                  String.fromCharCode(0x4e00 + ids.length) * 20000) {
+            throw StateError('Replay content mismatch');
+          }
+          after = event['id'];
+          ids.add(after);
+        }
+        if (page['nextCursor'] != after)
+          throw StateError('Replay cursor mismatch');
+        if (page['hasMore'] == false) break;
+      }
+      final stream = await api.events(room, 0).take(80).toList();
+      return {'json': ids, 'stream': stream, 'pages': pages};
     case 'event':
       // A stream interrupted by an upstream close may end cleanly or with
       // an HTTP read error. A separate session check must prove revocation.

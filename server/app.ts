@@ -6,7 +6,8 @@ import { resolve,dirname,relative,isAbsolute,sep,join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z, ZodError } from 'zod';
 import { SYNC_PROTOCOL_VERSION } from '../shared/types.js';
-import type { Agent, Approval, Artifact, AuditEvent, Message, ReplayPage, Room, Run, Thread, UsageRecord } from '../shared/types.js';
+import type { Agent, Approval, Artifact, Message, Room, Run, Thread, UsageRecord } from '../shared/types.js';
+import { replayPage, startEventStream } from './event-delivery.js';
 import { DomainError, Store } from './storage.js';
 import { nativePart, nativeRange } from './native-snapshot.js';
 import { Registry } from './registry.js';
@@ -289,11 +290,7 @@ export async function createApp(options:AppOptions={}) {
     const {roomId,after,limit,protocolVersion}=z.object({roomId:z.string().min(1).max(100),after:z.coerce.number().int().min(0).default(0),limit:z.coerce.number().int().min(1).max(500).default(100),protocolVersion:syncProtocolQuery}).strict().parse(req.query);
     store.require<Room>('rooms',roomId);
     requireSyncProtocol(protocolVersion);
-    const headCursor=store.cursor();
-    if(after>headCursor)throw new DomainError(409,'Event cursor is ahead of this server. Refresh the authoritative snapshot.');
-    const batch=store.replay(roomId,after,limit+1);
-    const events=batch.slice(0,limit);
-    return {protocolVersion:SYNC_PROTOCOL_VERSION,roomId,events,nextCursor:events.at(-1)?.id??after,headCursor,hasMore:batch.length>limit} satisfies ReplayPage;
+    return replayPage(store, roomId, after, limit);
   });
   app.get('/api/events',async(req,reply)=>{
     const {roomId,after,protocolVersion}=z.object({roomId:z.string(),after:z.coerce.number().int().min(0).default(0),protocolVersion:syncProtocolQuery}).parse(req.query);store.require<Room>('rooms',roomId);
@@ -305,25 +302,9 @@ export async function createApp(options:AppOptions={}) {
     if(header.data>store.cursor())throw new DomainError(422,'Event cursor is ahead of this server. Refresh the authoritative snapshot.');
     if(security&&streams.size>=32)throw new DomainError(429,'Event stream capacity reached');
     if(security&&principal&&[...streamOwners.values()].filter(id=>id===principal.deviceId).length>=4)throw new DomainError(429,'Installation stream limit reached');
-    let cursor=header.data;reply.hijack();
+    reply.hijack();
     reply.raw.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff','X-Polyloquy-Sync-Version':syncProtocolVersion});
-    let closed=false;
-    const authorized=()=>!security||!!principal&&security.canDeliver(principal);
-    const send=(event:AuditEvent)=>{if(!closed&&event.roomId===roomId&&event.id>cursor){if(!authorized()){close(true);return;}const frame=`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;if(reply.raw.writableLength+(security?Buffer.byteLength(frame):0)>1024*1024){close(true);return;}cursor=event.id;reply.raw.write(frame);}};
-    const beat=setInterval(()=>{if(!closed){if(!authorized()){close(true);return;}reply.raw.write(': heartbeat\n\n');}},15000);beat.unref();
-    let renewing=false;
-    const streamSecurity=security;
-    const watch=streamSecurity&&principal?setInterval(()=>{
-      if(!authorized()){close(true);return;}
-      if(renewing)return;renewing=true;void streamSecurity.renew(principal).catch(()=>close(true)).finally(()=>{renewing=false;});
-    },1000):undefined;watch?.unref();
-    const revoked=(id:string)=>{if(id===principal?.deviceId)close(true);};
-    const close=(abort=false)=>{if(closed)return;closed=true;clearInterval(beat);if(watch)clearInterval(watch);security?.events.off('revoked',revoked);store.events.off('event',send);streams.delete(close);streamOwners.delete(close);if(abort)reply.raw.destroy();else reply.raw.end();};
-    security?.events.on('revoked',revoked);
-    streams.add(close);if(principal)streamOwners.set(close,principal.deviceId);store.events.on('event',send);
-    // Synchronous replay cannot race SQLite event insertion from this process.
-    for(;;){const batch=store.replay(roomId,cursor);for(const event of batch)send(event);if(batch.length<500||closed)break;}
-    if(!closed)reply.raw.write(': connected\n\n');req.raw.on('close',close);
+    startEventStream({ store, roomId, after: header.data, output: reply.raw, security, principal, streams, streamOwners });
   });
   const webRoot=options.webRoot??resolve('dist/web');
   if(existsSync(resolve(webRoot,'index.html'))) {

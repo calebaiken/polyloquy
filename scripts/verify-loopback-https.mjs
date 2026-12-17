@@ -63,6 +63,7 @@ function openClient(env, setup, device, certificate) {
     request: (path, body, method = body ? 'POST' : 'GET') => run({ action: 'request', path: '/api' + path, body, method }),
     snapshot: (room, thread) => run({ action: 'snapshot', room, thread }),
     large: (room, thread) => run({ action: 'large', room, thread }),
+    replay: room => run({ action: 'replay', room }),
     event: (room, after, hold) => run({ action: 'event', room, after, hold }),
     continuation: () => run({ action: 'continuation' }),
     denied: () => exchange({ action: 'session' }),
@@ -237,14 +238,17 @@ async function largeRead({root, env, source, certificate, enroll, start, issuerC
   const { Store } = await import(pathToFileURL(resolve('dist/server/storage.js')).href);
   const room = randomUUID(), thread = randomUUID(), createdAt = new Date().toISOString();
   const store = new Store(db);
+  const expected = [];
   try {
     store.put('rooms', {id: room, name: 'History', context: '', createdAt});
     store.put('threads', {id: thread, roomId: room, title: 'Archive', createdAt});
     store.tx(() => {
       for (let i = 0; i < 80; i++) {
-        store.put('messages', {id: randomUUID(), roomId: room, threadId: thread, createdAt,
+        const message = {id: randomUUID(), roomId: room, threadId: thread, createdAt,
           origin: 'user', kind: 'message', status: 'complete', references: [],
-          content: String.fromCharCode(0x4e00 + i).repeat(20000)});
+          content: String.fromCharCode(0x4e00 + i).repeat(20000)};
+        store.put('messages', message);
+        expected.push(store.event('message.updated', message, { roomId: room }).id);
       }
     });
   } finally { store.close(); }
@@ -262,8 +266,13 @@ async function largeRead({root, env, source, certificate, enroll, start, issuerC
     assert.deepEqual(read, {view: 'native-v1', messages: 80, intact: true});
     const checks = introspections() - before;
     assert.equal(checks, 2, 'Each of the two authenticated GETs needs its own active token check');
+    const history = await reader.replay(room);
+    assert.deepEqual(history.stream, expected);
+    assert.deepEqual(history.json, expected);
+    assert.equal(history.pages, 2);
     await reader.close();
-    return { ...read, introspections: checks };
+    return { ...read, introspections: checks,
+      replay: { pages: history.pages, streamed: history.stream.length, matched: true } };
   } finally {
     if (reader) await reader.abort();
     await close();

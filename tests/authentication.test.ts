@@ -361,3 +361,107 @@ test('stream delivery stops on token expiry and failed IdP revalidation within t
     }finally{release();f.hold(undefined);await f.close();}
   }
 });
+
+test('authenticated replay drains a large backlog and delivers concurrent writes in order', async t => {
+  const f = await fixture();
+  const controller = new AbortController();
+  try {
+    const { app, store } = f.api;
+    const headers = f.headers(await f.token());
+    const roomId = randomUUID(), scope = {roomId};
+    store.put('rooms', {id: roomId, name: 'Catch-up', context: '', createdAt: new Date().toISOString()});
+    const other = randomUUID();
+    store.put('rooms', {id: other, name: 'Other', context: '', createdAt: new Date().toISOString()});
+    const start = store.event('before', {}, scope).id;
+    const expected: number[] = [];
+    const text = 'a'.repeat(96000);
+    store.tx(() => {
+      for (let i = 0; i < 80; i++) expected.push(store.event('message.updated', { i, text }, scope).id);
+    });
+    const origin = await app.listen({host: '127.0.0.1', port: 0});
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+    const response = await fetch(origin + '/api/events?protocolVersion=1&roomId=' + roomId + '&after=0', {
+      headers: { ...headers, 'Last-Event-ID': String(start) }, signal,
+    });
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader(), decoder = new TextDecoder();
+    const ids: number[] = [];
+    let pending = '', connected = 0, total = 0;
+    while (ids.length < 82) {
+      const { done, value } = await reader.read();
+      assert.ok(!done && value);
+      total += value.length;
+      pending += decoder.decode(value, {stream: true});
+      const frames = pending.split('\n\n');
+      pending = frames.pop()!;
+      for (const frame of frames) {
+        if (frame === ': connected') { connected++; continue; }
+        if (frame.startsWith(':')) continue;
+        const [id, data] = frame.split('\n');
+        const event = JSON.parse(data!.slice(6));
+        assert.equal(id, 'id: ' + event.id);
+        assert.equal(event.roomId, roomId);
+        if (ids.length < 80) assert.ok(event.data.text === text && event.data.i === ids.length);
+        ids.push(event.id);
+        if (ids.length === 1) {
+          store.event('unrelated', {}, { roomId: other });
+          expected.push(store.event('concurrent', {}, scope).id);
+        }
+        if (ids.length === 81) expected.push(store.event('live', {}, scope).id);
+      }
+    }
+    assert.deepEqual(ids, expected);
+    assert.equal(connected, 1);
+    t.diagnostic(JSON.stringify({ bytes: total, delivered: ids.length, connections: connected }));
+  } finally {
+    controller.abort();
+    await f.close();
+  }
+});
+
+test('revocation while waiting for drain cancels catch-up and drops later writes', async () => {
+  const f = await fixture();
+  const controller = new AbortController();
+  try {
+    const { app, store, security } = f.api;
+    let raw: import('node:http').ServerResponse | undefined;
+    let writes = 0;
+    app.addHook('onRequest', (req, reply, done) => {
+      if (req.url.startsWith('/api/events?')) {
+        raw = reply.raw;
+        const write = raw.write.bind(raw);
+        raw.write = ((chunk: string) => {
+          writes++;
+          write(chunk);
+          return false; // The first small write was accepted. Hold its drain signal.
+        }) as typeof raw.write;
+      }
+      done();
+    });
+    const roomId = randomUUID(), scope = {roomId};
+    store.put('rooms', {id: roomId, name: 'Pressure', context: '', createdAt: new Date().toISOString()});
+    store.event('first', {}, scope);
+    store.event('waiting', {}, scope);
+    const actor = await security!.authenticate('Bearer ' + await f.token({}, f.second.clientId));
+    const origin = await app.listen({host: '127.0.0.1', port: 0});
+    const listeners = store.events.listenerCount('event');
+    const res = await fetch(origin + '/api/events?roomId=' + roomId, {
+      headers: f.headers(await f.token()), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+    });
+    const reader = res.body!.getReader();
+    assert.ok(!(await reader.read()).done && raw);
+    store.event('later', {}, scope);
+    assert.equal(writes, 1);
+    assert.ok(raw.listenerCount('drain') > 0);
+    security!.revoke(f.first.id, actor);
+    assert.ok(raw.destroyed);
+    assert.equal(store.events.listenerCount('event'), listeners);
+    raw.emit('drain');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(writes, 1);
+    assert.equal(raw.listenerCount('drain'), 0);
+  } finally {
+    controller.abort();
+    await f.close();
+  }
+});
