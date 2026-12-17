@@ -29,7 +29,10 @@ export function validateEnrollmentRedirect(platform:'windows'|'ios',raw:string){
  if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||!url.port||Number(url.port)<1024||Number(url.port)>65535||url.pathname!=='/callback'||url.username||url.password||url.search||url.hash||raw!==url.href||/[?#]/.test(raw))throw new DomainError(400,'Invalid installation callback');
  return raw;
 }
-export function readEnrollment(store:Store,id:string):EnrollmentRecord{
+// The offline report and live admission check must include the same legacy rows.
+export const outstandingCreatePredicate = "json_extract(data,'$.createOutstanding')=1 OR (json_type(data,'$.createOutstanding') IS NULL AND json_extract(data,'$.state') IN ('provisioning','uncertain'))";
+
+export function readEnrollment(store:Pick<Store,'db'>,id:string):EnrollmentRecord{
  const row=store.db.prepare('SELECT id,request_key,client_id,data FROM security_enrollments WHERE id=?').get(id);
  if(!row)throw new DomainError(404,'Enrollment not found');
  const record=enrollmentRecordSchema.parse(JSON.parse(String(row.data)));

@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Read-only enrollment inspection, 2026-12-17
+
+The [stopped operator diagnostic](E1_ENROLLMENT_ADMINISTRATION.md#read-only-operator-inspection) uses the same durable condition as live invitation admission. It reports retained custody separately from outstanding creations. New and existing vault reads reject multiply linked credential files. No provider call, mutation, grant or automatic settlement was added. The [proposed recovery step](E1_ENROLLMENT_ADMINISTRATION.md#recovery-boundary-awaiting-approval) awaits approval.
+
+The compiled diagnostic ran against three stopped Windows agencies from the two most recent registration rehearsals. Both abrupt exits left one outstanding creation, one without a credential and the other with an unverified credential. The controlled test held four retired registrations with no outstanding creates. Separate Python readback matched all six rows. The 14 agency and custody files retained their original hashes. Deliberately swapping three pairs of stores returned failure with empty standard output and a fixed diagnostic. The first Windows CLI check rejected mixed path separators. Normalizing absolute CLI arguments fixed the problem and the repeat passed.
+
+The isolated source passed type checking, both builds and 330 regression tests without failures or skips, including ten new inspection tests. A separate repeat of the release entry tests included the new command. All five linked commands rejected missing arguments. The local evidence index is `docs/local/inspect-enrollment-1217/verified-handoff.json`. These are Windows results. Operator reconciliation, installed cross-device acceptance and operational Linux recovery remain open.
+
 ### Abrupt registration exit, 2026-12-17
 
 Two [abrupt exits](POSTGRES_IDENTITY_LAB.md#abrupt-agency-process-exit) in separate Windows test agencies left one durable unresolved registration each. Neither the original nor a fresh request could bypass the block. Local retirement removed delivery material and retained the marker. The issuer still held both registrations until disposable realm cleanup. This prevents duplicate dispatch but also prevents new invitations pending operator reconciliation. No startup permissions or production behavior changed.

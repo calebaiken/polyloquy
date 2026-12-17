@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {AgencySecurity,agencyIdentity,type Principal,type PendingOwnerTarget,type DeviceGrant} from './security.js';
 import {DomainError,Store} from './storage.js';
 import {validateEnrollmentClientReadback} from './enrollment-profile.js';
-import {enrollmentLifetimeMs,enrollmentRecordSchema,installationSlots,readEnrollment,validateEnrollmentRedirect,type EnrollmentRecord} from './enrollment-state.js';
+import {enrollmentLifetimeMs,enrollmentRecordSchema,installationSlots,outstandingCreatePredicate,readEnrollment,validateEnrollmentRedirect,type EnrollmentRecord} from './enrollment-state.js';
 import type {AuditEvent} from '../shared/types.js';
 export {enrollmentLifetimeMs,validateEnrollmentRedirect,type EnrollmentRecord} from './enrollment-state.js';
 
@@ -110,7 +110,7 @@ export class EnrollmentLedger {
   this.store.tx(()=>{const record=this.read(id);if(record.createOutstanding!==false&&record.state!=='reserved'){record.createOutstanding=false;this.write(record);this.store.event('security.enrollment_create_settled',{enrollmentId:id});}});
  }
  hasOutstandingCreates(){
-  return Number(this.store.db.prepare("SELECT COUNT(*) AS n FROM security_enrollments WHERE json_extract(data,'$.createOutstanding')=1 OR (json_type(data,'$.createOutstanding') IS NULL AND json_extract(data,'$.state') IN ('provisioning','uncertain'))").get()?.n)>0;
+  return Boolean(this.store.db.prepare(`SELECT 1 FROM security_enrollments WHERE ${outstandingCreatePredicate} LIMIT 1`).get());
  }
  markUncertain(id:string){
   return this.store.tx(()=>{const record=this.read(id);if(record.state==='provisioning'||record.state==='ready'){record.state='uncertain';record.reason='provision_outcome_uncertain';this.write(record);this.deliverySecrets.delete(id);this.store.event('security.enrollment_uncertain',{enrollmentId:id});}return this.status(record);});

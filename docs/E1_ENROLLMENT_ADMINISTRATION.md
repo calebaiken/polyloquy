@@ -123,3 +123,32 @@ Two unresolved provider registrations remained until fixture disposal. Treat the
 The [abrupt exit rehearsal](POSTGRES_IDENTITY_LAB.md#abrupt-agency-process-exit) demonstrated a durable admission block. When the agency exits before the adapter receives a committed response, the next process cannot tell whether the remote operation completed. The original request and a fresh invitation both return 503. Local retirement removes the invitation secret and leaves `createOutstanding` set. **All new invitations on the affected agency stay blocked**, including ones requested after retirement. A successful local retirement gives no assurance of upstream deletion.
 
 Retain the agency and credential stores together. Use the reservation ID and client ID to investigate the issuer through a trusted operator. Avoid manual flag edits, blind retries and adoption by matching name. The disposable test removed its private realm. An operational procedure to resolve a proven orphan and resume issuance safely still needs design and verification.
+
+## Read-only operator inspection
+
+Stop the service cleanly and keep it stopped. Use the same account that owns the database and protected registration directory. Build the server for the exact revision first. On Windows with an explicit data directory and the separate registration credential directory already selected, run the following. On Linux see the [package instructions](../packaging/linux/README.md#inspect-interrupted-device-registrations).
+
+```powershell
+$agency = (Resolve-Path -LiteralPath (Join-Path $env:FORUM_DATA_DIR 'forum.sqlite')).Path
+$vault = (Resolve-Path -LiteralPath $credentialDirectory).Path
+node dist/server/inspect-enrollments.js $agency $vault
+if ($LASTEXITCODE) { throw 'No usable inspection result' }
+```
+
+Use this only on an agency with an existing enrollment vault. The command reads the on-disk state without starting the server or contacting the issuer. It requires canonical, single-link files, a private credential directory, a matching issuer and matching registration targets. It will not remove a stale lock or replay a journal. If the last process crashed, complete normal database recovery and shutdown first. A busy database, missing directory, nonempty agency WAL, conflicting grant or invalid record results in a generic refusal with no report. Keep both stores and the output private.
+
+The inventory covers every local creation blocking issuance and the retained vault entries for unconsumed, non-ready registrations. It is bounded by the 128-entry vault and a separate 128-row limit for outstanding creates. A larger outstanding set makes inspection fail rather than return a partial count. The report omits subjects, labels, request keys, tokens, invitation secrets and filesystem paths. The issuer digest helps distinguish fixtures without printing the issuer URL.
+
+| Field | Interpretation |
+| --- | --- |
+| `outstandingCreates` and `blocksIssuance` | The same durable condition the live coordinator checks, including legacy provisioning and uncertain rows without an explicit marker. Zero says nothing about a running process, the availability of the issuer or whether other checks will pass. |
+| `currentEpoch` and `registrationEpoch` | Compare before investigating restored agencies. A retired reservation can predate the current epoch. |
+| `credential` | `not-captured` means no credential was saved. `present-unverified` means stored metadata matched, with no claim that the credential remains usable. `identity-mismatch` withholds untrusted provider identifiers. `unknown` means no matching vault entry was available. |
+| `custody` and `observedProviderId` | The local operation phase and a recorded provider ID where available. Even `delete_acknowledged` does not prove provider absence. |
+| `providerStatus` | Always `not-checked`. Use trusted independent issuer evidence. |
+
+### Recovery boundary awaiting approval
+
+The proposed stopped-operator action would apply only to a permanently retired, unconsumed invitation with no matching grant and no delivery material. Require an exact agency, current epoch, invitation, original registration epoch, client and custody match. The operator must have independently confirmed both completion of the original issuer operation and absence of its registration. An outstanding request could still commit after a single negative lookup. An incorrect confirmation could leave an orphan. Preserve the original reservation and credentials for audit. Record the decision and settle only that marker in one local transaction. Replay must return the same decision. Any stale, conflicting or ambiguous evidence must leave the block intact.
+
+No such action is exposed by the inspector. It cannot issue an invitation, change a grant, modify a local marker or delete a provider client. The operational recovery step remains open.

@@ -4,6 +4,20 @@ This package installs one supervised Polyloquy agency for validation on an isola
 
 On earlier releases, a command invoked through a directory symlink could return success without running. Resolve the release first with `release=$(readlink -e -- /opt/polyloquy/current)` and use its absolute path for backup, setup export and HTTPS checks. Reject empty output. Before relying on a capture, verify the archive exists and independently compare its SHA-256 with the JSON receipt. For a restore, confirm the staged database and check both the original and replacement epochs before cutover.
 
+## Inspect interrupted device registrations
+
+For a deployment with the optional registration adapter, stop the agency and prevent automatic restarts. Run the following as the existing service account. Supply absolute paths to the agency database and its separate private credential directory. Keep the output private. It contains installation identifiers.
+
+```sh
+release=$(readlink -e -- /opt/polyloquy/current) || exit 1
+test -n "$release" || exit 1
+node "$release/dist/server/inspect-enrollments.js" "$agency_database" "$credential_directory"
+```
+
+Exit 0 means a local inspection succeeded. Check `outstandingCreates` separately. A nonzero count blocks new invitations across the agency. The report includes retired entries with retained credentials even if they no longer block issuance. Every provider status remains `not-checked`. A missing or unverified credential cannot establish issuer absence. Do not modify flags, reuse an old invitation, or remove a lock or journal to make the check pass.
+
+Exit 1 with no report means inspection failed. Confirm the service is stopped, both paths belong to the same agency, and the databases had a clean shutdown. A nonempty agency write-ahead log, hot credential journal or ambiguous binding needs separate recovery. This command has no network or repair operation. The normal release does not enable registration administration.
+
 ## Build and verify the release
 
 Use a clean checkout of the exact private-repository revision to release, Node 24 within the range in `package.json`, npm 11, and Python 3.12 or newer. Install the locked development dependencies in that checkout. Use an existing output directory outside the checkout.

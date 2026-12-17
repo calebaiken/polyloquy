@@ -7,6 +7,7 @@ import { test } from 'node:test';
 
 const commands = [
   ['server/agency-backup.ts', /Usage: agency-backup/],
+  ['server/inspect-enrollments.ts', /Enrollment inspection refused/],
   ['scripts/export-native-setup.mjs', /Setup export failed/],
   ['scripts/check-private-https.mjs', /"status":"FAIL","stage":"environment"/],
   ['scripts/support/identity-cluster.mjs', /--measure/],

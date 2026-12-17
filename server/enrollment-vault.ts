@@ -104,6 +104,20 @@ function custodyNames(directory:string){
  if(names.length>2||names.some(name=>!['credentials.sqlite','credentials.sqlite-journal'].includes(name)))throw unavailable();return names;
 }
 
+function inspectFiles(directory:string){
+ for(const name of custodyNames(directory)){
+  const entry=lstatSync(join(directory,name));
+  if(!entry.isFile()||entry.isSymbolicLink()||entry.nlink!==1||entry.size>(name.endsWith('-journal')?5:4)*1024*1024)throw unavailable();
+ }
+ const path=join(directory,'credentials.sqlite'),existing=existsSync(path);
+ if(existing){
+  const file=lstatSync(path);if(!file.isFile()||file.isSymbolicLink())throw unavailable();
+  const fd=openSync(path,'r'),header=Buffer.alloc(100);let bytes:number;try{bytes=readSync(fd,header,0,100,0);}finally{closeSync(fd);}
+  if(bytes!==100||header.subarray(0,16).toString('binary')!=='SQLite format 3\0'||header.readUInt32BE(60)!==1||header.readUInt32BE(68)!==applicationId||header.readUInt16BE(16)!==4096||header[18]!==1||header[19]!==1)throw unavailable();
+ }
+ return {path,existing};
+}
+
 export class RegistrationCredentialVault implements RegistrationCustody {
  #db:DatabaseSync;#issuer:string;#closed=false;#leases=0;
  private constructor(db:DatabaseSync,issuer:string){this.#db=db;this.#issuer=issuer;Object.freeze(this);}
@@ -113,15 +127,8 @@ export class RegistrationCredentialVault implements RegistrationCustody {
   try{
    try{mkdirSync(directory,{mode:0o700});created=true;}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
    await assertPrivateDirectory(directory,created);
-   for(const name of custodyNames(directory)){
-    const entry=lstatSync(join(directory,name));
-    if(!entry.isFile()||entry.isSymbolicLink()||entry.size>(name.endsWith('-journal')?5:4)*1024*1024)throw unavailable();
-   }
-   const path=join(directory,'credentials.sqlite'),existing=existsSync(path);
+   const {path,existing}=inspectFiles(directory);
    if(existing){
-    const file=lstatSync(path);if(!file.isFile()||file.isSymbolicLink())throw unavailable();
-    const fd=openSync(path,'r'),header=Buffer.alloc(100);let bytes:number;try{bytes=readSync(fd,header,0,100,0);}finally{closeSync(fd);}
-    if(bytes!==100||header.subarray(0,16).toString('binary')!=='SQLite format 3\0'||header.readUInt32BE(60)!==1||header.readUInt32BE(68)!==applicationId||header.readUInt16BE(16)!==4096||header[18]!==1||header[19]!==1)throw unavailable();
     // Normal readonly preflight can report SQLITE_READONLY_ROLLBACK for a hot
     // journal. Refuse and retain it for stopped recovery; do not switch mode,
     // replay/remove the journal, or open immutable/query_only to bypass it.
@@ -142,6 +149,33 @@ export class RegistrationCredentialVault implements RegistrationCustody {
    await assertPrivateDirectory(directory,false);
    return new RegistrationCredentialVault(db,options.issuer);
   }catch{try{db?.close();}catch{}throw unavailable();}
+ }
+ /** Offline diagnostics. Never create the directory, open writable, replay a hot
+  * journal or return a credential, even when upstream identifiers are malformed. */
+ static async inspect(directory: string, issuer: string) {
+  let db: DatabaseSync | undefined;
+  try {
+   if (!isAbsolute(directory) || resolve(directory) !== directory ||
+       (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(directory))) throw unavailable();
+   await assertPrivateDirectory(directory, false);
+   const {path, existing} = inspectFiles(directory);
+   if (!existing) throw unavailable();
+   db = new DatabaseSync(path, {readOnly: true});
+   db.exec('PRAGMA busy_timeout=0; PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
+   RegistrationCredentialVault.#schema(db, issuer);
+   const vault = new RegistrationCredentialVault(db, issuer);
+   const keys = db.prepare('SELECT enrollment_id FROM registration_credentials ORDER BY rowid LIMIT 129').all();
+   if (keys.length > 128) throw unavailable();
+   return keys.map(key => {
+    const record = vault.read(String(key.enrollment_id));
+    const {target, phase, observedId, observedClientId} = record;
+    const matches = observedClientId === target.clientId && z.uuid().safeParse(observedId).success;
+    const credential = !record.registrationToken ? 'not-captured' :
+      matches ? 'present-unverified' : 'identity-mismatch';
+    return {target, phase, credential, observedId: matches ? observedId : undefined};
+   });
+  } catch { throw unavailable(); }
+  finally { db?.close(); }
  }
  static #schema(db:DatabaseSync,issuer:string){
   if(Number(db.prepare('PRAGMA user_version').get()?.user_version)!==1||Number(db.prepare('PRAGMA application_id').get()?.application_id)!==applicationId)throw unavailable();
