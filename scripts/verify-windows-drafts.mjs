@@ -120,7 +120,7 @@ async function exercise(fixture) {
   step = 'isolated enrollment';
   const {api} = fixture;
   let reads = 0, writes = 0, lost = 0;
-  const sessions = [];
+  const sessions = [], attempts = [];
   let submission;
   // Observe incoming sockets before Fastify can reject a retired device.
   // In-process setup and the other device's revocation use inject(), not HTTP.
@@ -130,6 +130,9 @@ async function exercise(fixture) {
   });
   api.app.addHook('onSend', async (request, reply, payload) => {
     if (request.url === '/api/session') sessions.push(reply.statusCode);
+    if (request.url === submission && request.method === 'POST') {
+      attempts.push({body: request.body, status: reply.statusCode, run: JSON.parse(payload).id});
+    }
     // Drop the receipt only after the real storage transaction committed.
     if (request.url === submission && reply.statusCode === 201 && !lost) {
       assert.equal(api.store.list('runs').length, 1);
@@ -195,7 +198,7 @@ async function exercise(fixture) {
     const exited = Date.now();
     const ciphertext = readFileSync(sealed);
     assert.ok(ciphertext.length > 28 && ciphertext.length <= 524288 + 28);
-    for (const text of [config.prompt, config.draft, first, invite.newToken, setup.clientId])
+    for (const text of [config.prompt, config.draft, first, invite.newToken, setup.clientId, run.requestKey])
       assert.ok(!ciphertext.includes(text));
     assert.deepEqual(readdirSync(cache), ['discussions.v1.gcm']);
     assert.equal(api.store.require('runs', run.id).state, 'running');
@@ -219,10 +222,21 @@ async function exercise(fixture) {
     assert.deepEqual(offlineRequests, [0]);
     assert.deepEqual(sessions, [200]);
     second.send({access: await nextAccess(), previous: first, next: rotated});
+    // Fresh authentication, scope selection and an explicit reconnect are reads only.
+    await second.expect('awaiting-retry');
+    assert.equal(writes, 1);
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].body.requestKey, run.requestKey);
+    assert.equal(attempts[0].body.prompt, config.prompt);
+    assert.equal(attempts[0].run, run.id);
+    assert.equal(attempts[0].status, 201);
+    second.send({retry: true});
     await second.expect('converged');
     await second.finish();
     assert.deepEqual(sessions, [200,200]);
-    assert.equal(writes, 1);
+    assert.equal(writes, 2);
+    assert.equal(attempts.length, 2);
+    assert.deepEqual(attempts[1], attempts[0]);
     assert.ok(!readFileSync(sealed).equals(ciphertext));
 
     step = 'revoke other installation';
@@ -246,10 +260,11 @@ async function exercise(fixture) {
     await fourth.finish();
     owned = false;
     assert.equal(reads + writes, before + 1);
-    assert.equal(writes, 1);
+    assert.equal(writes, 2);
     step = 'independent SQLite readback';
     const inspection = inspect(fixture.dbPath, run, config, reply, exited, reopened);
     return {run: run.id, sessions, lost, writes, ...inspection, sealedBytes: ciphertext.length,
+      explicitRetries: 1, identicalSubmissions: true, automaticRetries: 0,
       processes: observations, offlineRequests, leaseContender: 'excluded', afterRevocation: 'empty'};
   } finally {
     await stopChildren();

@@ -96,3 +96,26 @@ class MockRunPlan {
     return true;
   }
 }
+
+/// A frozen request for explicit retry only. Its namespace comes from the verified pairing.
+class PendingSubmission {
+  final String origin, roomId, threadId, prompt, requestKey;
+  final MockRunPlan plan;
+  const PendingSubmission({
+    required this.origin,
+    required this.roomId,
+    required this.threadId,
+    required this.plan,
+    required this.prompt,
+    required this.requestKey,
+  });
+  Json get body => {'prompt': prompt, ...plan.fields, 'requestKey': requestKey};
+
+  bool matchesReceipt(dynamic run) {
+    return run is Json &&
+        run['roomId'] == roomId &&
+        run['threadId'] == threadId &&
+        run['requestKey'] == requestKey &&
+        plan.matchesReceipt(run);
+  }
+}

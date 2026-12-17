@@ -16,28 +16,6 @@ String commandKey() => List.generate(
   (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),
 ).join();
 
-class _PendingSubmission {
-  final String origin, roomId, threadId, prompt, requestKey;
-  final MockRunPlan plan;
-  const _PendingSubmission({
-    required this.origin,
-    required this.roomId,
-    required this.threadId,
-    required this.plan,
-    required this.prompt,
-    required this.requestKey,
-  });
-  Json get body => {'prompt': prompt, ...plan.fields, 'requestKey': requestKey};
-
-  bool matchesReceipt(dynamic run) {
-    return run is Json &&
-        run['roomId'] == roomId &&
-        run['threadId'] == threadId &&
-        run['requestKey'] == requestKey &&
-        plan.matchesReceipt(run);
-  }
-}
-
 class _ApprovalReviewChanged extends AgencyException {
   const _ApprovalReviewChanged()
     : super('This approval changed or is unavailable. Review it again.');
@@ -151,7 +129,7 @@ class AgencyModel extends ChangeNotifier {
   final _savedDiscussions = <(String, String), OfflineDiscussion>{};
   Future<void> _discussionCacheTail = Future.value();
   Future<void>? _queuedDiscussionSave;
-  bool _loadingDiscussions = false;
+  bool _loadingDiscussions = false, _cacheReadFailed = false;
   String? _discussionCacheWarning;
   String? get discussionCacheWarning => _discussionCacheWarning;
   Future<void> waitForDiscussionCache() => _discussionCacheTail;
@@ -160,7 +138,7 @@ class AgencyModel extends ChangeNotifier {
       threadId.isNotEmpty && snapshot.containsKey('messages');
   final Map<String, String> _drafts = {};
   final Map<String, String> _selectedAgents = {};
-  final Map<String, _PendingSubmission> _pending = {};
+  final Map<String, PendingSubmission> _pending = {};
   String get draftScope => jsonEncode([_api?.namespace, roomId, threadId]);
   String get draft => _drafts[draftScope] ?? '';
   String get agentId =>
@@ -170,9 +148,16 @@ class AgencyModel extends ChangeNotifier {
   bool get hasPendingSubmission => _pending.containsKey(draftScope);
   String get pendingAgentLabel => _pending[draftScope]?.plan.label ?? '';
   String get pendingPrompt => _pending[draftScope]?.prompt ?? '';
-  bool get canRetryPending => connected && !busy && hasPendingSubmission;
+  bool get canRetryPending =>
+      connected && !_interactiveSuspended && !busy && hasPendingSubmission;
   bool get pendingLimitReached =>
-      _pending.length >= 20 && !hasPendingSubmission;
+      !hasPendingSubmission &&
+      (_pending.length >= 20 ||
+          (_discussionCache != null &&
+              _savedDiscussions.values
+                      .where((entry) => entry.pending != null)
+                      .length >=
+                  EncryptedDiscussionCache.maxDiscussions));
   List<Json> list(String key) => rows(snapshot, key);
   // Resolve historical names from the run's frozen roster, never the current
   // directory. Ambiguous or foreign identities keep their generic origin.
@@ -265,6 +250,7 @@ class AgencyModel extends ChangeNotifier {
   bool get canStartDiscussion =>
       connected &&
       supportsMockRuns &&
+      !_cacheReadFailed &&
       !_interactiveSuspended &&
       !busy &&
       !hasPendingSubmission &&
@@ -468,13 +454,15 @@ class AgencyModel extends ChangeNotifier {
     _discussionCache = null;
     _queuedDiscussionSave = null;
     _loadingDiscussions = false;
+    _cacheReadFailed = false;
     _discussionCacheWarning = null;
     _savedDiscussions.clear();
   }
 
   Future<void> _writeDiscussions(AgencyApi api, DiscussionCache cache) async {
     if (!_ownsCache(api, cache)) return;
-    // Capture at execution time so a queued write uses current suppression.
+    if (_cacheReadFailed) throw const OfflineCacheFailure();
+    // Capture at execution time so queued writes use the latest request and draft.
     final entries = _savedDiscussions.values.toList().reversed.toList();
     try {
       await cache.write(entries);
@@ -519,6 +507,9 @@ class AgencyModel extends ChangeNotifier {
 
   Future<void> _discardSavedDiscussions(AgencyApi api, DiscussionCache cache) {
     _savedDiscussions.clear();
+    _pending.clear();
+    _drafts.clear();
+    _selectedAgents.clear();
     _queuedDiscussionSave = null;
     return _cacheWork(() => _clearDiscussionStorage(api, cache));
   }
@@ -565,11 +556,18 @@ class AgencyModel extends ChangeNotifier {
     );
   }
 
-  void _setSavedDraft((String, String) scope, String text) {
+  void _saveLocalState(
+    (String, String) scope,
+    String text,
+    PendingSubmission? pending,
+  ) {
     if (_disposed) return;
     final entry = _savedDiscussions[scope];
-    if (entry == null || entry.draft == text) return;
-    _savedDiscussions[scope] = entry.withDraft(text);
+    if (entry == null ||
+        (entry.draft == text && identical(entry.pending, pending))) {
+      return;
+    }
+    _savedDiscussions[scope] = entry.withLocalState(text, pending);
     _saveDiscussionsInBackground();
   }
 
@@ -584,6 +582,14 @@ class AgencyModel extends ChangeNotifier {
     if (roomName is! String || threadTitle is! String) return;
     final scope = (roomId, threadId);
     final cached = _savedDiscussions.remove(scope);
+    final pending = cached?.pending;
+    if (pending != null &&
+        pending.origin == _api!.namespace &&
+        pending.roomId == roomId &&
+        pending.threadId == threadId) {
+      // No replay here. Only a verified read of the exact scope exposes Retry.
+      _pending.putIfAbsent(draftScope, () => pending);
+    }
     if (cached != null && cached.draft.isNotEmpty) {
       // The authenticated snapshot already confirmed the exact selected scope.
       if (!_drafts.containsKey(draftScope)) _storeDraft(cached.draft);
@@ -602,9 +608,14 @@ class AgencyModel extends ChangeNotifier {
       capturedAt: DateTime.now().toUtc(),
       messages: List.unmodifiable(messages.reversed),
       draft: _unsentDraft(draftScope),
+      pending: _pending[draftScope],
     );
     if (_savedDiscussions.length > EncryptedDiscussionCache.maxDiscussions) {
-      _savedDiscussions.remove(_savedDiscussions.keys.first);
+      // Never evict a request with an unknown outcome just by visiting a thread.
+      final victim = _savedDiscussions.entries.firstWhere(
+        (e) => e.value.pending == null,
+      );
+      _savedDiscussions.remove(victim.key);
     }
     _saveDiscussionsInBackground();
   }
@@ -619,15 +630,18 @@ class AgencyModel extends ChangeNotifier {
 
   String _unsentDraft(String scope) {
     final text = _drafts[scope] ?? '';
-    // The request key stays in memory, so its submitted text must not reopen
-    // as a new draft. Different text is still an unsent edit.
+    // Keep submitted text only with its key. A later edit is an independent draft.
     return _pending[scope]?.prompt == text ? '' : text;
   }
 
   void setDraft(String value) {
     final text = _shorten(value, EncryptedDiscussionCache.maxDraftLength);
     _storeDraft(text);
-    _setSavedDraft((roomId, threadId), _unsentDraft(draftScope));
+    // Before the first verified read, an offline edit must not discard a
+    // dormant retry or expose it as a new draft.
+    final scope = (roomId, threadId);
+    final pending = _pending[draftScope] ?? _savedDiscussions[scope]?.pending;
+    _saveLocalState(scope, pending?.prompt == text ? '' : text, pending);
     _changed();
   }
 
@@ -733,7 +747,12 @@ class AgencyModel extends ChangeNotifier {
           _savedDiscussions[scope] = entry;
         }
       } catch (_) {
-        _cacheWarning(next, cache, 'Saved discussions could not be opened.');
+        if (_ownsCache(next, cache)) _cacheReadFailed = true;
+        _cacheWarning(
+          next,
+          cache,
+          'Saved discussions could not be opened. Reconnect to recover previous requests before sending.',
+        );
       } finally {
         if (_ownsCache(next, cache)) _loadingDiscussions = false;
       }
@@ -818,8 +837,16 @@ class AgencyModel extends ChangeNotifier {
         final priorLength = _savedDiscussions.length;
         _savedDiscussions.removeWhere((scope, _) {
           final (room, thread) = scope;
-          return !rooms.contains(room) ||
+          final removed =
+              !rooms.contains(room) ||
               room == roomId && !threads.contains(thread);
+          if (removed) {
+            final key = jsonEncode([api.namespace, room, thread]);
+            _pending.remove(key);
+            _drafts.remove(key);
+            _selectedAgents.remove(key);
+          }
+          return removed;
         });
         if (priorLength != _savedDiscussions.length) {
           // A successful directory read can also retire saved access. Commit
@@ -840,7 +867,7 @@ class AgencyModel extends ChangeNotifier {
             return;
           }
         }
-        _rememberVerifiedDiscussion(next);
+        if (!_cacheReadFailed) _rememberVerifiedDiscussion(next);
       }
       snapshot = Map.of(next)
         ..remove('approvals')
@@ -1148,7 +1175,7 @@ class AgencyModel extends ChangeNotifier {
       return;
     }
     final scope = draftScope;
-    final command = _PendingSubmission(
+    final command = PendingSubmission(
       origin: _api!.namespace,
       roomId: roomId,
       threadId: threadId,
@@ -1244,7 +1271,7 @@ class AgencyModel extends ChangeNotifier {
     return accepted && inSelection() && !_interactiveSuspended;
   }
 
-  Future<void> _sendPending(String scope, _PendingSubmission command) async {
+  Future<void> _sendPending(String scope, PendingSubmission command) async {
     await action((api) async {
       if (api.namespace != command.origin) {
         throw const AgencyException(
@@ -1254,8 +1281,12 @@ class AgencyModel extends ChangeNotifier {
       final cache = _discussionCache;
       if (cache != null) {
         final generation = _generation;
-        _setSavedDraft((command.roomId, command.threadId), _unsentDraft(scope));
+        final target = (command.roomId, command.threadId);
+        _saveLocalState(target, _unsentDraft(scope), command);
         try {
+          if (!identical(_savedDiscussions[target]?.pending, command)) {
+            throw const OfflineCacheFailure();
+          }
           await _saveDiscussions();
         } catch (_) {
           throw const AgencyException(
@@ -1265,6 +1296,8 @@ class AgencyModel extends ChangeNotifier {
         if (_disposed ||
             !_ownsCache(api, cache) ||
             !connected ||
+            _interactiveSuspended ||
+            !identical(_savedDiscussions[target]?.pending, command) ||
             generation != _generation ||
             !identical(_pending[scope], command)) {
           throw const AgencyException(
@@ -1288,10 +1321,14 @@ class AgencyModel extends ChangeNotifier {
             !_disposed &&
             identical(_pending[scope], command)) {
           _pending.remove(scope);
-          _setSavedDraft((
-            command.roomId,
-            command.threadId,
-          ), _drafts[scope] ?? '');
+          // The server proved non-admission. Restore the prompt for review
+          // unless the user has already written a replacement.
+          _drafts.putIfAbsent(scope, () => command.prompt);
+          _saveLocalState(
+            (command.roomId, command.threadId),
+            _drafts[scope] ?? '',
+            null,
+          );
           if (draftScope == scope) await refresh();
         }
         rethrow;
@@ -1309,7 +1346,11 @@ class AgencyModel extends ChangeNotifier {
           (single == null ||
               (_selectedAgents[scope] ?? single.id) == single.id);
       if (sameDraft) _drafts[scope] = '';
-      _setSavedDraft((command.roomId, command.threadId), _drafts[scope] ?? '');
+      _saveLocalState(
+        (command.roomId, command.threadId),
+        _drafts[scope] ?? '',
+        null,
+      );
     }, 'Run admitted. Work continues on the server when this app closes.');
   }
 

@@ -4,7 +4,7 @@ This shared Flutter client connects Windows and iOS to the same private Polyloqu
 
 In a signed-in session, open connection settings and choose **Manage installations**. Find the installation by label and full device ID. **Revoke** shows that installation again for confirmation. Once the agency confirms revocation, that installation loses agency access immediately. Its row shows **Revoked** while identity-provider cleanup proceeds. If cleanup is blocked, contact your agency operator with the full device ID. If the server requires recent MFA, choose **Verify owner MFA** to sign in again with the same installation, then reopen the list and select the device. If a connection drops before confirmation arrives, choose **Refresh list** to check the device's status before deciding whether to try again. Use **Sign out** to retire the current installation.
 
-The client never owns a scheduler or provider key. It reads authoritative scoped snapshots, treats durable room events as invalidation signals, and submits work only after an explicit action. New submissions and run controls are restricted to verified mock models. After a failed or uncertain submission, the running app retains the original target, prompt and command key for explicit retry. Twenty pending intents can be retained. The client refuses additional requests at that limit. Navigation and reconnection never auto-submit drafts.
+The client never owns a scheduler or provider key. It reads authoritative scoped snapshots, treats durable room events as invalidation signals, and submits work only after an explicit action. New submissions and run controls are restricted to verified mock models. The protected client saves the original target, prompt, command key and ordered mock plan before sending. Up to eight discussions can retain one unresolved request each. The separate development preview keeps up to twenty requests in memory. Navigation and reconnection never auto-submit drafts.
 
 **Open saved discussions** reads encrypted copies from a verified local pairing. Conversation drafts return after a fresh authorized read of the matching discussion. Local logout and verified loss of access retire saved data. Development and Inbox drafts stay in memory. [Offline storage and retirement](../../docs/NATIVE_AUTH.md#saved-discussions)
 
@@ -12,7 +12,7 @@ While the app is offline, use the workspace and discussion pickers to return to 
 
 ## Server compatibility
 
-For 0.1.18, update the agency server and its HTTPS proxy first. The app requests the `native-v1` view for the selected discussion and keeps the room activity list available. Reads up to 4 MiB use one response. Larger reads use up to four 4 MiB byte ranges. The client checks the complete SHA-256 digest before showing messages, reports or pending actions. A write during the transfer invalidates the partial copy. No submission is retried.
+For 0.1.18 or later, update the agency server and its HTTPS proxy first. The app requests the `native-v1` view for the selected discussion and keeps the room activity list available. Reads up to 4 MiB use one response. Larger reads use up to four 4 MiB byte ranges. The client checks the complete SHA-256 digest before showing messages, reports or pending actions. A write during the transfer invalidates the partial copy. No submission is retried.
 
 If the discussion exceeds 16 MiB including metadata, choose a smaller discussion. A server or proxy that ignores ranges still has the original 4 MiB client limit. Older servers that ignore the view may also include the entire room.
 
@@ -30,7 +30,7 @@ Select a workspace and discussion. Enter the prompt in **Message draft**. Send i
 
 Every mode has zero automatic retries. Existing approval, concurrency and spending limits still apply. A tool continuation can consume a call and exhaust the limit. Review run status in **Activity**. The conversation labels saved agents with the name and version used during execution. A later profile rename leaves that history intact.
 
-Update the server before the client. Starting a discussion requires the server's `mockRunPreconditions` capability. A stale selection leaves the draft available for another review. A lost response instead keeps the original request key, ordered roster, mode and limits in memory for explicit retry.
+Update the server before the client. Starting a discussion requires the server's `mockRunPreconditions` capability. A stale selection leaves the draft available for another review. A lost response instead keeps the original request key, ordered roster, mode and limits for explicit retry, even after restarting a protected 0.1.19 client. Reconnect and reopen the same discussion. Review the earlier request separately from any new draft. If the first attempt never reached the server, retry can start work.
 
 ## Using the native inbox
 

@@ -129,6 +129,7 @@ Future<void> run() async {
         saved.roomId == room &&
             saved.threadId == thread &&
             saved.draft == draft &&
+            saved.pending == null &&
             saved.messages.first.content == prompt &&
             !session.signedIn &&
             session.authenticatedDiscussionCache() == null,
@@ -199,9 +200,13 @@ Future<void> run() async {
       check(model.connected && model.draft.isEmpty);
       await model.selectRoom(room);
       await model.selectThread(config['other'] as String);
-      check(model.connected && model.draft.isEmpty);
+      check(
+        model.connected && model.draft.isEmpty && !model.hasPendingSubmission,
+      );
       await model.selectThread(thread);
-      check(model.connected && !model.hasPendingSubmission);
+      check(
+        model.connected && model.hasPendingSubmission == (phase == 'restore'),
+      );
       if (phase == 'write') {
         model.selectAgent(model.mockAgents.keys.single);
         model.setDraft(prompt);
@@ -212,7 +217,7 @@ Future<void> run() async {
         final pending = (await cache.read()).singleWhere(
           (d) => d.threadId == thread,
         );
-        check(pending.draft.isEmpty);
+        check(pending.draft.isEmpty && pending.pending?.prompt == prompt);
         await model.refresh();
         check(model.list('messages').first['content'] == prompt);
         model.setDraft(draft);
@@ -229,8 +234,18 @@ Future<void> run() async {
         await model.foreground();
         check(
           model.connected &&
-              !model.hasPendingSubmission &&
+              model.canRetryPending &&
+              model.pendingPrompt == prompt &&
               model.draft == draft,
+        );
+        await signal('awaiting-retry');
+        check((await receive())['retry'] == true);
+        await model.retryPending();
+        check(
+          model.connected &&
+              !model.hasPendingSubmission &&
+              model.draft == draft &&
+              model.list('runs').single['id'] == config['run'],
         );
       }
       await model.waitForDiscussionCache();
@@ -238,7 +253,10 @@ Future<void> run() async {
       final persisted = (await cache.read()).singleWhere(
         (d) => d.threadId == thread,
       );
-      check(persisted.draft == draft);
+      check(
+        persisted.draft == draft &&
+            (persisted.pending != null) == (phase == 'write'),
+      );
       final file =
           (await (await vault.cacheDirectory()).list().toList()).single as File;
       check(

@@ -24,8 +24,13 @@ class _Cache implements DiscussionCache {
   Future<void> Function()? beforeClear;
   int clears = 0;
 
+  bool unreadable = false;
+
   @override
-  Future<List<OfflineDiscussion>> read() async => entries;
+  Future<List<OfflineDiscussion>> read() async {
+    if (unreadable) throw const OfflineCacheFailure();
+    return entries;
+  }
 
   @override
   Future<void> write(List<OfflineDiscussion> next) async {
@@ -68,6 +73,8 @@ class _Agency {
   final posts = <Json>[];
   int threadResponse = HttpStatus.ok;
   bool uncertain = false;
+  bool conflict = false;
+  final otherThreads = <String>[];
   _Agency(this.server);
 
   String get origin => 'http://127.0.0.1:${server.port}';
@@ -86,7 +93,12 @@ class _Agency {
     if (request.method == 'POST') {
       final body = jsonDecode(await utf8.decoder.bind(request).join()) as Json;
       posts.add(body);
-      if (uncertain) {
+      if (conflict) {
+        response.statusCode = HttpStatus.conflict;
+        response.write(
+          '{"error":"Mock selection changed. Review the agents before sending again."}',
+        );
+      } else if (uncertain) {
         response.statusCode = HttpStatus.serviceUnavailable;
         response.write('{"error":"Receipt unavailable"}');
       } else {
@@ -131,6 +143,8 @@ class _Agency {
           'threads': [
             if (inRoom) ...[
               {'id': _thread, 'roomId': _room, 'title': 'Verified discussion'},
+              for (final id in otherThreads)
+                {'id': id, 'roomId': _room, 'title': 'Another discussion'},
               {
                 'id': _otherThread,
                 'roomId': _room,
@@ -290,7 +304,8 @@ void main() {
         await selectDiscussion(reopened);
         reopened.selectAgent(_agent);
         expect(reopened.draft, isEmpty);
-        expect(reopened.hasPendingSubmission, isFalse);
+        expect(reopened.hasPendingSubmission, isTrue);
+        expect(reopened.pendingPrompt, 'Run this once');
         expect(reopened.canSubmit, isFalse);
         expect(agency.posts, hasLength(1));
       } finally {
@@ -378,8 +393,19 @@ void main() {
       agency.threadResponse = HttpStatus.ok;
       await model.foreground();
       expect(model.draft, newer);
-      expect(model.hasPendingSubmission, isFalse);
+      expect(model.hasPendingSubmission, isTrue);
+      expect(model.pendingPrompt, pending);
       expect(agency.posts, [original, original]);
+      agency.uncertain = false;
+      await model.retryPending();
+      await model.waitForDiscussionCache();
+      expect(agency.posts, [original, original, original]);
+      expect(model.hasPendingSubmission, isFalse);
+      expect(model.draft, newer);
+      await selectDiscussion(model);
+      expect(model.hasPendingSubmission, isFalse);
+      expect(model.draft, newer);
+      expect(agency.posts, hasLength(3));
     },
   );
 
@@ -408,6 +434,137 @@ void main() {
       expect(model.hasPendingSubmission, isFalse);
       expect(model.draft, isEmpty);
       expect(model.discussionCacheWarning, isNull);
+    },
+  );
+
+  Future<void> loseReceipt() async {
+    await selectDiscussion(model);
+    model.selectAgent(_agent);
+    model.setDraft('Exact submitted prompt');
+    agency.uncertain = true;
+    await model.submit();
+    await model.waitForDiscussionCache();
+    expect(cache.entries.single.pending!.body, agency.posts.single);
+  }
+
+  test(
+    'offline edit before verified scope selection preserves dormant retry',
+    () async {
+      await loseReceipt();
+      final original = agency.posts.single;
+      model.clearConnection();
+      await model.connectSecure(_Authorization(agency.origin), cache: cache);
+      await model.selectRoom(_room);
+      agency.threadResponse = HttpStatus.serviceUnavailable;
+      await model.selectThread(_thread);
+      expect(model.hasPendingSubmission, isFalse);
+      model.setDraft('New offline idea');
+      await model.waitForDiscussionCache();
+      expect(cache.entries.single.draft, 'New offline idea');
+      expect(cache.entries.single.pending!.body, original);
+      agency.threadResponse = HttpStatus.ok;
+      await model.foreground();
+      expect(model.pendingPrompt, original['prompt']);
+      expect(model.draft, 'New offline idea');
+      model.suspendRunReview();
+      await model.retryPending();
+      expect(agency.posts, [original]);
+      await model.foreground();
+      agency.conflict = true;
+      await model.retryPending();
+      expect(agency.posts, [original, original]);
+      expect(model.draft, 'New offline idea');
+      expect(model.hasPendingSubmission, isFalse);
+    },
+  );
+
+  test(
+    'profile conflict after restart returns the original for a new review',
+    () async {
+      await loseReceipt();
+      await selectDiscussion(model);
+      agency.conflict = true;
+      await model.retryPending();
+      await model.waitForDiscussionCache();
+      expect(model.hasPendingSubmission, isFalse);
+      expect(model.draft, 'Exact submitted prompt');
+      expect(cache.entries.single.pending, isNull);
+      expect(cache.entries.single.draft, model.draft);
+      expect(agency.posts.last, agency.posts.first);
+    },
+  );
+
+  test(
+    'an unreadable cache cannot be silently overwritten by an empty session',
+    () async {
+      await loseReceipt();
+      final previous = cache.entries.single.pending!.requestKey;
+      cache.unreadable = true;
+      await selectDiscussion(model);
+      model.selectAgent(_agent);
+      model.setDraft('Should stay blocked');
+      expect(model.discussionCacheWarning, isNotNull);
+      expect(model.canSubmit, isFalse);
+      await model.submit();
+      await model.waitForDiscussionCache();
+      expect(agency.posts, hasLength(1));
+      expect(cache.entries.single.pending!.requestKey, previous);
+      cache.unreadable = false;
+      await selectDiscussion(model);
+      expect(model.hasPendingSubmission, isTrue);
+    },
+  );
+
+  test(
+    'eight unconfirmed runs survive navigation and prevent a ninth submission',
+    () async {
+      agency.otherThreads.addAll(
+        List.generate(7, (i) => 'aaaaaaa$i-1111-4111-8111-111111111111'),
+      );
+      await loseReceipt();
+      for (final id in agency.otherThreads) {
+        await model.selectThread(id);
+        model.selectAgent(_agent);
+        model.setDraft('Test $id');
+        await model.submit();
+        expect(model.hasPendingSubmission, isTrue);
+      }
+      await model.waitForDiscussionCache();
+      final keys = cache.entries.map((e) => e.pending!.requestKey).toSet();
+      expect(keys, hasLength(8));
+      await selectDiscussion(model);
+      await model.selectThread(_otherThread);
+      model.selectAgent(_agent);
+      model.setDraft('Another task');
+      expect(model.pendingLimitReached, isTrue);
+      await model.submit();
+      await model.waitForDiscussionCache();
+      expect(agency.posts, hasLength(8));
+      expect(cache.entries.map((e) => e.pending!.requestKey).toSet(), keys);
+      await model.selectThread(_thread);
+      agency.uncertain = false;
+      await model.retryPending();
+      expect(agency.posts.last, agency.posts.first);
+      await model.selectThread(_otherThread);
+      expect(model.canSubmit, isTrue);
+    },
+  );
+
+  test(
+    'verified denial retires the in-memory retry as well as the file',
+    () async {
+      await loseReceipt();
+      agency.threadResponse = HttpStatus.forbidden;
+      await model.refresh();
+      await model.waitForDiscussionCache();
+      expect(cache.entries, isEmpty);
+      agency.threadResponse = HttpStatus.ok;
+      await model.foreground();
+      await model.selectRoom(_room);
+      await model.selectThread(_thread);
+      expect(model.hasPendingSubmission, isFalse);
+      expect(model.draft, isEmpty);
+      expect(agency.posts, hasLength(1));
     },
   );
 

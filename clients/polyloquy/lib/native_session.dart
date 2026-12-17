@@ -224,7 +224,10 @@ class NativeSession implements AgencyAuthorization {
         _savedPairing(saved!),
       ).read();
       check();
-      return entries;
+      // The offline reader has no authority to recover request keys.
+      return List<OfflineDiscussion>.unmodifiable(
+        entries.map((entry) => entry.withLocalState(entry.draft, null)),
+      );
     });
   }
 

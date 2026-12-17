@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:pointycastle/export.dart';
 
 import 'agency_pairing.dart';
+import 'agency_run_plan.dart';
 import 'credential_store.dart';
 
 class OfflineMessage {
@@ -21,12 +22,13 @@ class OfflineMessage {
   List<String> _encode() => [origin, kind, status, content];
 }
 
-/// Display data and unsent text only. Neither event cursors nor commands are
-/// part of the file format.
+/// Readings and drafts may have a separate, unconfirmed mock submission.
+/// Approval decisions, access tokens and event cursors are never cached.
 class OfflineDiscussion {
   final String roomId, threadId, roomName, threadTitle, draft;
   final DateTime capturedAt;
   final List<OfflineMessage> messages;
+  final PendingSubmission? pending;
   const OfflineDiscussion({
     required this.roomId,
     required this.threadId,
@@ -35,17 +37,22 @@ class OfflineDiscussion {
     required this.capturedAt,
     required this.messages,
     required this.draft,
+    this.pending,
   });
 
-  OfflineDiscussion withDraft(String draft) => OfflineDiscussion(
-    roomId: roomId,
-    threadId: threadId,
-    roomName: roomName,
-    threadTitle: threadTitle,
-    capturedAt: capturedAt,
-    messages: messages,
-    draft: draft,
-  );
+  OfflineDiscussion withDraft(String draft) => withLocalState(draft, pending);
+
+  OfflineDiscussion withLocalState(String draft, PendingSubmission? pending) =>
+      OfflineDiscussion(
+        roomId: roomId,
+        threadId: threadId,
+        roomName: roomName,
+        threadTitle: threadTitle,
+        capturedAt: capturedAt,
+        messages: messages,
+        draft: draft,
+        pending: pending,
+      );
 
   List<Object> _encode(Iterable<OfflineMessage> messages) => [
     roomId,
@@ -55,6 +62,16 @@ class OfflineDiscussion {
     capturedAt.millisecondsSinceEpoch,
     draft,
     messages.map((message) => message._encode()).toList(growable: false),
+    // Keep the original seven fields readable. Only a pending run adds field eight.
+    if (pending case final request?)
+      [
+        1,
+        request.requestKey,
+        request.prompt,
+        request.plan.mode.name,
+        for (final agent in request.plan.agents)
+          [agent.id, agent.modelId, agent.label, agent.version],
+      ],
   ];
 }
 
@@ -87,6 +104,7 @@ class EncryptedDiscussionCache implements DiscussionCache {
 
   final OfflineCacheKeyStore _store;
   final Uint8List _binding;
+  final String _namespace;
   final DateTime Function() _now;
 
   EncryptedDiscussionCache(OfflineCacheKeyStore store, AgencyPairing pairing)
@@ -100,7 +118,8 @@ class EncryptedDiscussionCache implements DiscussionCache {
   ) : this._(store, pairing, now);
 
   EncryptedDiscussionCache._(this._store, AgencyPairing pairing, this._now)
-    : _binding = Uint8List.fromList(
+    : _namespace = pairing.namespace,
+      _binding = Uint8List.fromList(
         utf8.encode(
           'Polyloquy offline discussions v1\u0000${pairing.namespace}',
         ),
@@ -183,9 +202,52 @@ class EncryptedDiscussionCache implements DiscussionCache {
     throw const OfflineCacheFailure();
   }
 
-  static OfflineDiscussion _decode(Object? raw) {
+  // Format 1 reconstructs only MockRunPlan's fixed limits and ordered roster.
+  // A future change to admission fields must use a different format version.
+  PendingSubmission _decodePending(Object? raw, String room, String thread) {
     if (raw is! List ||
-        raw.length != 7 ||
+        raw.length < 5 ||
+        raw.length > 12 ||
+        raw[0] != 1 ||
+        raw[0] is! int ||
+        raw[1] is! String ||
+        (raw[1] as String).length != 40 ||
+        !RegExp(r'^[0-9a-f]{40}$').hasMatch(raw[1] as String)) {
+      throw const OfflineCacheFailure();
+    }
+    final prompt = _text(raw[2], maxDraftLength);
+    if (prompt.trim().isEmpty) throw const OfflineCacheFailure();
+    final mode = DiscussionMode.values.byName(_text(raw[3], 24));
+    final roster = raw.skip(4).map<MockAgent>((item) {
+      if (item is! List ||
+          item.length != 4 ||
+          !isAgencyUuid(item[0]) ||
+          item[3] is! int ||
+          (item[3] as int) < 1) {
+        throw const OfflineCacheFailure();
+      }
+      final modelId = _text(item[1], 256);
+      if (modelId.isEmpty) throw const OfflineCacheFailure();
+      return (
+        id: item[0] as String,
+        modelId: modelId,
+        label: _text(item[2], maxTitleLength),
+        version: item[3] as int,
+      );
+    });
+    return PendingSubmission(
+      origin: _namespace,
+      roomId: room,
+      threadId: thread,
+      prompt: prompt,
+      requestKey: raw[1] as String,
+      plan: MockRunPlan(mode, roster),
+    );
+  }
+
+  OfflineDiscussion _decode(Object? raw) {
+    if (raw is! List ||
+        (raw.length != 7 && raw.length != 8) ||
         !isAgencyUuid(raw[0]) ||
         !isAgencyUuid(raw[1]) ||
         raw[4] is! int ||
@@ -203,6 +265,9 @@ class EncryptedDiscussionCache implements DiscussionCache {
         isUtc: true,
       ),
       draft: _text(raw[5], maxDraftLength),
+      pending: raw.length == 8
+          ? _decodePending(raw[7], raw[0] as String, raw[1] as String)
+          : null,
       messages: List<OfflineMessage>.unmodifiable(
         (raw[6] as List).map((rawMessage) {
           if (rawMessage is! List || rawMessage.length != 4) {
@@ -266,6 +331,20 @@ class EncryptedDiscussionCache implements DiscussionCache {
         .where((entry) => _fresh(entry.capturedAt, now))
         .toList(growable: false);
     final scopes = <(String, String)>{};
+    // Never silently omit a pending request when space or freshness runs out.
+    final keys = <String>{};
+    for (final entry in entries) {
+      final pending = entry.pending;
+      if (pending != null &&
+          (!recent.contains(entry) ||
+              pending.origin != _namespace ||
+              entry.roomId != pending.roomId ||
+              entry.threadId != pending.threadId ||
+              !keys.add(pending.requestKey) ||
+              entry.draft == pending.prompt)) {
+        throw const OfflineCacheFailure();
+      }
+    }
     // Reserve each draft and its metadata before spending space on history.
     // An unrepresentable draft set must leave the prior ciphertext intact.
     var remaining = maxPlaintextBytes - 2; // Outer list brackets.

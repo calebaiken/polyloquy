@@ -12,6 +12,8 @@ Persistent cache keys include the verified pairing and discussion scope. Switchi
 
 The server retains the original run, participant versions and model snapshots. After a lost response, an explicit retry uses the same key, text, ordered participants, profile versions, mode and limits. An exact repeat returns the original execution even after a profile edit. A fresh submission requires the currently enabled mock profiles. A confirmed pre-admission profile conflict lets the owner review and submit the preserved draft again. Approval decisions are separate operations and are never queued by this mechanism.
 
+Starting in 0.1.19, the native client stores a versioned retry record inside each affected [encrypted discussion](NATIVE_AUTH.md#saved-discussions). Format 1 binds the request key, original prompt, mode and ordered profile snapshots to the enclosing discussion and pairing. Reconstruct only the fixed mock run fields and limits defined by that version. Any future changes to the serialized admission contract must preserve the old mapping or reject unsupported retries. The offline reading view omits retry records. A fresh authorized scope read restores the explicit retry control. No navigation, foreground transition or startup issues a write to recover a run. Mailbox requests have separate in-memory lifetimes.
+
 The first page of an updated [mailbox](AGENT_COMMUNICATION.md) follows the most recent deliveries. An older page retains its exclusive boundary on refresh. The client rejects a missing or mismatched order marker, cursor reversal, repeated cursor or inconsistent final cursor before enabling actions. Without the snapshot capability it uses the original ascending query.
 
 ## Snapshot and event protocol

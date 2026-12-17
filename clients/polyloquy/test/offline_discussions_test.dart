@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyloquy/agency_pairing.dart';
 import 'package:polyloquy/credential_store.dart';
+import 'package:polyloquy/agency_run_plan.dart';
 import 'package:polyloquy/offline_discussions.dart';
 
 import 'auth_support.dart';
@@ -80,6 +81,98 @@ void main() {
       await entry.delete();
     }
     await storage.directory.delete();
+  });
+
+  PendingSubmission request({
+    int thread = 1,
+    String? namespace,
+    String? key,
+    int version = 2,
+  }) => PendingSubmission(
+    origin: namespace ?? pairingFixture().namespace,
+    roomId: discussion().roomId,
+    threadId: _thread(thread),
+    prompt: 'Submitted prompt with no receipt',
+    requestKey: key ?? 'a1' * 20,
+    plan: MockRunPlan(DiscussionMode.debate, [
+      (
+        id: _thread(83),
+        modelId: 'mock-alpha',
+        label: 'Reviewer',
+        version: version,
+      ),
+      (id: _thread(51), modelId: 'mock-alpha', label: 'Lead', version: 7),
+    ]),
+  );
+
+  test('sealed retry retains exact roster, limits, prompt and key beside a different draft', () async {
+    final pending = request();
+    final entry = discussion().withLocalState('Independent draft', pending);
+    await cache.write([entry, discussion(number: 2)]);
+    final bytes = await sealed().readAsBytes();
+    for (final value in [
+      pending.prompt,
+      pending.requestKey,
+      'Independent draft',
+      'Reviewer',
+      pending.origin,
+    ]) {
+      expect(latin1.decode(bytes), isNot(contains(value)));
+    }
+    final reopened = EncryptedDiscussionCache.forTest(
+      storage,
+      pairingFixture(),
+      () => now,
+    );
+    final saved = await reopened.read();
+    expect(saved.first.draft, 'Independent draft');
+    expect(saved.first.pending!.origin, pending.origin);
+    expect(saved.first.pending!.plan.agents, pending.plan.agents);
+    expect(saved.first.pending!.body, pending.body);
+    expect(saved.first.pending!.plan.invocationLimit, 5);
+    expect(saved.last.pending, isNull);
+    final changed = AgencyPairing.parse(
+      jsonEncode({
+        ...setupFields(),
+        'clientId': 'polyloquy-device-1123456789abcdef0123456789abcdef',
+      }),
+    );
+    await expectLater(
+      EncryptedDiscussionCache.forTest(storage, changed, () => now).read(),
+      throwsA(isA<OfflineCacheFailure>()),
+    );
+    final expired = EncryptedDiscussionCache.forTest(
+      storage,
+      pairingFixture(),
+      () => now.add(const Duration(days: 8)),
+    );
+    expect(await expired.read(), isEmpty);
+  });
+
+  test('bad, duplicated or silently evicted retries cannot replace the last valid cache', () async {
+    final valid = discussion().withLocalState('Later draft', request());
+    await cache.write([valid]);
+    final bytes = await sealed().readAsBytes();
+    for (final entries in [
+      [valid.withDraft(request().prompt)],
+      [discussion().withLocalState('', request(key: 'invalid'))],
+      [discussion().withLocalState('', request(namespace: 'other'))],
+      [discussion().withLocalState('', request(thread: 9))],
+      [discussion().withLocalState('', request(version: 0))],
+      [valid, discussion(number: 2).withLocalState('', request(thread: 2))],
+      [for (var i = 2; i <= 9; i++) discussion(number: i), valid],
+      [
+        discussion(at: now.subtract(const Duration(days: 8)))
+            .withLocalState('', request()),
+      ],
+    ]) {
+      await expectLater(
+        cache.write(entries),
+        throwsA(isA<OfflineCacheFailure>()),
+      );
+      expect(await sealed().readAsBytes(), orderedEquals(bytes));
+    }
+    expect((await cache.read()).single.pending!.body, request().body);
   });
 
   test(
