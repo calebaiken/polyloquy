@@ -99,6 +99,27 @@ class RehearsalTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 provision({**config, "devices": [devices[0], {**devices[1], key: devices[0][key]}]})
 
+    def test_credential_replacement_preserves_the_issuer_and_rejects_leaks(self):
+        from base64 import b64encode
+        module = runpy.run_path(str(HERE / "rotate-secret.py"))
+        change, scan = module["replacement"], module["scan"]
+        old, new = "x" * 32, "y" * 32
+        current = "FORUM_OIDC_ISSUER=https://example.invalid\nFORUM_OIDC_CLIENT_SECRET=" + old + "\n"
+        candidate = current.replace(old, new)
+        self.assertEqual(change(current, candidate), (old, new))
+        for bad in (current, candidate + "EXTRA=1\n", candidate.replace(new, "x"),
+                    candidate.replace("example", "foreign"), candidate + "FORUM_OIDC_CLIENT_SECRET=" + new + "\n"):
+            with self.assertRaises(ValueError):
+                change(current, bad)
+        clean = b"z" * 65533
+        self.assertEqual(scan(BytesIO(clean), (old, new), len(clean)), len(clean))
+        for token in (old.encode(), new.encode(), b64encode(b"polyloquy-api:" + old.encode()),
+                      b64encode(b"polyloquy-api:" + new.encode())):
+            with self.assertRaises(ValueError):
+                scan(BytesIO(clean + token), (old, new), 70000)
+        with self.assertRaises(ValueError):
+            scan(BytesIO(clean), (old, new), 65532)
+
     def test_stack_joins_issuer_outage_proxy_restart_and_volume_evidence(self):
         verify = runpy.run_path(str(HERE / "audit-stack.py"))["markers"]
         rev, package, volume = "a" * 40, "b" * 64, "c" * 64
@@ -288,6 +309,20 @@ reboot: Power down
                    .replace("PQ-LIVE-STOPPED", "PQ-CUTOVER-BINDINGS pqrecovery " + bindings[1]
                             + "\nPQ-CUTOVER-CLOSED 1|0|0\nPQ-LIVE-STOPPED"))
         self.assertEqual(verify(service, revision, package, proof, work_volume=disk, bindings=bindings), [349, 215])
+        rotation = (service.replace("PQ-STACK-LISTEN polyloquy 4317 398",
+                        "PQ-CUTOVER-STALE-REFUSED\nPQ-CUTOVER-SECRET-REPLACED\nPQ-STACK-LISTEN polyloquy 4317 398")
+                    .replace("PQ-CUTOVER-REOPENED", "PQ-CUTOVER-ORIGINAL-SESSION\nPQ-CUTOVER-REOPENED")
+                    .replace("PQ-LIVE-COLD", "PQ-CUTOVER-SECRET-CHECKED\nPQ-LIVE-COLD"))
+        self.assertEqual(verify(rotation, revision, package, proof, work_volume=disk,
+                                bindings=bindings, rotation=True), [349, 215])
+        for step in ("STALE-REFUSED", "SECRET-REPLACED", "ORIGINAL-SESSION", "SECRET-CHECKED"):
+            with self.subTest(step=step), self.assertRaises(ValueError):
+                verify(rotation.replace("PQ-CUTOVER-" + step, ""), revision, package, proof, work_volume=disk,
+                       bindings=bindings, rotation=True)
+        with self.assertRaises(ValueError):
+            verify(service, revision, package, proof, work_volume=disk, bindings=bindings, rotation=True)
+        with self.assertRaises(ValueError):
+            verify(rotation, revision, package, proof, work_volume=disk, bindings=bindings)
         for value, substitute in ((bindings[1], bindings[0]), (bindings[0], "d" * 64),
                                   ("CLOSED 1|0|0", "CLOSED 1|1|0"), ("CLOSED 1|0|0", "CLOSED 1|0|1"),
                                   ("0|1|1|1|0|0", "0|1|1|1|2|0"), ("398", "352"), ("8443", "8444"),

@@ -12,6 +12,16 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Isolated service credential rotation, 2026-12-17
+
+[Debian procedure](../scripts/linux-rehearsal/KEYCLOAK.md#rotate-the-test-service-credential) · [Guest rotation check](../scripts/linux-rehearsal/rotate-secret.py) · [Independent host checks](../scripts/linux-rehearsal/audit-work.py)
+
+A fresh networkless guest exercised the [same release](https://github.com/calebaiken/polyloquy/commit/653cbc1a7bae54a44f676bac94597244a8588b92) after paired recovery. The medium SHA-256 was `a8571a89247e61e428a91628cfe10945f0b3bf490feb0538753563f8c7f931fd`. The operator regenerated the temporary API client's introspection credential in Keycloak. The provider refused the old credential with 401 and confirmed that the same user token was active under the new credential. Before restarting, the agency refused session and history reads and a room creation with 401. The host read all three refusal events from stopped SQLite and verified that no room was created.
+
+The operator replaced just the credential field in the guest's private runtime file. After restarting under systemd, the same access token reopened the same device and agency. Refresh rotation then succeeded. Both previous installations were still denied. The approved file and partial reply survived with one usage estimate and no repeated invocation. The guest checked the service and proxy journal and the unmounted 64 MiB test volume for the two literal credentials and their HTTP Basic encodings. These four patterns were absent. This does not cover other encodings, the identity database, process memory or deployment logs outside this test.
+
+The guest shut down with emulator exit 0. Independent checks rejected twelve altered database copies. Both earlier recovery modes reproduced their previous reports. Fifteen Python tests and seven Node tests passed with zero skips. The private evidence is in `docs/local/rotate-1217/`. No production credential was acquired or changed. Deployment-specific custody, operator recovery, resource limits, private routing and installed clients remain separate.
+
 ### Supervised recovery of interrupted work, 2026-12-17
 
 [Reproduction steps](../scripts/linux-rehearsal/KEYCLOAK.md#recover-through-the-supervised-https-service) · [Service driver](../scripts/linux-rehearsal/recovery-service.mjs) · [Host audit](../scripts/linux-rehearsal/audit-work.py)

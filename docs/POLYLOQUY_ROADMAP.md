@@ -8,7 +8,9 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 The [isolated Debian recovery check](ALPHA_PROGRESS.md#supervised-recovery-of-interrupted-work-2026-12-17) verified two old device refusals behind nginx, exclusive offline cleanup of both restored registrations, replacement enrollment and authenticated history after another restart. [Repeat on fresh disks](../scripts/linux-rehearsal/KEYCLOAK.md#recover-through-the-supervised-https-service) after a service release change.
 
-Next for [E3](https://github.com/calebaiken/polyloquy/issues/9), exercise operator rotation of the existing introspection credential in the isolated lab. Check that a stale credential fails closed, the agency recovers with the replacement and interrupted work is never reissued. Keep persistent operator key custody, workload limits, trusted private routing and both installed clients as separate gates.
+The [credential rotation check](ALPHA_PROGRESS.md#isolated-service-credential-rotation-2026-12-17) verified rejection of a stale service credential and recovery of the same authenticated session without new work. [Repeat on fresh disks](../scripts/linux-rehearsal/KEYCLOAK.md#rotate-the-test-service-credential) after a service or identity change.
+
+Next for [E3](https://github.com/calebaiken/polyloquy/issues/9), measure service resource use during authenticated recovery and client-independent execution. Record workload, limits, exit causes and operating headroom before recommending deployment settings. Persistent key custody, trusted private routing and installed Windows and iPhone checks remain separate.
 
 ## Paired restore of interrupted work, 2026-12-17
 

@@ -168,6 +168,8 @@ def make(args):
                                 "support/loopback-proxy.mjs"))
                 if args.recovery_work:
                     modules.append("support/recovery-work.mjs")
+                if args.rotate_service_secret:
+                    modules.append("linux-rehearsal/rotate-secret.py")
                 if args.recovery_service:
                     modules.extend(("linux-rehearsal/recovery-service.mjs", "support/retirement-lab.mjs",
                                     "keycloak-retirement-profile.mjs"))
@@ -227,7 +229,11 @@ if __name__ == "__main__":
     parser.add_argument("--recovery-work", action="store_true", help="Restore two MFA grants and an in-flight task")
     parser.add_argument("--recovery-service", type=Path, metavar="DEB_DIRECTORY",
                         help="Exercise the restored package through systemd and pinned nginx")
+    parser.add_argument("--rotate-service-secret", action="store_true",
+                        help="Rotate the disposable introspection credential during service recovery")
     options = parser.parse_args()
+    if options.rotate_service_secret and not options.recovery_service:
+        parser.error("--rotate-service-secret requires --recovery-service")
     if options.recovery_service and not options.recovery_work:
         parser.error("--recovery-service requires --recovery-work")
     if options.recovery_work and not options.kc_live:

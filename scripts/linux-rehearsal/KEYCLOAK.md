@@ -110,6 +110,16 @@ The replacement completes MFA and retries the interrupted work over HTTPS. After
 
 Keep both test volumes and the operator evidence private. The driver automates the login forms and uses mock inference. Persistent operator keys, private-network trust and installed-client behavior require separate checks.
 
+## Rotate the test service credential
+
+Use the [supervised recovery procedure](#recover-through-the-supervised-https-service) with fresh disks, the verified nginx input, and `--rotate-service-secret` on **both** `make-seed.py` and `audit-work.py`. This option requires `--recovery-service`. The ordinary service exercise leaves the introspection secret unchanged. An audit of one mode must reject evidence from the other.
+
+This extra step runs only in the generated test realm. The operator confirms the existing API client, verifies the active replacement installation, generates a new introspection secret and tests the same access token with both credentials. The provider must reject the stale secret. The still-running agency must deny a session read, a state read and a room creation. The host checks the three requests independently in the stopped event history and verifies unchanged rooms.
+
+The guest operator validates a bounded configuration from the lab driver, permits a change to the single secret field, writes a private file on tmpfs and replaces the service environment file atomically. Only the agency restarts. With the **same access token**, the client must regain its previous session and room list. It then refreshes normally and checks all nine history collections and both earlier refusals.
+
+The test keeps a second private copy on tmpfs until shutdown to check for accidental disclosure. It searches the agency and proxy journal for this boot and the entire unmounted 64 MiB test volume for both literal secrets and their HTTP Basic encodings. The journal must contain three agency start messages. The scan excludes the issuer database and host operating system, and covers only those four byte patterns. Do not reuse the temporary realm or driver as production secret storage. A real rotation needs protected operator custody and a deployment-specific recovery procedure.
+
 ## Read back from the host
 
 Use this full partition procedure only for the single-device test.

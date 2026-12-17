@@ -103,13 +103,21 @@ def inspect_history(source, restored, record, archived=None):
     reset = only(e for e in new if e[1] == "security.epoch_reset")
     enrollment = only(e for e in tail if e[1] == "security.device_enrolled")
     denials = [e for e in tail if e[1] == "security.auth_denied"]
-    require(reset[2]["epoch"] == replacement["epoch"] and len(denials) == (4 if service else 2) and
+    rotation = "credentialRotation" in record
+    if rotation:
+        require(service and record["credentialRotation"] == dict(staleProvider=401, staleReads=2, staleWrites=1,
+                                                                  sameAccess=200), "Invalid rotation receipt")
+        require([(e[2]["method"], e[2]["route"]) for e in denials[2:5]] ==
+                [("GET", "/api/session"), ("GET", "/api/state"), ("POST", "/api/rooms")] and
+                len({e[2]["requestId"] for e in denials[2:5]}) == 3, "Missing stale service denial")
+    require(reset[2]["epoch"] == replacement["epoch"] and len(denials) == (7 if rotation else 4 if service else 2) and
             len({e[2]["requestId"] for e in denials[:2]}) == 2 and
             all(reset[0] < e[0] < enrollment[0] for e in denials[:2]) and
-            all(e[2]["route"] == "/api/session" for e in denials), "Missing old device refusal")
+            all(e[2]["route"] == "/api/session" and e[2]["method"] == "GET" for e in denials[:2] + denials[-2:]),
+            "Missing old device refusal")
     if service:
         require(record["cutover"] == dict(retired=2, rotated=True, historyPreserved=True, deniedAfterRestart=2)
-                and len({e[2]["requestId"] for e in denials[2:]}) == 2
+                and len({e[2]["requestId"] for e in denials[-2:]}) == 2
                 and denials[2][0] > max(e[0] for e in tail if e[1] == "security.command_result"),
                 "Invalid post-restart refusal")
         verify_retirement(source, restored, current, active, revoked, tail, denials[1][0], enrollment[0])
@@ -127,6 +135,7 @@ def inspect_history(source, restored, record, archived=None):
                           remainingReservation=0, exactRetries=2, conflicts=2, extraInvocations=0), "Work receipt")
     return dict(unchangedTables=len(UNCHANGED), oldGrantsDenied=len(denials[:2]), newInstallations=1,
                 **(record["cutover"] if service else {}),
+                **({"credentialRotation": record["credentialRotation"]} if rotation else {}),
                 completed=1, interrupted=1, **{k: proof[k] for k in ("partialBytes", "charges", "extraInvocations")})
 
 
@@ -210,6 +219,20 @@ def verify_controls(source, restored, record):
                 require(str(error) == "Unexpected cleanup event count", "Wrong cleanup event failure")
             else:
                 raise ValueError("Accepted missing cleanup completion")
+        if "credentialRotation" in record:
+            with closing(sqlite3.connect(":memory:")) as copy:
+                restored.backup(copy)
+                copy.execute("PRAGMA trusted_schema=OFF")
+                changed = copy.execute("""UPDATE events SET data=json_set(data, '$.route', '/api/state')
+                    WHERE type='security.auth_denied' AND json_extract(data, '$.route')='/api/rooms'""")
+                require(changed.rowcount == 1, "Missed stale write control")
+                try:
+                    inspect_history(source, copy, record)
+                except ValueError as error:
+                    require(str(error) == "Missing stale service denial", "Wrong refusal control failure")
+                else:
+                    raise ValueError("Accepted missing stale write denial")
+            return len(cases) + 2
         return len(cases) + 1
     return len(cases)
 
@@ -250,6 +273,7 @@ def verify(args):
         receipt = folder / "receipt.json"
         record = json.loads(receipt.read_bytes())
         require(("cutover" in record) == args.recovery_service, "Unexpected service receipt")
+        require(("credentialRotation" in record) == args.rotate_service_secret, "Unexpected rotation receipt")
         archive = folder / "archive/agency-with-identity.cms"
         kc["receipt"](record, archive, work=True)
         left, right = (folder / d / "forum.sqlite" for d in ("agency", "restored"))
@@ -267,7 +291,7 @@ def verify(args):
             bindings = (installation_digest(grants.values()),
                         installation_digest(d for d in devices.values() if d["state"] == "active"))
         starts = kc["markers"](log, args.revision, args.package_sha256, digest(receipt), work_volume=volume,
-                               bindings=bindings)
+                               bindings=bindings, rotation=args.rotate_service_secret)
         for path in (left, right):
             workspace = path.parent / "workspaces"
             expected = workspace / history["rooms"][0]["id"] / "mock-result.txt"
@@ -287,6 +311,7 @@ if __name__ == "__main__":
     for name in ("stage", "serial", "disk", "seven_zip"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--recovery-service", action="store_true")
+    parser.add_argument("--rotate-service-secret", action="store_true")
     parser.add_argument("--revision", required=True)
     parser.add_argument("--package-sha256", required=True)
     print(json.dumps(verify(parser.parse_args()), indent=2))

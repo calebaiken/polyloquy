@@ -25,8 +25,9 @@ def check_stage(path):
     return boot
 
 
-def markers(log, revision, digest, receipt_digest, *, work_volume=None, bindings=None):
+def markers(log, revision, digest, receipt_digest, *, work_volume=None, bindings=None, rotation=False):
     service = bindings is not None
+    require(not rotation or service, "Rotation requires supervised recovery")
     require(re.fullmatch("[0-9a-f]{40}", revision) and re.fullmatch("[0-9a-f]{64}", digest),
             "Expected release pins")
     require(not service or work_volume, "Service recovery requires a stopped work volume")
@@ -47,8 +48,13 @@ def markers(log, revision, digest, receipt_digest, *, work_volume=None, bindings
                                  "PQ-CUTOVER-PENDING 2", "PQ-CUTOVER-RETIRED 2"))
         if n == 6 and service:
             expected.extend(("PQ-CUTOVER-ENROLLED", "PQ-STACK-LISTEN polyloquy 4317",
-                             "PQ-CUTOVER-AUTHENTICATED", "PQ-STACK-LISTEN polyloquy 4317",
-                             "PQ-CUTOVER-REOPENED"))
+                             "PQ-CUTOVER-AUTHENTICATED"))
+            if rotation:
+                expected.extend(("PQ-CUTOVER-STALE-REFUSED", "PQ-CUTOVER-SECRET-REPLACED"))
+            expected.append("PQ-STACK-LISTEN polyloquy 4317")
+            if rotation:
+                expected.append("PQ-CUTOVER-ORIGINAL-SESSION")
+            expected.append("PQ-CUTOVER-REOPENED")
         expected.append(f"PQ-LIVE-PASS {n}")
     clients = 2 if work_volume else 1
     expected.append("PQ-LIVE-VERIFIED " + receipt_digest)
@@ -63,6 +69,8 @@ def markers(log, revision, digest, receipt_digest, *, work_volume=None, bindings
     if service:
         expected.extend(("PQ-CUTOVER-BINDINGS pqrecovery " + second, "PQ-CUTOVER-CLOSED 1|0|0"))
     expected.append("PQ-LIVE-STOPPED")
+    if rotation:
+        expected.append("PQ-CUTOVER-SECRET-CHECKED")
     if work_volume:
         expected.append("PQ-LIVE-COLD " + work_volume)
     matches = re.findall(r"^PQ-(?:LIVE|STACK|CUTOVER)-[^\n]*", log, re.MULTILINE)

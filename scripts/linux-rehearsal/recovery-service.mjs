@@ -95,13 +95,48 @@ export function recoveryService({ control, waitFor, issuer, realm, ownerId, admi
     console.log('PQ-CUTOVER-ENROLLED');
   }
 
+  async function rotate({ send, state, session, fresh, request, formPost }) {
+    const api = 'polyloquy-api';
+    const clients = 'realms/' + realm + '/clients';
+    const matches = await admin(clients + '?clientId=' + api);
+    check(matches.length === 1 && matches[0].clientId === api && matches[0].publicClient === false &&
+      /^[0-9a-f-]{36}$/.test(matches[0].id), 'Unexpected API registration');
+    const url = clients + '/' + matches[0].id + '/client-secret';
+    check((await admin(url)).value === apiSecret, 'Service secret drift');
+    const introspect = secret => request(issuer + '/protocol/openid-connect/token/introspect',
+      formPost({ client_id: api, client_secret: secret, token: session.access_token }));
+    check((await introspect(apiSecret)).json().active === true, 'Credential not active before rotation');
+    const next = (await admin(url, 'POST')).value;
+    check(typeof next === 'string' && /^[a-zA-Z0-9_-]{24,128}$/.test(next) && next !== apiSecret,
+      'No replacement credential');
+    const stale = await introspect(apiSecret);
+    check(stale.status === 401 && !stale.json().active, 'Provider accepted stale credential');
+    const current = await introspect(next);
+    check(current.status === 200 && current.json().active === true && current.json().client_id === fresh &&
+      current.json().sub === ownerId, 'Rotated credential cannot verify the same session');
+    await send('/session', undefined, 401);
+    await send(state, undefined, 401);
+    await send('/rooms', { name: 'Must never commit' }, 401);
+    save('next-config', { realm, owner: ownerId, secret: next,
+      devices: original.map(d => ({ id: d.clientInternalId, clientId: d.clientId })) });
+    console.log('PQ-CUTOVER-STALE-REFUSED');
+  }
+
   async function restart({ send, state, session, fresh, request, formPost }) {
     const before = await send(state);
     const binding = await send('/session');
     check((await send('/health')).scheduler && binding.issuer === issuer, 'Replacement not served');
     console.log('PQ-CUTOVER-AUTHENTICATED');
+    const rotating = existsSync('/run/pqmedia/rotate-secret.py');
+    if (rotating) await rotate({ send, state, session, fresh, request, formPost });
     signal('restart');
     await waitFor('restarted', 150000);
+    if (rotating) {
+      assert.deepEqual(await send('/session'), binding);
+      assert.deepEqual((await send(state)).rooms, before.rooms);
+      report.credentialRotation = { staleProvider: 401, staleReads: 2, staleWrites: 1, sameAccess: 200 };
+      console.log('PQ-CUTOVER-ORIGINAL-SESSION');
+    }
     const refresh = await request(issuer + '/protocol/openid-connect/token',
       formPost({ client_id: fresh, grant_type: 'refresh_token', refresh_token: session.refresh_token }));
     check(refresh.status === 200, 'Replacement refresh denied');

@@ -263,6 +263,10 @@ if test -f /run/pqmedia/recovery-service.mjs; then
     ready 4317 polyloquy polyloquy
     touch "$run/reopened"
     await_signal restart
+    if test -f "$media/rotate-secret.py"; then
+        runuser -u polyloquy -- cat "$run/operator/next-config" | python3 -I -S -B "$media/rotate-secret.py" install
+        echo PQ-CUTOVER-SECRET-REPLACED
+    fi
     systemctl restart polyloquy
     ready 4317 polyloquy polyloquy
     touch "$run/restarted"
@@ -337,5 +341,11 @@ echo PQ-LIVE-STOPPED
 if test -n "${recovery_disk:-}"; then
     sync
     umount /var/lib/pqlive
+    if test -f /run/pqmedia/rotate-secret.py; then
+        journalctl -b -u polyloquy.service -u pqproxy.service --no-pager -o cat |
+            python3 -I -S -B "$media/rotate-secret.py" journal
+        python3 -I -S -B "$media/rotate-secret.py" volume <"$recovery_disk"
+        echo PQ-CUTOVER-SECRET-CHECKED
+    fi
     echo "PQ-LIVE-COLD $(sha256sum "$recovery_disk" | cut -d' ' -f1)"
 fi
