@@ -12,6 +12,18 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows 0.1.23, 2026-12-17
+
+[Native client 76398d5](https://github.com/calebaiken/polyloquy/commit/76398d5888c4195b3fcdf1a35893d87ac6c66d5c) · [Windows package checks](../packaging/windows/README.md#0123-windows-package-verification)
+
+In Activity, the owner can search all workspace runs and select a different discussion for review. The list initially renders up to 25 results. Waiting counts reflect run states. Actual approval and artifact rows remain in the live discussion projection. A captured selection from an older snapshot is ignored. Navigation, failed access or suspension during the read drops the pending selection. Actions and artifacts remain subject to existing checks.
+
+Windows analysis and 212 tests across 26 files passed on the archived private source with the tested client changes. The initial setup lacked a compiled server, one malformed test list needed a type correction and a restricted Credential Manager check could not open its test entry. After compiling the matching server, fixing the test and using a disposable Windows credential, the three groups passed with 88, 55 and 69 tests. The Activity widgets covered 320, 402 and 1280 logical pixels, with 150% text at 320. The large history fixture preserved a draft across a switch, read 23 artifacts and left one request pending with zero invocations. Two authorized native client models also opened the same review through different paths. Only one decision succeeded. Both recovered the same outputs with exactly one mock tool call and one continuation.
+
+The Windows build used a clean archive, the offline lock and three verified plugin junctions. The 15 portable payloads matched the extracted MSI cabinet, which also contained three pinned Microsoft runtimes. Five packaging tests and three identity staging tests passed. Validation reported 18 ICE91 per-user warnings and one ICE60 Material Icons language warning. The first hidden launch offered no visible window handle. An accessibility check found its process-owned window. A second start reached the window before Flutter mounted. After waiting for its child view, the verifier checked Agents, Activity, Inbox and Conversation and recorded exit code zero. This verifies hidden navigation on an unconfigured standalone copy. The authenticated scenarios used test clients and a local agency.
+
+The installed 0.1.20 executable and registration were preserved. Verify fresh installation, 0.1.22 upgrade, foreground ticket entry and uninstall in a clean Windows account. Actual system-browser authentication, physical iPhone installation, cross-device recovery and an independently operated Linux agency remain open. Resume the Linux rehearsal only with sufficient host resources. The interrupted enrollment recovery decision is still pending.
+
 ### Offline Linux upgrade inputs, 2026-12-17
 
 The Windows checkout at [6829775](https://github.com/calebaiken/polyloquy/commit/682977542a1170b61be8f6b0fe07f701d0e19efe) built the Linux release twice. Both archives had SHA-256 `379cc28baf31a4acd749b8721b538a7be2711406cb0ad4f4fee6e65c667cdeed`, 55 payload files and 75 locked production packages. Independent readback matched all 42 compiled outputs to the tested copy. A separate Windows nginx exercise ran the release-matched service with a synthetic issuer. It observed one invocation through restart and retry, 27 replayed events, one local revocation and HTTP 401 during issuer outage.
