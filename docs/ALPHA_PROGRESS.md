@@ -12,6 +12,16 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows 0.1.22, 2026-12-17
+
+[Client 8953f7f](https://github.com/calebaiken/polyloquy/commit/8953f7f13dc098b5512f943186cee0ecf40cf7dc) · [Build and verification](../packaging/windows/README.md#0122-windows-package-verification)
+
+Built the unsigned x64 MSI from a Git archive with locked offline Flutter dependencies and the three pinned plugin directories linked after metadata generation. SHA-256 is `f50b3ed90f0714c6e787e516d03ef851c41fae34b8416ba33aad5a5161a5b212`. An independent read of the MSI tables and embedded cabinet checked the new product code, both upgrade bounds, the 15 application files and three runtime files. Validation reported 18 ICE91 and one ICE60 warning. Five portable package tests and three staging tests passed.
+
+**The install guard stopped before changing this account.** Windows already had 0.1.20 registered. Use a clean standard-user profile for fresh installation, Start launch, upgrade from the pinned 0.1.21 MSI, retention and uninstall. Keep the installed version intact until the owner chooses to change it.
+
+A separate standalone folder matched all 18 file hashes. A hidden launch had no testable window and a subsequent calibration failed to exit in time. After launching visibly and calibrating with the app open, the standalone control test passed with synthetic input. It observed app-local runtimes, protected ticket entry, replacement, cancellation, Inbox navigation and exit code zero. The existing 0.1.20 executable retained its hash. No account, browser login or MSI lifecycle was exercised in the standalone check. Keep the earlier attempts, standalone evidence and live test records under `docs/local/owner-issue-1217/`.
+
 ### Owner invitations and overlapping reads, 2026-12-17
 
 [Owner steps](NATIVE_AUTH.md#from-an-enrolled-owner-client) · [Windows rehearsal](POSTGRES_IDENTITY_LAB.md#single-use-windows-enrollment)
