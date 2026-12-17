@@ -14,6 +14,8 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ### Inbox recovery, 2026-12-17
 
+[Windows 0.1.21 build 22](../packaging/windows/README.md#0121-windows-package-verification) from `b8cc797` passed fresh installation on retry and upgrade from 0.1.20. The first run lost keyboard focus. The passing runs used the blank setup field to focus the application. An independent read of the cabinet verified the 18 installed files and both upgrade rules. Five portable package tests and three staging tests passed. The package is unsigned. Nine modified identity receipts were rejected, including missing Inbox evidence and altered delivery history.
+
 [Native cache and downgrade notes](NATIVE_AUTH.md#saved-discussions) · [Identity rehearsal](POSTGRES_IDENTITY_LAB.md#two-windows-installations-with-keycloak)
 
 Two Windows Flutter test registrations used a disposable Keycloak realm with MFA, PostgreSQL and loopback HTTPS. After two deliberately lost receipts, explicit retries from a fresh process returned the original delivery and the original run. A separate read of the stopped database verified nine audited commands, two request records, one passive delivery, no task activation and one deterministic mock invocation. Work finished 2,279 ms after the last client exited and 14 ms before the next process started. Each registration kept its own drafts. Reconnecting the revoked peer returned 401. The surviving registration remained authorized. The disposable realm was removed, PostgreSQL stopped and no test listeners remained.
