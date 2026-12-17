@@ -4,11 +4,17 @@ This roadmap continues the accepted foundation. It does not replace working prov
 
 Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub milestones [A](https://github.com/calebaiken/polyloquy/milestone/1), [B](https://github.com/calebaiken/polyloquy/milestone/2), [C](https://github.com/calebaiken/polyloquy/milestone/3), [D](https://github.com/calebaiken/polyloquy/milestone/4) and [E](https://github.com/calebaiken/polyloquy/milestone/5) hold the persistent project record. [A1](https://github.com/calebaiken/polyloquy/issues/1) is delivered; [A2](https://github.com/calebaiken/polyloquy/issues/2) remains separate. The authoritative BYO-VPS clarification brings **E0 shared-state/runtime proof** forward now, followed by E1 security/pairing review and E2 native-client spike. [B inbox activation](https://github.com/calebaiken/polyloquy/issues/3) remains the next runtime-domain increment and can advance independently of client packaging.
 
+## Supervised recovery and device cleanup, 2026-12-17
+
+The [isolated Debian recovery check](ALPHA_PROGRESS.md#supervised-recovery-of-interrupted-work-2026-12-17) verified two old device refusals behind nginx, exclusive offline cleanup of both restored registrations, replacement enrollment and authenticated history after another restart. [Repeat on fresh disks](../scripts/linux-rehearsal/KEYCLOAK.md#recover-through-the-supervised-https-service) after a service release change.
+
+Next for [E3](https://github.com/calebaiken/polyloquy/issues/9), exercise operator rotation of the existing introspection credential in the isolated lab. Check that a stale credential fails closed, the agency recovers with the replacement and interrupted work is never reissued. Keep persistent operator key custody, workload limits, trusted private routing and both installed clients as separate gates.
+
 ## Paired restore of interrupted work, 2026-12-17
 
 The [Windows and Debian recovery exercises](ALPHA_PROGRESS.md#paired-restore-with-an-interrupted-inbox-task-2026-12-17) restored an unfinished inbox task alongside the matching identity database. Both old installations were denied despite freshly rotated provider grants. Replacement enrollment preserved the original MFA factor, partial output, usage and approved file. Each restore recorded one estimate with no extra invocation.
 
-For [E3](https://github.com/calebaiken/polyloquy/issues/9), take the recovered data through operator-managed service startup, nginx, pending provider cleanup and a subsequent restart. Continue to track private routing, key custody and installed Windows and iPhone acceptance separately. [Repeat the paired restore on new disks](../scripts/linux-rehearsal/KEYCLOAK.md#restore-an-interrupted-inbox-task) after a release change.
+[Repeat the paired restore on new disks](../scripts/linux-rehearsal/KEYCLOAK.md#restore-an-interrupted-inbox-task) after a release change. The [supervised variant](#supervised-recovery-and-device-cleanup-2026-12-17) adds the deployed service path and checks the cleanup queue.
 
 ## Authenticated Debian reboot, 2026-12-17
 

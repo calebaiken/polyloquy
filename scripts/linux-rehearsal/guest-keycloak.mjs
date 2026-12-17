@@ -79,10 +79,13 @@ async function run() {
   const { ownerId, clientInternalId, apiSecret, admin, renewAdmin, authorization, exchange, request, formPost } = driver;
   const recoveryWork = existsSync('/run/pqmedia/recovery-work.mjs') ? await import('../support/recovery-work.mjs') : undefined;
   if (recoveryWork) report.recoveryScenario = 'interrupted-inbox';
+  const service = existsSync('/run/pqmedia/recovery-service.mjs')
+    ? (await import('./recovery-service.mjs')).recoveryService({ control, waitFor, issuer, realm, ownerId,
+        admin, apiSecret, check, report }) : undefined;
   check(sql(source, "SELECT count(*) FROM public.realm WHERE name='" + realm + "';") === '1' &&
     sql(target, "SELECT count(*) FROM pg_tables WHERE schemaname='public';") === '0', 'Wrong original database');
   await verifyIdentityRestore({ cluster, issuer, realm, ownerId, clientId, clientInternalId, apiSecret, apiClientId,
-    redirect, check, caseOf, admin, renewAdmin, authorization, exchange, request, formPost, recoveryWork });
+    redirect, check, caseOf, admin, renewAdmin, authorization, exchange, request, formPost, recoveryWork, service });
   check(stage === 6, 'Incomplete recovery sequence');
   const receipt = JSON.stringify(report);
   writeFileSync(folder + '/receipt.json', receipt, { flag: 'wx', mode: 0o600 });

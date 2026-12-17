@@ -6,7 +6,7 @@ export async function provisionLabRetirement({ admin, realm, issuer, managementI
     check(/^polyloquy-e1-[a-f0-9-]{36}$/.test(realm) &&
       ['http', 'https'].some(scheme => issuer === scheme + '://127.0.0.1:18181/realms/' + realm),
     'Retirement fixture requires the generated loopback realm');
-    const permission = retirementPermission([retiringInternalId]);
+    const permission = retirementPermission(Array.isArray(retiringInternalId) ? retiringInternalId : [retiringInternalId]);
     await admin(`realms/${realm}`,'PUT',{adminPermissionsEnabled:true});
     const permissions=(await admin(`realms/${realm}/clients?clientId=admin-permissions`))[0];
     check(permissions?.id,'FGAPv2 admin-permissions client unavailable');

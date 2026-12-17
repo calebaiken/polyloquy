@@ -87,6 +87,29 @@ The six guest checks cover the hardened realm, original grants and crash, encryp
 
 After poweroff, the host matches the boot, receipt, ciphertext and unmounted volume digests. It verifies the original completed operation and the interrupted task, including the final committed text, event order, delivery, one estimated charge, no new invocation and no repeated tool action. It also rejects changes on eight private memory copies. An additional [Windows rehearsal](../../docs/POSTGRES_IDENTITY_LAB.md#interrupted-inbox-and-two-original-installations) can independently decrypt its own archive and verify both provider sessions. Operator key custody, installed clients, external routing and real provider billing remain separate.
 
+## Recover through the supervised HTTPS service
+
+Use the interrupted-inbox procedure above in a **fresh directory** with the same pinned releases and blank disk. Also prepare the [verified nginx package](STACK.md#prepare-a-fresh-run). Set `$nginxPackages` to the directory containing that `nginx.deb`. Set `$ram = 832` before checking headroom. Substitute these two commands at the media and stopped-volume audit steps respectively. Keep the overlay creation, blank disk, resource checks, guest invocation and failure checks in their original order.
+
+```powershell
+python -I -S -B "$tools/make-seed.py" @inputs --kc-live --recovery-work `
+    --recovery-service $nginxPackages --output work.iso
+if ($LASTEXITCODE) { throw 'Recovery service media failed' }
+
+# After the guest has run and powered down
+python -I -S -B "$tools/audit-work.py" kcstage.log work.log work.raw $sevenZip `
+    --revision $candidateRevision --package-sha256 $newHash --recovery-service
+if ($LASTEXITCODE) { throw 'Supervised recovery audit failed' }
+```
+
+The original crash and encrypted capture use the same controlled task as above. On recovery, the guest bind-mounts only the restored directory into the packaged unit's state location. nginx and the agency run under separate accounts on guest loopback. Before provider logout, both rotated grants must receive HTTP 401 through nginx. The script then stops the agency, checks the lock and port are clear and hands the two pending jobs to the compiled device cleanup worker under exclusive ownership.
+
+**Disposable fixture only.** In the new test realm, the operator grants the existing retirement principal access to exactly the two generated client resources. Keycloak's resource management permission includes more operations than retirement. The worker verifies bindings, disables and removes those test registrations and checks absence. The operator disables the cleanup principal and invokes the packaged enrollment command for a replacement. No cleanup credential goes into the service environment. This exercise does not activate permanent retirement on a real installation.
+
+The replacement completes MFA and retries the interrupted work over HTTPS. After a further service restart, refresh must rotate, the saved history must match and both old tokens must still fail. The independent host reader checks three agency process IDs, one proxy, two complete cleanup histories and the two stopped databases. It matches hashes of the public and internal device identifiers from PostgreSQL to the SQLite grants. The original must retain two registrations with one session each. The recovered database must have exactly one enabled replacement with one session, no disabled device registrations, one disabled cleanup principal and no orphaned session rows. The audit rejects a receipt from the other recovery mode.
+
+Keep both test volumes and the operator evidence private. The driver automates the login forms and uses mock inference. Persistent operator keys, private-network trust and installed-client behavior require separate checks.
+
 ## Read back from the host
 
 Use this full partition procedure only for the single-device test.

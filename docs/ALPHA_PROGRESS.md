@@ -12,6 +12,20 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Supervised recovery of interrupted work, 2026-12-17
+
+[Reproduction steps](../scripts/linux-rehearsal/KEYCLOAK.md#recover-through-the-supervised-https-service) · [Service driver](../scripts/linux-rehearsal/recovery-service.mjs) · [Host audit](../scripts/linux-rehearsal/audit-work.py)
+
+The previous paired-backup test now has a supervised Debian variant. The source task still uses the in-process test driver and a separate worker that exits after the first streaming commit. The recovered agency runs from the unmodified [653cbc1 package](https://github.com/calebaiken/polyloquy/commit/653cbc1a7bae54a44f676bac94597244a8588b92) under its packaged systemd unit behind nginx on loopback. Independent media inspection matched 43 compiled files and 76 package archives. The final recovery image SHA-256 was `314b78209805d78f074a91df5d5b54fc21a72b5cbdf17d39404a1fded262a5c3`.
+
+Two installations rotated through the restored Keycloak database. The agency returned HTTP 401 for each before provider logout. With the service stopped, the compiled cleanup worker used the existing test policy scoped to those two temporary registrations. Both durable jobs completed. The operator disabled the cleanup principal, enrolled one replacement with the packaged CLI and restarted the agency. The replacement signed in with the original MFA factor. Exact retries preserved the approved 35-byte file and the interrupted 50-byte reply, one estimate and no extra invocation. A subsequent service restart preserved that history. Refresh rotated for the replacement and both old tokens still failed.
+
+The first run powered down cleanly and the host read back the stopped databases, but the launcher lost the emulator exit status. A second run used new disks and retained the original process handle. Exit code 0 and clean shutdown were observed. The final host check bound the internal and public client identifiers from both SQLite databases to independent PostgreSQL reads. Each original registration retained one session in the source. Only the replacement retained a registration and session in the recovered database. No orphaned client sessions remained. The independent reader rejected eleven altered copies, including a missing completion event. The earlier direct-handler volume reproduced its original report.
+
+The separate same-agency regression used new disks and the shared HTTPS setup. Two Debian boots, an automatic service restart after a forced crash, issuer outage and recovery, and a final authenticated reopen passed. The original active device saw the same history. The revoked device remained denied with provider cleanup intentionally pending. The host checked 44 replay events. Six exact and six conflicting requests on a stopped copy triggered zero provider attempts and changed zero rows. Fourteen Python tests and seven Node tests passed without skips.
+
+The local evidence directory is `docs/local/restore-service-1217/`. These are synthetic registrations in an offline guest. Recovery used automated forms, temporary keys and deterministic mock inference. The service has no retirement credential. No ordinary installation acquired unattended retirement authority. Operator key custody, long-running operation, private routing and installed Windows and iPhone acceptance remain open.
+
 ### Paired restore with an interrupted inbox task, 2026-12-17
 
 [Debian procedure](../scripts/linux-rehearsal/KEYCLOAK.md#restore-an-interrupted-inbox-task) · [Windows procedure](POSTGRES_IDENTITY_LAB.md#interrupted-inbox-and-two-original-installations) · [Independent comparison](../scripts/linux-rehearsal/audit-work.py)
@@ -26,7 +40,7 @@ All six Debian checks passed. The host verified clean shutdown, emulator exit 0,
 
 The local evidence directory is `docs/local/restore-work-1217/`. The test images from 18 earlier disposable runs are retained in a local deduplicated ZIP with a manifest and individual reconstruction tool. Two independent readers verified every original byte before the temporary copies were cleared.
 
-These checks used direct requests to the compiled agency, synthetic owner accounts, real local identity providers and mock inference. They do not certify unattended operator cutover, offline custody of a production key, end-to-end installed clients or live billing. The next recovery test should exercise the packaged service through nginx after cutover, drain the agency’s provider cleanup queue and verify another restart.
+These checks used direct requests to the compiled agency, synthetic owner accounts, real local identity providers and mock inference. The [subsequent supervised exercise](#supervised-recovery-of-interrupted-work-2026-12-17) covers the restored service, queued provider cleanup and a further restart.
 
 ### Authenticated Debian reboot, 2026-12-17
 

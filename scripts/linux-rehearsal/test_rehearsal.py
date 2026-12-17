@@ -241,6 +241,20 @@ reboot: Power down
             with self.assertRaises(ValueError):
                 identity["boot_id"](invalid)
 
+    def test_session_binding_digest_matches_postgres_rows_and_rejects_aliases(self):
+        from hashlib import sha256
+        digest = runpy.run_path(str(HERE / "audit-work.py"))["installation_digest"]
+        a = "abcde123-4567-4000-8000-0123456789ab"
+        b = "bbbde123-4567-4000-8000-0123456789ab"
+        first = dict(idpClientId=a, clientId="polyloquy-device-" + b)
+        second = dict(idpClientId=b, clientId="polyloquy-device-" + a)
+        expected = f"{a}|polyloquy-device-{b}\n{b}|polyloquy-device-{a}\n".encode("ascii")
+        self.assertEqual(digest([second, first]), sha256(expected).hexdigest())
+        for devices in ([], [first, first], [first, dict(second, clientId=first["clientId"])],
+                        [first, dict(second, idpClientId=a)], [dict(first, idpClientId="-" * 36)]):
+            with self.subTest(devices=devices), self.assertRaises(ValueError):
+                digest(devices)
+
     def test_provider_lifecycle_must_bind_both_starts_and_receipt_to_this_boot(self):
         verify = runpy.run_path(str(HERE / "audit-keycloak.py"))["markers"]
         revision, package, proof = "1" * 40, "2" * 64, "3" * 64
@@ -260,6 +274,32 @@ reboot: Power down
                 .replace("pqrecovery 0|1|1|1|1|0", "pqrecovery 0|1|1|1|2|0")
                 .replace("PQ-END 0", "PQ-LIVE-COLD " + disk + "\nPQ-END 0"))
         self.assertEqual(verify(work, revision, package, proof, work_volume=disk), [349, 215])
+        service = (work.replace("PQ-LIVE-PASS 5", "\n".join((
+            "PQ-STACK-NGINX-VERIFIED", "PQ-STACK-LISTEN polyloquy 4317 310", "PQ-STACK-LISTEN pqproxy 8443 325",
+            "PQ-CUTOVER-OFFLINE", "PQ-CUTOVER-PENDING 2", "PQ-CUTOVER-RETIRED 2", "PQ-LIVE-PASS 5")))
+            .replace("PQ-LIVE-PASS 6", "\n".join(("PQ-CUTOVER-ENROLLED", "PQ-STACK-LISTEN polyloquy 4317 352",
+                "PQ-CUTOVER-AUTHENTICATED", "PQ-STACK-LISTEN polyloquy 4317 398",
+                "PQ-CUTOVER-REOPENED", "PQ-LIVE-PASS 6")))
+            .replace("PQ-LIVE-SQL pqoriginal", "PQ-CUTOVER-STOPPED\nPQ-LIVE-SQL pqoriginal")
+            .replace("pqrecovery 0|1|1|1|2|0", "pqrecovery 0|1|1|1|0|0"))
+        bindings = ("b" * 64, "c" * 64)
+        service = (service.replace("PQ-LIVE-SQL pqrecovery", "PQ-CUTOVER-BINDINGS pqoriginal " + bindings[0]
+                                   + "\nPQ-LIVE-SQL pqrecovery")
+                   .replace("PQ-LIVE-STOPPED", "PQ-CUTOVER-BINDINGS pqrecovery " + bindings[1]
+                            + "\nPQ-CUTOVER-CLOSED 1|0|0\nPQ-LIVE-STOPPED"))
+        self.assertEqual(verify(service, revision, package, proof, work_volume=disk, bindings=bindings), [349, 215])
+        for value, substitute in ((bindings[1], bindings[0]), (bindings[0], "d" * 64),
+                                  ("CLOSED 1|0|0", "CLOSED 1|1|0"), ("CLOSED 1|0|0", "CLOSED 1|0|1"),
+                                  ("0|1|1|1|0|0", "0|1|1|1|2|0"), ("398", "352"), ("8443", "8444"),
+                                  ("PQ-CUTOVER-OFFLINE", ""), ("PQ-CUTOVER-PENDING 2", "PQ-CUTOVER-PENDING 1"),
+                                  ("PQ-CUTOVER-RETIRED 2", ""), ("PQ-CUTOVER-REOPENED", ""),
+                                  ("PQ-CUTOVER-AUTHENTICATED", ""), ("PQ-CUTOVER-STOPPED", "")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                verify(service.replace(value, substitute), revision, package, proof, work_volume=disk, bindings=bindings)
+        with self.assertRaises(ValueError):
+            verify(service, revision, package, proof, work_volume=disk)
+        with self.assertRaises(ValueError):
+            verify(work, revision, package, proof, work_volume=disk, bindings=bindings)
         for changed in (log, work.replace(disk, "a" * 64), work.replace("PQ-LIVE-EMPTY", ""),
                         work.replace("0|1|1|1|2|0", "0|1|1|1|2|1"), work.replace("0|1|1|2|0|0", "0|1|1|1|0|0")):
             with self.assertRaises(ValueError):

@@ -46,6 +46,13 @@ export async function verifyIdentityRestore(context) {
       return reply.json();
     };
   }
+  const service = context.service;
+  if (service) check(emulated && recoveryWork, 'Service recovery requires the isolated work fixture');
+  async function openRestored(installations) {
+    if (service) return service.open(installations);
+    const app = await appAt(target);
+    return { api: (token, session) => api(app, token, session), close: () => app.app.close() };
+  }
   check(/^[a-f0-9-]{36}$/.test(clientInternalId), 'Unexpected client identifier');
   let peer, work, interrupted;
   const sessionCount = recoveryWork ? '2' : '1';
@@ -182,7 +189,7 @@ export async function verifyIdentityRestore(context) {
     const rotate = emulated || !!peer;
     const refresh = device => request(issuer + '/protocol/openid-connect/token',
       formPost({ client_id: device.clientId, grant_type: 'refresh_token', refresh_token: device.session.refresh_token }));
-    const app = await appAt(target);
+    const restored = await openRestored(installations);
     try {
       for (const device of installations) {
         if (rotate) {
@@ -205,9 +212,9 @@ export async function verifyIdentityRestore(context) {
             'Restored session identity mismatch');
           device.session = session;
         } else check(copiedTokenActiveAtProvider, 'Original access no longer active before retirement');
-        await api(app, device.session.access_token, { ...binding, epoch: restore.epoch })('/session', undefined, 401);
+        await restored.api(device.session.access_token, { ...binding, epoch: restore.epoch })('/session', undefined, 401);
       }
-    } finally { await app.app.close(); }
+    } finally { await restored.close(); }
     await admin('realms/' + realm + '/users/' + ownerId + '/logout', 'POST');
     await until(() => sessions(cluster.target) === '0', 'restored session invalidation');
     for (const device of installations) {
@@ -219,10 +226,15 @@ export async function verifyIdentityRestore(context) {
       const previous = await admin(path);
       check(previous.id === device.clientInternalId && previous.clientId === device.clientId && previous.enabled === true,
         'Original installation registration mismatch');
+      if (service) continue;
       await admin(path, 'PUT', { enabled: false });
       check((await admin(path)).enabled === false &&
         sql(cluster.target, "SELECT enabled FROM public.client WHERE id='" + device.clientInternalId + "';") === 'f',
         'Old installation still enabled');
+    }
+    if (service) {
+      await renewAdmin();
+      await service.drain(installations, sql, cluster.target);
     }
     return { copiedTokenActiveAtProvider, copiedGrant: 401, oldRefresh: 400, sessionsAfterLogout: 0,
       ...(rotate ? { restoredRefreshRotated: true, verifiedRestoredClaims: true,
@@ -234,16 +246,20 @@ export async function verifyIdentityRestore(context) {
     const clients = 'realms/' + realm + '/clients';
     await admin(clients, 'POST', installationClient(fresh, redirect));
     const [client] = await admin(clients + '?clientId=' + fresh);
-    const store = new Store(join(target, 'forum.sqlite'));
-    try { enrollOperatorDevice(store, { clientId:fresh, idpClientId:client.id, label:'Replacement' }); }
-    finally { store.close(); }
+    const enrollment = { clientId:fresh, idpClientId:client.id, label:'Replacement' };
+    if (service) service.enroll(enrollment);
+    else {
+      const store = new Store(join(target, 'forum.sqlite'));
+      try { enrollOperatorDevice(store, enrollment); }
+      finally { store.close(); }
+    }
     const login = await exchange(await authorization({ client_id: fresh }), { client_id: fresh });
     check(login.status === 200, 'Fresh login refused');
-    const token = login.json().access_token;
-    const app = await appAt(target);
+    const session = login.json();
+    const restored = await openRestored();
     try {
-      await api(app, token, binding)(state, undefined, 409);
-      const send = api(app, token, { ...binding, epoch: restore.epoch });
+      await restored.api(session.access_token, binding)(state, undefined, 409);
+      const send = restored.api(session.access_token, { ...binding, epoch: restore.epoch });
       const duplicate = await send('/threads/' + thread.id + '/runs', plan, 201);
       check(duplicate.id === run.id, 'Repeated submission created a new run');
       const old = before.approvals[0];
@@ -258,11 +274,12 @@ export async function verifyIdentityRestore(context) {
           assert.deepEqual(after[key], before[key]);
         }
       }
+      if (service) await service.restart({ send, state, session, fresh, request, formPost });
       check(readFileSync(join(target, workspacePath), 'utf8') === fileText &&
         sessions(cluster.source) === sessionCount, 'File or source state changed');
       return { originalTotpReused: true, replacementApi: 200, staleEpoch: 409, approvalReplay: 409,
         exactHistory: true, exactFile: true, originalUsage: 2, additionalUsage: outcome?.charges ?? 0,
         sourceSessionPreserved: true, ...(outcome ? { work: outcome } : {}) };
-    } finally { await app.app.close(); }
+    } finally { await restored.close(); }
   });
 }

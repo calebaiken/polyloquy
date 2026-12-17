@@ -1,5 +1,6 @@
 """Verify the isolated, interrupted-inbox capture independently of the JS driver."""
 from contextlib import closing
+from hashlib import sha256
 import argparse
 import json
 from pathlib import Path
@@ -85,9 +86,12 @@ def inspect_history(source, restored, record, archived=None):
 
     active, revoked = before["security_devices"]
     current = {d["id"]: d for d in after["security_devices"]}
+    service = "cutover" in record
+    expected_revoked = dict(revoked, idpCleanup="complete") if service else revoked
     replacement = current[only(current.keys() - {active["id"], revoked["id"]})]
     require(active["state"] == replacement["state"] == "active" and
-            revoked["state"] == current[active["id"]]["state"] == "revoked" and current[revoked["id"]] == revoked and
+            revoked["state"] == current[active["id"]]["state"] == "revoked" and
+            current[revoked["id"]] == expected_revoked and len(after["security_devices"]) == 3 and
             current[active["id"]]["epoch"] == active["epoch"] == revoked["epoch"] != replacement["epoch"] and
             all(current[g["id"]][k] == g[k] for g in (active, revoked) for k in ("clientId", "idpClientId")) and
             all(len({d[k] for d in current.values()}) == 3 for k in ("clientId", "idpClientId")),
@@ -99,10 +103,16 @@ def inspect_history(source, restored, record, archived=None):
     reset = only(e for e in new if e[1] == "security.epoch_reset")
     enrollment = only(e for e in tail if e[1] == "security.device_enrolled")
     denials = [e for e in tail if e[1] == "security.auth_denied"]
-    require(reset[2]["epoch"] == replacement["epoch"] and len(denials) == 2 and
-            len({e[2]["requestId"] for e in denials}) == 2 and
-            all(reset[0] < e[0] < enrollment[0] and e[2]["route"] == "/api/session" for e in denials),
-            "Missing old device refusal")
+    require(reset[2]["epoch"] == replacement["epoch"] and len(denials) == (4 if service else 2) and
+            len({e[2]["requestId"] for e in denials[:2]}) == 2 and
+            all(reset[0] < e[0] < enrollment[0] for e in denials[:2]) and
+            all(e[2]["route"] == "/api/session" for e in denials), "Missing old device refusal")
+    if service:
+        require(record["cutover"] == dict(retired=2, rotated=True, historyPreserved=True, deniedAfterRestart=2)
+                and len({e[2]["requestId"] for e in denials[2:]}) == 2
+                and denials[2][0] > max(e[0] for e in tail if e[1] == "security.command_result"),
+                "Invalid post-restart refusal")
+        verify_retirement(source, restored, current, active, revoked, tail, denials[1][0], enrollment[0])
     recorded = only(e for e in tail if e[1] == "usage.recorded")
     require(recorded[4] == run["id"] and dict(recorded[2], roomId=recorded[3]) == charge and
             only(e for e in tail if e[1] == "message.updated")[2] == partial and
@@ -115,8 +125,45 @@ def inspect_history(source, restored, record, archived=None):
     proof = record["checks"][-1]["details"]["work"]
     require(proof == dict(interrupted=1, partialBytes=len(partial["content"].encode()), charges=1, estimated=True,
                           remainingReservation=0, exactRetries=2, conflicts=2, extraInvocations=0), "Work receipt")
-    return dict(unchangedTables=len(UNCHANGED), oldGrantsDenied=len(denials), newInstallations=1,
+    return dict(unchangedTables=len(UNCHANGED), oldGrantsDenied=len(denials[:2]), newInstallations=1,
+                **(record["cutover"] if service else {}),
                 completed=1, interrupted=1, **{k: proof[k] for k in ("partialBytes", "charges", "extraInvocations")})
+
+
+def verify_retirement(source, restored, devices, active, revoked, tail, start, end):
+    def queue(connection):
+        return {key: json.loads(data) for key, data in connection.execute(
+            "SELECT device_id,data FROM security_cleanup")}
+
+    previous, jobs = queue(source), queue(restored)
+    require(set(previous) == {revoked["id"]} and previous[revoked["id"]]["state"] == "pending" and
+            set(jobs) == {active["id"], revoked["id"]}, "Incorrect cleanup targets")
+    identity = json.loads(restored.execute(
+        "SELECT data FROM settings WHERE id='agency-security-v1'").fetchone()[0])["identity"]
+    carried = previous[revoked["id"]]
+    require(carried["phase"] == "verify_binding" and all(
+        carried[k] == jobs[revoked["id"]][k] for k in (
+            "createdAt", "deviceEpoch", "deviceId", "issuer", "agencyId", "ownerSubject", "idpClientId", "clientId")),
+        "Lost original pending cleanup")
+    transitions = [e for e in tail if e[1] in ("security.idp_cleanup_progress", "security.idp_cleanup_completed")]
+    require(len(transitions) == 8, "Unexpected cleanup event count")
+    for old in (active, revoked):
+        key = old["id"]
+        job = jobs[key]
+        require(devices[key]["idpCleanup"] == job["phase"] == job["state"] == "complete" and
+                job["deviceId"] == key and job["deviceEpoch"] == old["epoch"] and
+                job["issuer"] == identity["issuer"] and job["agencyId"] == identity["id"] and
+                job["ownerSubject"] == identity["subject"] and job.get("bindingVerifiedAt") and
+                job.get("completedAt") and not job.get("lastError") and
+                all(job[k] == old[k] for k in ("idpClientId", "clientId")),
+                "Cleanup binding or result changed")
+        changes = [e for e in transitions if e[2]["deviceId"] == key]
+        require([e[2]["phase"] for e in changes] == ["disable", "retire", "verify_absence", "complete"]
+                and all(start < e[0] < end for e in changes) and
+                [e[1] for e in changes] == ["security.idp_cleanup_progress"] * 3 + ["security.idp_cleanup_completed"]
+                and [e[2]["state"] for e in changes] == ["pending"] * 3 + ["complete"]
+                and [e[2]["attempts"] for e in changes] == sorted({e[2]["attempts"] for e in changes}) and
+                changes[-1][2]["attempts"] == job["totalAttempts"], "Cleanup evidence missing")
 
 
 def verify_controls(source, restored, record):
@@ -132,6 +179,9 @@ def verify_controls(source, restored, record):
         ("approvals", "state", "pending", "Unexpected restore change: approvals"),
         ("requests", "fingerprint", "different", "Unexpected restore change: requests"),
     )
+    if "cutover" in record:
+        cases += (("security_cleanup", "state", "pending", "Cleanup binding or result changed"),
+                  ("security_cleanup", "idpClientId", "wrong", "Cleanup binding or result changed"))
     for table, field, value, reason in cases:
         with closing(sqlite3.connect(":memory:")) as copy:
             restored.backup(copy)
@@ -147,6 +197,20 @@ def verify_controls(source, restored, record):
                 require(str(error) == reason, "Wrong reason for rejecting " + table)
             else:
                 raise ValueError("Accepted changed " + table)
+    if "cutover" in record:
+        with closing(sqlite3.connect(":memory:")) as copy:
+            restored.backup(copy)
+            copy.execute("PRAGMA trusted_schema=OFF")
+            changed = copy.execute("DELETE FROM events WHERE id=(SELECT MAX(id) FROM events "
+                                   "WHERE type='security.idp_cleanup_completed')")
+            require(changed.rowcount == 1, "Missed cleanup event")
+            try:
+                inspect_history(source, copy, record)
+            except ValueError as error:
+                require(str(error) == "Unexpected cleanup event count", "Wrong cleanup event failure")
+            else:
+                raise ValueError("Accepted missing cleanup completion")
+        return len(cases) + 1
     return len(cases)
 
 
@@ -158,6 +222,16 @@ def inspect_files(first, second, record):
         proof = inspect_history(left, right, record)
         proof["controlsRejected"] = verify_controls(left, right, record)
         return proof
+
+
+def installation_digest(devices):
+    pairs = sorted((d["idpClientId"], d["clientId"]) for d in devices)
+    guid = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+    require(pairs and all(len(set(column)) == len(pairs) for column in zip(*pairs)) and
+            all(re.fullmatch(guid, internal) and re.fullmatch("polyloquy-device-" + guid, public)
+                for internal, public in pairs),
+            "Malformed installation binding")
+    return sha256("".join(f"{a}|{b}\n" for a, b in pairs).encode("ascii")).hexdigest()
 
 
 def verify(args):
@@ -174,8 +248,8 @@ def verify(args):
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        timeout=60, check=True)
         receipt = folder / "receipt.json"
-        starts = kc["markers"](log, args.revision, args.package_sha256, digest(receipt), work_volume=volume)
         record = json.loads(receipt.read_bytes())
+        require(("cutover" in record) == args.recovery_service, "Unexpected service receipt")
         archive = folder / "archive/agency-with-identity.cms"
         kc["receipt"](record, archive, work=True)
         left, right = (folder / d / "forum.sqlite" for d in ("agency", "restored"))
@@ -188,6 +262,12 @@ def verify(args):
         require(len(grants) == 2 and len(devices) == 3 and all(d["epoch"] == old["epoch"] for d in grants.values())
                 and all(d["epoch"] == new["epoch"] for d in devices.values() if d["state"] == "active"),
                 "Wrong agency epoch")
+        bindings = None
+        if args.recovery_service:
+            bindings = (installation_digest(grants.values()),
+                        installation_digest(d for d in devices.values() if d["state"] == "active"))
+        starts = kc["markers"](log, args.revision, args.package_sha256, digest(receipt), work_volume=volume,
+                               bindings=bindings)
         for path in (left, right):
             workspace = path.parent / "workspaces"
             expected = workspace / history["rooms"][0]["id"] / "mock-result.txt"
@@ -195,6 +275,8 @@ def verify(args):
                     and expected.read_bytes() == b"Deterministic approved mock result."
                     and not (path.parent / "keycloak.dump").exists(), "Unexpected restored files")
         proof = inspect_files(left, right, record)
+        if bindings:
+            proof["matchedProviderSessions"] = [2, 1]
         require(digest(args.disk) == volume, "Test volume changed")
         return dict(revision=args.revision, packageSha256=args.package_sha256, volumeSha256=volume,
                     startupSeconds=starts, newEpoch=True, ciphertextSha256=digest(archive), **proof)
@@ -204,6 +286,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("stage", "serial", "disk", "seven_zip"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--recovery-service", action="store_true")
     parser.add_argument("--revision", required=True)
     parser.add_argument("--package-sha256", required=True)
     print(json.dumps(verify(parser.parse_args()), indent=2))

@@ -142,6 +142,8 @@ The second owner installation sends a passive request. The first revokes that pe
 
 The inspector independently decrypts the test archive, matches the original SQLite rows and events, and associates each archived PostgreSQL session with its exact client and device. It compares the restored history and rejects eight single-field changes in memory. The expected accounting change is a single estimated charge for the interrupted invocation. The new estimate does not represent another provider call. The [Debian procedure](../scripts/linux-rehearsal/KEYCLOAK.md#restore-an-interrupted-inbox-task) uses the same driver and a separate stopped volume.
 
+The optional [Debian service exercise](../scripts/linux-rehearsal/KEYCLOAK.md#recover-through-the-supervised-https-service) checks the restored package over HTTPS. It drains two queued device retirements with the agency stopped and uses the packaged operator command for replacement enrollment. The ordinary Windows procedure above disables the previous provider clients through the lab administrator. Only the Debian service exercise checks completed jobs after provider retirement and restart.
+
 ## Two Windows installations with Keycloak
 
 This check uses two independent device registrations for one synthetic owner. Each phase launches a fresh Windows Flutter tester process. They use the same exact loopback callback **in sequence**. Automated forms supply the owner's password and one-time codes. Flutter performs PKCE, the callback, token exchange, protected storage, session checks and renewal. Operator registration bypasses ticket entry in this check. No system browser, installed UI, second host or physical phone is exercised.

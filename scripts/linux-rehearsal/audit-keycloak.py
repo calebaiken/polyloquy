@@ -25,9 +25,11 @@ def check_stage(path):
     return boot
 
 
-def markers(log, revision, digest, receipt_digest, *, work_volume=None):
+def markers(log, revision, digest, receipt_digest, *, work_volume=None, bindings=None):
+    service = bindings is not None
     require(re.fullmatch("[0-9a-f]{40}", revision) and re.fullmatch("[0-9a-f]{64}", digest),
             "Expected release pins")
+    require(not service or work_volume, "Service recovery requires a stopped work volume")
     expected = [f"PQ-LIVE-PACKAGE {revision} {digest}"]
     if work_volume is not None:
         require(re.fullmatch("[0-9a-f]{64}", work_volume), "Invalid disk digest")
@@ -39,13 +41,36 @@ def markers(log, revision, digest, receipt_digest, *, work_volume=None):
             expected.append("PQ-LIVE-SOURCE-STOPPED")
         if n == 5:
             expected.extend(("PQ-LIVE-START pqrecovery", "PQ-LIVE-READY pqrecovery"))
+            if service:
+                expected.extend(("PQ-STACK-NGINX-VERIFIED", "PQ-STACK-LISTEN polyloquy 4317",
+                                 "PQ-STACK-LISTEN pqproxy 8443", "PQ-CUTOVER-OFFLINE",
+                                 "PQ-CUTOVER-PENDING 2", "PQ-CUTOVER-RETIRED 2"))
+        if n == 6 and service:
+            expected.extend(("PQ-CUTOVER-ENROLLED", "PQ-STACK-LISTEN polyloquy 4317",
+                             "PQ-CUTOVER-AUTHENTICATED", "PQ-STACK-LISTEN polyloquy 4317",
+                             "PQ-CUTOVER-REOPENED"))
         expected.append(f"PQ-LIVE-PASS {n}")
     clients = 2 if work_volume else 1
-    expected.extend(("PQ-LIVE-VERIFIED " + receipt_digest, f"PQ-LIVE-SQL pqoriginal 0|1|1|{clients}|0|0",
-                     f"PQ-LIVE-SQL pqrecovery 0|1|1|1|{clients}|0", "PQ-LIVE-STOPPED"))
+    expected.append("PQ-LIVE-VERIFIED " + receipt_digest)
+    if service:
+        expected.append("PQ-CUTOVER-STOPPED")
+    expected.append(f"PQ-LIVE-SQL pqoriginal 0|1|1|{clients}|0|0")
+    if service:
+        first, second = bindings
+        require(first != second and all(re.fullmatch("[0-9a-f]{64}", d) for d in bindings), "Device digests")
+        expected.append("PQ-CUTOVER-BINDINGS pqoriginal " + first)
+    expected.append(f"PQ-LIVE-SQL pqrecovery 0|1|1|1|{0 if service else clients}|0")
+    if service:
+        expected.extend(("PQ-CUTOVER-BINDINGS pqrecovery " + second, "PQ-CUTOVER-CLOSED 1|0|0"))
+    expected.append("PQ-LIVE-STOPPED")
     if work_volume:
         expected.append("PQ-LIVE-COLD " + work_volume)
-    matches = re.findall(r"^PQ-LIVE-[^\n]*", log, re.MULTILINE)
+    matches = re.findall(r"^PQ-(?:LIVE|STACK|CUTOVER)-[^\n]*", log, re.MULTILINE)
+    if service:
+        listener = re.compile(r"^(PQ-STACK-LISTEN \w+ \d+) ([1-9]\d*)$")
+        pids = [m[2] for line in matches if (m := listener.fullmatch(line))]
+        require(len(set(pids)) == len(pids) == 4, "Missing or reused service process")
+        matches = [listener.sub(r"\1", line) for line in matches]
     waits = re.findall(r"^PQ-LIVE-READY pq(?:original|recovery) ([0-9]+)$", log, re.MULTILINE)
     require(len(waits) == 2 and [re.sub(r"^(PQ-LIVE-READY \w+) \d+$", r"\1", s) for s in matches] == expected
             and log.index(expected[-1]) < log.index("PQ-END 0"), "Unexpected provider lifecycle")

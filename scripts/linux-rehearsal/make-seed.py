@@ -156,15 +156,21 @@ def make(args):
             modules = ["keycloak-profile.mjs", "support/identity-forms.mjs"]
             if args.stack_reboot:
                 modules.append("linux-rehearsal/stack-reboot.mjs")
+            if args.kc_stack or args.recovery_service:
+                files.update(pinned_packages(args.kc_stack or args.recovery_service,
+                                             "nginx-packages.json", "nginx.sha256", ".deb"))
+                modules.extend(("linux-rehearsal/guest-https.sh", "linux-rehearsal/stack-api.mjs",
+                                "linux-rehearsal/stack-config.py"))
             if args.kc_stack:
-                files.update(pinned_packages(args.kc_stack, "nginx-packages.json", "nginx.sha256", ".deb"))
-                modules.extend(("linux-rehearsal/guest-stack.sh", "linux-rehearsal/guest-stack.mjs",
-                                "linux-rehearsal/stack-api.mjs", "linux-rehearsal/stack-config.py"))
+                modules.extend(("linux-rehearsal/guest-stack.sh", "linux-rehearsal/guest-stack.mjs"))
             else:
                 modules.extend(("linux-rehearsal/guest-keycloak.mjs", "support/identity-restore.mjs",
                                 "support/loopback-proxy.mjs"))
                 if args.recovery_work:
                     modules.append("support/recovery-work.mjs")
+                if args.recovery_service:
+                    modules.extend(("linux-rehearsal/recovery-service.mjs", "support/retirement-lab.mjs",
+                                    "keycloak-retirement-profile.mjs"))
             for module in modules:
                 files[Path(module).name] = (HERE.parent / module).read_bytes().replace(b"\r\n", b"\n")
         elif args.kc_stage:
@@ -219,7 +225,11 @@ if __name__ == "__main__":
     mode.add_argument("--identity-only", action="store_true")
     parser.add_argument("--stack-reboot", action="store_true", help="Reopen the same stack on a second boot")
     parser.add_argument("--recovery-work", action="store_true", help="Restore two MFA grants and an in-flight task")
+    parser.add_argument("--recovery-service", type=Path, metavar="DEB_DIRECTORY",
+                        help="Exercise the restored package through systemd and pinned nginx")
     options = parser.parse_args()
+    if options.recovery_service and not options.recovery_work:
+        parser.error("--recovery-service requires --recovery-work")
     if options.recovery_work and not options.kc_live:
         parser.error("--recovery-work requires --kc-live")
     if options.stack_reboot and not options.kc_stack:

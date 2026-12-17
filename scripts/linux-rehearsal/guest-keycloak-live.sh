@@ -66,6 +66,11 @@ else
     install -m 0644 identity-restore.mjs loopback-proxy.mjs /opt/pqlive/scripts/support/
     if test -f recovery-work.mjs; then
         install -m 0644 recovery-work.mjs /opt/pqlive/scripts/support/
+        if test -f recovery-service.mjs; then
+            install -m 0644 keycloak-retirement-profile.mjs /opt/pqlive/scripts/
+            install -m 0644 retirement-lab.mjs /opt/pqlive/scripts/support/
+            install -m 0644 recovery-service.mjs stack-api.mjs /opt/pqlive/scripts/linux-rehearsal/
+        fi
     fi
 fi
 cd /opt/pqlive
@@ -222,7 +227,54 @@ echo PQ-LIVE-SOURCE-STOPPED
 touch "$run/stopped"
 await_signal restore
 start_issuer pqrecovery
-wait "$driver"
+if test -f /run/pqmedia/recovery-service.mjs; then
+    state=/var/lib/polyloquy
+    prefix=$run/nginx
+    media=/run/pqmedia
+    test -z "$(ss -H -ltn 'sport = :4317 or sport = :8443')"
+    test ! -e /opt/polyloquy/current
+    test ! -e /etc/polyloquy/runtime.env
+    test -z "$(ls -A "$state")"
+    target=/var/lib/pqlive/restored
+    test "$(realpath -e "$target")" = "$target"
+    test "$(stat -c '%U:%G:%a' "$target")" = polyloquy:polyloquy:700
+    test -s "$target/forum.sqlite" && test ! -L "$target/forum.sqlite"
+    mount --bind "$target" "$state"
+    test "$target/forum.sqlite" -ef "$state/forum.sqlite"
+    useradd --system -U -M -d "$prefix" -s /usr/sbin/nologin pqproxy
+    source "$media/guest-https.sh"
+    trap 'systemctl stop pqproxy.service polyloquy.service 2>/dev/null || true; stop_issuer; stop_cluster' EXIT
+    await_signal provision
+    runuser -u polyloquy -- cat "$run/operator/config" | python3 -I -S -B "$media/stack-config.py"
+    ln -s "$run/runtime.env" /etc/polyloquy/runtime.env
+    systemctl start polyloquy
+    ready 4317 polyloquy polyloquy
+    start_proxy
+    touch "$run/online"
+    await_signal offline
+    systemctl stop polyloquy
+    test "$(systemctl show -p Result --value polyloquy)" = success
+    test ! -e "$state/forum.sqlite.lock"
+    test -z "$(ss -H -ltn 'sport = :4317')"
+    echo PQ-CUTOVER-OFFLINE
+    touch "$run/offline"
+    await_signal enrolled
+    systemctl start polyloquy
+    ready 4317 polyloquy polyloquy
+    touch "$run/reopened"
+    await_signal restart
+    systemctl restart polyloquy
+    ready 4317 polyloquy polyloquy
+    touch "$run/restarted"
+    wait "$driver"
+    stop_services
+    test ! -s "$prefix/logs/error.log"
+    umount "$state"
+    echo PQ-CUTOVER-STOPPED
+    trap 'stop_issuer; stop_cluster' EXIT
+else
+    wait "$driver"
+fi
 stop_issuer
 # Separate peer-authenticated readback after all clients disconnect.
 for database in pqoriginal pqrecovery; do
@@ -239,9 +291,36 @@ FROM public.client c WHERE c.client_id LIKE 'polyloquy-device-%';
 SQL
 )
     echo "PQ-LIVE-SQL $database $result"
+    if test -f /run/pqmedia/recovery-service.mjs; then
+        # Hash only public identifiers of installations with exactly one persisted session.
+        # The host derives the same list independently from the two SQLite databases.
+        bindings=$(pg psql -X -qAtw -v ON_ERROR_STOP=1 -h /var/lib/pqlabpg -p 15432 "$database" <<'SQL' | sha256sum
+SELECT c.id, c.client_id
+FROM public.client c JOIN public.realm r ON c.realm_id=r.id
+WHERE c.client_id LIKE 'polyloquy-device-%' AND c.enabled AND c.public_client
+  AND r.name LIKE 'polyloquy-e1-%'
+  AND (SELECT count(*) FROM public.offline_client_session s WHERE s.client_id=c.id)=1
+ORDER BY c.id COLLATE "C";
+SQL
+)
+        echo "PQ-CUTOVER-BINDINGS $database ${bindings%% *}"
+        if test "$database" = pqrecovery; then
+            closed=$(pg psql -X -qAtw -v ON_ERROR_STOP=1 -h /var/lib/pqlabpg -p 15432 "$database" <<'SQL'
+SELECT count(*), count(*) FILTER (WHERE enabled),
+  (SELECT count(*) FROM public.offline_client_session s
+    WHERE NOT EXISTS (SELECT 1 FROM public.client k WHERE k.id=s.client_id))
+FROM public.client WHERE client_id LIKE 'polyloquy-retirement-%';
+SQL
+)
+            test "$closed" = '1|0|0'
+            echo "PQ-CUTOVER-CLOSED $closed"
+        fi
+    fi
     if test -f /run/pqmedia/recovery-work.mjs; then
         if test "$database" = pqoriginal; then
             test "$result" = '0|1|1|2|0|0'
+        elif test -f /run/pqmedia/recovery-service.mjs; then
+            test "$result" = '0|1|1|1|0|0'
         else
             test "$result" = '0|1|1|1|2|0'
         fi
