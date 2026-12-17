@@ -48,9 +48,10 @@ Future<void> run() async {
     root.resolveSymbolicLinksSync() == root.path &&
         root.path.endsWith('\\polyloquy-restart-$id'),
   );
+  final peer = config['peer'] == true;
   final vault = WindowsCredentialStore.forTest(
-    'Polyloquy.test.$id',
-    '${root.path}/session.lock',
+    peer ? 'Polyloquy.test.$id-peer' : 'Polyloquy.test.$id',
+    '${root.path}/${peer ? 'peer' : 'session'}.lock',
   );
   if (phase == 'contend') {
     await expectDenied(vault.open);
@@ -108,7 +109,7 @@ Future<void> run() async {
     final thread = config['thread'] as String;
     final draft = config['draft'] as String;
     final prompt = config['prompt'] as String;
-    if (phase == 'write') {
+    if (phase == 'write' || phase == 'peer-initial') {
       await empty();
       await signal('vacant');
       final grant = await receive();
@@ -120,7 +121,12 @@ Future<void> run() async {
       await session.login(pairing);
       check(driver.loginCalls == 1 && driver.refreshCalls == 0);
     } else {
-      check(phase == 'restore' || phase == 'revoke');
+      check(
+        phase == 'restore' ||
+            phase == 'revoke' ||
+            phase == 'peer-read' ||
+            phase == 'peer-final',
+      );
       final old = await vault.read();
       final saved = (await session.readSavedDiscussions()).singleWhere(
         (d) => d.threadId == thread,
@@ -130,11 +136,13 @@ Future<void> run() async {
             saved.threadId == thread &&
             saved.draft == draft &&
             saved.pending == null &&
-            saved.messages.first.content == prompt &&
+            (phase == 'peer-read'
+                ? saved.messages.isEmpty
+                : saved.messages.first.content == prompt) &&
             !session.signedIn &&
             session.authenticatedDiscussionCache() == null,
       );
-      if (phase == 'revoke') {
+      if (phase == 'revoke' || phase == 'peer-final') {
         check(
           saved.messages.length == 2 &&
               saved.messages.last.content == config['reply'],
@@ -207,6 +215,18 @@ Future<void> run() async {
       check(
         model.connected && model.hasPendingSubmission == (phase == 'restore'),
       );
+      if (peer) {
+        if (phase == 'peer-initial') {
+          check(
+            model.draft.isEmpty &&
+                model.list('messages').isEmpty &&
+                model.list('runs').isEmpty,
+          );
+          model.setDraft(draft);
+        } else {
+          check(model.draft == draft);
+        }
+      }
       if (phase == 'write') {
         model.selectAgent(model.mockAgents.keys.single);
         model.setDraft(prompt);
@@ -221,7 +241,7 @@ Future<void> run() async {
         await model.refresh();
         check(model.list('messages').first['content'] == prompt);
         model.setDraft(draft);
-      } else {
+      } else if (phase != 'peer-initial') {
         final messages = model.list('messages');
         check(
           model.draft == draft &&
@@ -231,22 +251,33 @@ Future<void> run() async {
               model.list('runs').single['state'] == 'completed' &&
               model.list('runs').single['id'] == config['run'],
         );
+        if (config['messageIds'] case final List<dynamic> ids) {
+          check(
+            ids.length == 2 &&
+                messages.first['id'] == ids.first &&
+                messages.last['id'] == ids.last,
+          );
+          check(model.list('runs').single['invocations'] == 1);
+        }
         await model.foreground();
         check(
           model.connected &&
-              model.canRetryPending &&
-              model.pendingPrompt == prompt &&
+              (peer
+                  ? !model.hasPendingSubmission && !model.canRetryPending
+                  : model.canRetryPending && model.pendingPrompt == prompt) &&
               model.draft == draft,
         );
-        await signal('awaiting-retry');
-        check((await receive())['retry'] == true);
-        await model.retryPending();
-        check(
-          model.connected &&
-              !model.hasPendingSubmission &&
-              model.draft == draft &&
-              model.list('runs').single['id'] == config['run'],
-        );
+        if (!peer) {
+          await signal('awaiting-retry');
+          check((await receive())['retry'] == true);
+          await model.retryPending();
+          check(
+            model.connected &&
+                !model.hasPendingSubmission &&
+                model.draft == draft &&
+                model.list('runs').single['id'] == config['run'],
+          );
+        }
       }
       await model.waitForDiscussionCache();
       check(model.discussionCacheWarning == null);
@@ -269,9 +300,20 @@ Future<void> run() async {
         await receive(); // The parent terminates this process with the lease held.
         throw StateError('Unexpected writer continuation');
       }
+      if (peer && phase != 'peer-initial') {
+        check(
+          persisted.messages.length == 2 &&
+              persisted.messages.last.content == config['reply'],
+        );
+      }
       await signal('converged');
     } finally {
       model.dispose();
+    }
+    if (phase == 'peer-final') {
+      await session.logout(revoke: false);
+      await empty();
+      await signal('cleared');
     }
   } finally {
     await session.dispose();

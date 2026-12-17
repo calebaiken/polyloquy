@@ -12,6 +12,17 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows 0.1.19 and two protected clients, 2026-12-16
+
+The [Windows package](../packaging/windows/README.md#0119-windows-package-verification) pins client source `4811ebf` and build 20. The shared client persists an unconfirmed mock submission before sending it, keeps a newer draft separate, and requires an explicit retry with the original key. 175 Flutter tests and analysis passed. The first installed Inbox observation was inconclusive. The fresh retry and the upgrade from 0.1.18 passed enrollment entry and cancellation, Inbox navigation, clean process exit, uninstall and preservation of a foreign file. Independent reads of the MSI tables and embedded cabinet agreed twice on 18 file hashes, including the 15 portable ZIP entries and three additional runtime DLLs.
+
+The [Windows restart exercise](../packaging/windows/README.md#two-registrations-and-two-agency-restarts) passed on the alpha source with only the test changes applied. Two independent enrolled Windows Flutter test clients used separate protected credentials and drafts with a signed synthetic identity provider. The server substituted a 503 after committing the first POST. The second client had already exited when the writer was terminated. The task completed 2,222 ms after the writer exited and 1,784 ms before the next client launch. Two subsequent agency processes used the same origin and database with exclusive ownership in sequence.
+
+- Neither client sent traffic during offline reading. The writer retried once on explicit instruction with the identical body and recovered the original receipt. Both clients read the same run and message IDs and preserved their different drafts.
+- After the operator revoked the writer and restarted the agency again, the writer got 401 and removed its local key and cache. The peer still got 200 and the original history. Two operator HTTP reads agreed. The stopped SQLite database contained one request, one run, one accounted job attempt, one usage record and one artifact. The original single-client exercise also passed.
+- The first two-client test incorrectly looked for the device ID in the public pairing document. The corrected driver compares the enrollment and claim results and checks distinct client IDs. A separate control deliberately reversed the expected message IDs for the peer while keeping the contents unchanged. The reader rejected them at the ordered ID check.
+- Local evidence is in `docs/local/native-retry-1216/` and the sibling `windows-019/` directory. These tests do not combine installed Windows login, a trusted network route, live Keycloak and a physical iPhone. The MSI remains unsigned. Next, use isolated client profiles and the same privately trusted agency for real system-browser MFA and authenticated restore. Verify iOS signing, Keychain, convergence and session loss on hardware. Keep operational Linux acceptance open.
+
 ### Combined Debian services, 2026-12-16
 
 The [offline combined rehearsal](../scripts/linux-rehearsal/STACK.md) passed with the previously packaged server at `1d5e437`, Debian 13.8, PostgreSQL 18.7, Keycloak 26.8.2, nginx 1.26.3 and the packaged systemd unit. The guest used one virtual CPU, 768 MiB of RAM and Windows hardware acceleration. All four services listened only on guest loopback. Two independent test registrations used the same synthetic owner and separate authorization code flows with PKCE and TOTP. These were HTTP clients driving login forms.
