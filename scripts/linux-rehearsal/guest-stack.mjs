@@ -52,7 +52,19 @@ async function run() {
   signal('provision');
   await wait('online');
   stage = 'proxy';
-  const { probe, send, exercise } = stackClient('https://127.0.0.1:8443', ca);
+  const record = await exerciseKeycloak({ origin: 'https://127.0.0.1:8443', ca, issuer, first, second, forms, report, mark,
+    restart: async () => { signal('restart'); await wait('restarted'); },
+    interrupt: async () => { signal('interrupt'); await wait('recovered'); },
+    outage: async () => { signal('outage'); await wait('offline'); },
+    reconnect: async () => { signal('reconnect'); await wait('returned'); },
+  });
+  console.log('PQ-STACK-RESULT', JSON.stringify(record));
+}
+
+// Run the same protocol against a disposable Windows cluster or the Debian services.
+export async function exerciseKeycloak({ origin, ca, issuer, first, second, forms, report, mark,
+  restart, interrupt, outage, reconnect }) {
+  const { probe, send, exercise } = stackClient(origin, ca);
   await probe();
   mark('PROXY-CHECKED');
   async function login(client_id) {
@@ -76,10 +88,7 @@ async function run() {
   check(trace[1].fieldNames.includes('totpSecret') && trace[4].fieldNames.includes('otp') &&
     !trace[4].fieldNames.includes('totpSecret') && a.session.deviceId !== b.session.deviceId);
   mark('MFA-TWO');
-  const { record, confirm } = await exercise(a, b, async () => {
-    signal('restart');
-    await wait('restarted');
-  }, mark);
+  const { record, confirm } = await exercise(a, b, { mark, restart, interrupt });
   const rotated = await forms.refreshed(a.refresh);
   check(rotated.status === 200 && rotated.json().refresh_token !== a.refresh);
   a.token = rotated.json().access_token;
@@ -89,19 +98,17 @@ async function run() {
   await send('/session', a, { expect: 401 });
   await confirm(b);
   mark('REVOKED');
-  signal('outage');
-  await wait('offline');
+  await outage();
   await send('/session', b, { expect: 401 });
   mark('FAIL-CLOSED');
-  signal('reconnect');
-  await wait('returned');
+  await reconnect();
   assert.deepEqual(await send('/session', b), b.session);
   await send('/session', a, { expect: 401 });
   await confirm(b);
-  console.log('PQ-STACK-RESULT', JSON.stringify(record));
+  return record;
 }
 
-run().catch(() => {
+if (import.meta.main) run().catch(() => {
   // No HTTP response, credential, request URL or provider error reaches the host console.
   console.error('PQ-STACK-FAILED client', stage);
   process.exitCode = 1;

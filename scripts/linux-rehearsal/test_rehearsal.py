@@ -118,6 +118,10 @@ PQ-STACK-PASSIVE
 PQ-STACK-WORK-COMPLETE
 PQ-STACK-LISTEN polyloquy 4317 120
 PQ-STACK-RETRIED
+PQ-STACK-IN-FLIGHT
+PQ-STACK-KILLED
+PQ-STACK-LISTEN polyloquy 4317 125
+PQ-STACK-INTERRUPTED
 PQ-STACK-STREAM
 PQ-STACK-REVOKED
 PQ-STACK-ISSUER-OFFLINE
@@ -135,6 +139,8 @@ reboot: Power down
                          ("0|1|2|2", "1|1|2|2"), ("PQ-STACK-STREAM", ""),
                          ("PQ-STACK-REVOKED", "PQ-STACK-STREAM"), ("PQ-STACK-FAIL-CLOSED", ""),
                          ("PQ-STACK-MFA-TWO", ""), ("PQ-STACK-RETRIED", ""),
+                         ("125", "120"), ("PQ-STACK-KILLED", ""), ("PQ-STACK-IN-FLIGHT", ""),
+                         ("PQ-STACK-INTERRUPTED", "PQ-STACK-WORK-COMPLETE"),
                          ("PQ-LIVE-READY pqoriginal 15", ""), ("PQ-STACK-ISSUER-OFFLINE", ""),
                          (volume, "d" * 64), (package, "e" * 64), (rev, "f" * 40),
                          ("PQ-END 0", "EXT4-fs error\nPQ-END 0")):

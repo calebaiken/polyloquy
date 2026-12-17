@@ -12,6 +12,16 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Interrupted inbox work over HTTPS, 2026-12-17
+
+[Rehearsal and audit](../scripts/linux-rehearsal/STACK.md#interruption-and-evidence) · [Windows Keycloak procedure](../scripts/linux-rehearsal/STACK.md#windows-with-keycloak-and-postgresql)
+
+Two disposable protocol clients completed password and TOTP login through Keycloak with PostgreSQL, then used nginx to contact the compiled agency. The first mock request finished before a restart. The second was interrupted after a separate reader observed committed partial output. Retrying both commands returned the original IDs. The interrupted task retained the partial reply, one provider attempt, one estimate matching the reservation and no result communication. Both clients agreed on the recovered state. Revocation stopped replay. A refreshed grant remained locally refused. The other grant failed closed during the issuer outage and worked after the same issuer database reopened.
+
+The final Windows run passed all five checks. The independent SQLite audit matched 45 replayed events and rejected six altered copies. Two additional synthetic issuer runs matched 45 and 46 events respectively. Stream writes can vary between runs. The synthetic proxy's readiness probe initially exposed a wrong refusal count in the verifier. A later synthetic repeat caught a signing key scope error after adding the real issuer. Both were corrected and a direct sign-in regression added. The final 63 focused Node tests, 12 host checks, offline installer regression, two Dart client HTTPS exercise and sealed restore passed. The test realm was absent on SQL readback. Both issuer processes and the owned cluster stopped. See the ignored `docs/local/stack-interrupt-1217/verified-handoff.json` for reproduction evidence.
+
+The updated offline medium has SHA-256 `9266e727b27e23a83508574335f1d177dbf268a75c08ca2a6732b8201acd857c`. Independent readback matched both archives, 150 package bindings, ten scripts, the 31 server and shared files built for this check and 11 web files from the prior candidate build. Boot it on a fresh overlay of the stopped Keycloak staging image and run the matching host audit. The 2,200 MiB disk minimum was unmet. The Debian systemd crash path remains unexecuted on this revision. Keep installed-device, trusted private endpoint and production recovery acceptance open. The real identity service was local, logins used automated forms and model work was simulated.
+
 ### Windows 0.1.24, 2026-12-17
 
 [Client fd11170](https://github.com/calebaiken/polyloquy/commit/fd111708c1c3dc17532c862129026f23c3635667) · [Windows package verification](../packaging/windows/README.md#0124-windows-package-verification)

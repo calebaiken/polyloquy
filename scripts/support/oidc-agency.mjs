@@ -19,7 +19,14 @@ const { openSslExecutable } = await runtime('agency-backup');
 const { protectNewOperatorDirectory } = await runtime('enrollment-vault');
 const host = '127.0.0.1';
 
-export async function withTestAgency(exercise) {
+export async function withTestAgency(exercise, lab) {
+  // The optional issuer belongs to the fresh Windows rehearsal cluster.
+  // Never pass host configuration, a realm admin, or a refresh token to a child.
+  if (lab) {
+    assert.equal(process.platform, 'win32');
+    assert.match(lab.issuer, /^https:\/\/127\.0\.0\.1:18181\/realms\/polyloquy-e1-[a-f0-9-]{36}$/);
+    assert.ok(lab.secret && lab.subject && lab.cert && lab.clients.length === 2);
+  }
   const root = mkdtempSync(join(resolve(tmpdir()), 'polyloquy-oidc-lab-'));
   const source = join(root, 'source');
   const env = {};
@@ -42,11 +49,11 @@ export async function withTestAgency(exercise) {
       { ...opts, env: { ...env, FORUM_DATA_DIR: directory } }));
   }
 
-  const secret = randomUUID(), subject = randomUUID(), active = new Map();
-  const pair = await generateKeyPair('RS256');
-  const jwk = { ...await exportJWK(pair.publicKey), kid: 'fixture-key', alg: 'RS256', use: 'sig' };
-  let issuer, idp, tls, origin, child, exited, introspections = 0;
+  const secret = lab?.secret ?? randomUUID(), subject = lab?.subject ?? randomUUID(), active = new Map();
+  let issuer, idp, tls, origin, child, exited, pair, jwk, introspections = 0;
   async function startIssuer() {
+    pair = await generateKeyPair('RS256');
+    jwk = { ...await exportJWK(pair.publicKey), kid: 'fixture-key', alg: 'RS256', use: 'sig' };
     tls = certificate('issuer');
     idp = httpsServer({ key: readFileSync(tls.key), cert: readFileSync(tls.cert) }, async (req, res) => {
       const base = '/realms/lab/protocol/openid-connect/';
@@ -94,7 +101,8 @@ export async function withTestAgency(exercise) {
     const pending = spawn(process.execPath, [...nodeArgs, 'dist/server/main.js'], {
       windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
       env: { ...env, FORUM_AUTH_MODE: 'oidc', FORUM_DATA_DIR: directory, FORUM_PORT: String(port),
-        FORUM_OIDC_ISSUER: issuer, FORUM_OIDC_AUDIENCE: 'polyloquy-api', FORUM_OIDC_CLIENT_ID: 'inspector',
+        FORUM_OIDC_ISSUER: issuer, FORUM_OIDC_AUDIENCE: 'polyloquy-api',
+        FORUM_OIDC_CLIENT_ID: lab ? 'polyloquy-api' : 'inspector',
         FORUM_OIDC_CLIENT_SECRET: secret, NODE_EXTRA_CA_CERTS: tls.cert },
     });
     // A failed spawn emits error without starting a child. Leave cleanup disarmed
@@ -125,8 +133,17 @@ export async function withTestAgency(exercise) {
   try {
     await protectNewOperatorDirectory(root);
     mkdirSync(source, { mode: 0o700 });
-    await startIssuer();
+    if (lab) {
+      issuer = lab.issuer;
+      tls = { cert: lab.cert };
+    } else await startIssuer();
     const owner = operator(source, 'bootstrap-owner', { issuer, subject });
+    if (lab) {
+      for (const { clientId, idpClientId } of lab.clients) {
+        operator(source, 'enroll-device', { clientId, idpClientId, label: 'Isolated installation' });
+      }
+      return await exercise({ root, source, env, start, stop, certificate });
+    }
     return await exercise({ root, source, owner, env, enroll, start, stop, certificate, stopIssuer,
       issuerCert: tls.cert, introspections: () => introspections,
       active: device => active.get(device.token)?.exp > Date.now() / 1000,

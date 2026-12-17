@@ -5,6 +5,20 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { withTestAgency } from '../support/oidc-agency.mjs';
 
+test('the synthetic issuer can sign a grant and authenticate the enrolled device', async () => {
+  await withTestAgency(async ({ source, enroll, start, introspections }) => {
+    const device = await enroll(source);
+    const origin = await start(source);
+    const response = await fetch(origin + '/api/session', {
+      headers: { authorization: 'Bearer ' + device.token },
+      redirect: 'error', signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).deviceId, device.id);
+    assert.equal(introspections(), 1);
+  });
+});
+
 test('a failed agency launch keeps the original error and cleans up', async () => {
   let directory, absent;
   await assert.rejects(withTestAgency(async ({ root, source, start }) => {

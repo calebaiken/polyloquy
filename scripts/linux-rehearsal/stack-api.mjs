@@ -13,7 +13,7 @@ export function stackClient(origin, ca) {
   assert.equal(url.protocol, 'https:');
   const port = Number(url.port);
   check(port >= 1024 && port <= 65535 && Buffer.isBuffer(ca) && ca.length > 0);
-  async function send(path, device, { body, headers = {}, stream = false, expect = 200 } = {}) {
+  async function send(path, device, { body, method = body ? 'POST' : 'GET', headers = {}, stream = false, expect = 200 } = {}) {
     const all = { ...headers };
     if (device) {
       all.authorization = 'Bearer ' + device.token;
@@ -27,7 +27,7 @@ export function stackClient(origin, ca) {
     if (body) all['Content-Type'] = 'application/json';
     const response = await new Promise((resolve, reject) => {
       const req = https({ hostname: '127.0.0.1', port, ca, agent: false, rejectUnauthorized: true,
-        path: '/api' + path, headers: all, method: body ? 'POST' : 'GET',
+        path: '/api' + path, headers: all, method,
         signal: AbortSignal.timeout(stream ? 30000 : 15000) }, resolve);
       req.once('error', reject);
       req.end(body ? JSON.stringify(body) : undefined);
@@ -84,7 +84,7 @@ export function stackClient(origin, ca) {
     await send('/session', null, { headers: { host: '127.0.0.1:1' }, expect: 421 });
   }
 
-  async function exercise(a, b, restart, mark) {
+  async function exercise(a, b, { restart, interrupt, mark }) {
     assert.notEqual(a.session.deviceId, b.session.deviceId);
     for (const field of ['id', 'accountId', 'workspaceId', 'epoch']) {
       check(a.session[field] && a.session[field] === b.session[field]);
@@ -121,16 +121,70 @@ export function stackClient(origin, ca) {
     await restart();
     assert.equal((await send(path + '/communications', a, { expect: 201, body: message })).id, sent.id);
     assert.deepEqual(await send(activation, b, { body }), completed);
-    async function confirm(device) {
+    async function verifySnapshot(device, expected) {
       const after = await send(snapshot, device);
-      for (const field of ['runs', 'jobs', 'messages', 'usage', 'artifacts', 'agents']) {
-        assert.deepEqual(after[field], before[field]);
+      for (const field of ['runs', 'jobs', 'messages', 'usage', 'artifacts', 'agents', 'approvals']) {
+        assert.deepEqual(after[field], expected[field]);
       }
       assert.deepEqual(await send(taskPath, device), completed);
     }
+    await verifySnapshot(a, before);
+    await verifySnapshot(b, before);
+    mark('RETRIED');
+
+    // A second, independently addressed request. Keep the shipped mock adapter
+    // intact. Its simulated price makes an omitted or duplicate estimate visible.
+    const { credentialConfigured, ...model } = before.models.find(m => m.id === 'mock-alpha');
+    check(credentialConfigured && model.provider === 'mock');
+    const latencyMs = 2000;
+    await send('/models/mock-alpha', b, { method: 'PUT', body: { ...model, latencyMs,
+      pricing: { inputPerMillion: 1, outputPerMillion: 1 } } });
+    const second = { ...message, requestKey: randomUUID(), body: 'Observe interrupted output. '.repeat(64).trim() };
+    const pending = await send(path + '/communications', a, { expect: 201, body: second });
+    const entries = (await send(path + '/communications?agentId=' + agent.id, b)).items;
+    const delivery = entries.find(i => i.communication.id === pending.id).deliveries[0];
+    check(!delivery.taskId && delivery.id !== item.deliveries[0].id);
+    const activate = path + '/deliveries/' + delivery.id + '/activate';
+    const started = await send(activate, b, { body });
+    check(started.state === 'running' && started.id !== completed.id && started.runId !== completed.runId);
+    const inFlight = await send(snapshot, a);
+    const run = inFlight.runs.find(r => r.id === started.runId);
+    const job = inFlight.jobs.find(j => j.runId === run.id);
+    check(run.state === 'running' && run.invocations === 1 && run.reservedUsd > 0 &&
+      job.state === 'running' && job.attempts === 1 && job.reservedUsd === run.reservedUsd &&
+      inFlight.usage.length === 1 && inFlight.messages.some(m => m.id === job.messageId && m.status === 'streaming'));
+    mark('IN-FLIGHT');
+    await interrupt();
+    const secondPath = path + '/tasks/' + started.id;
+    const recovered = await send(secondPath, a);
+    check(recovered.id === started.id && recovered.runId === run.id && recovered.state === 'interrupted' &&
+      !recovered.responseCommunicationId && recovered.communicationId === pending.id);
+    const settled = await send(snapshot, b);
+    for (const field of ['runs', 'jobs', 'messages', 'usage', 'artifacts', 'agents', 'approvals']) {
+      assert.deepEqual(settled[field].slice(0, before[field].length), before[field]);
+    }
+    const [, stopped] = settled.runs, [, attempt] = settled.jobs, [, estimate] = settled.usage;
+    const partial = settled.messages.find(m => m.id === job.messageId);
+    check(settled.runs.length === 2 && settled.jobs.length === 2 && settled.usage.length === 2 &&
+      settled.artifacts.length === 1 && settled.approvals.length === 0 &&
+      stopped.id === run.id && stopped.state === 'interrupted' && stopped.invocations === 1 &&
+      attempt.id === job.id && attempt.state === 'interrupted' && attempt.attempts === 1 &&
+      attempt.accountedAttempt === 1 && attempt.reservedUsd === 0 && stopped.reservedUsd === 0 &&
+      partial.status === 'interrupted' && partial.content.length > 0 && partial.runId === run.id &&
+      estimate.estimated && estimate.runId === run.id && estimate.jobId === job.id &&
+      estimate.costUsd === run.reservedUsd && stopped.spentUsd === estimate.costUsd);
+    assert.deepEqual(recovered.resultMessageIds, [partial.id]);
+    // Retry both commands through the proxy. Neither retry is permission to resume.
+    assert.deepEqual(await send(path + '/communications', a, { expect: 201, body: second }), pending);
+    assert.deepEqual(await send(activate, b, { body }), recovered);
+    await delay(latencyMs + 500); // Outlast a second mock call, even if scheduled on the next tick.
+    async function confirm(device) {
+      await verifySnapshot(device, settled);
+      assert.deepEqual(await send(secondPath, device), recovered);
+    }
     await confirm(a);
     await confirm(b);
-    mark('RETRIED');
+    mark('INTERRUPTED');
     const page = await send('/events/replay?protocolVersion=1&roomId=' + room + '&after=0&limit=500', b);
     check(!page.hasMore && page.events.length >= 2);
     const ids = page.events.map(e => e.id);
@@ -146,6 +200,7 @@ export function stackClient(origin, ca) {
     return { confirm, record: { agency: b.session.id, epoch: b.session.epoch,
       revoked: a.session.deviceId, active: b.session.deviceId, room, thread, task: completed.id,
       sent: sent.id, result: completed.responseCommunicationId, run: before.runs[0].id,
+      interrupted: { task: started.id, run: run.id, sent: pending.id, message: partial.id, job: job.id },
       cursor: ids[0], last: ids.at(-1), delivered: ids.length - 1 } };
   }
   return { send, probe, exercise };

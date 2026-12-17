@@ -82,7 +82,7 @@ wait_client() {
     while ! test -f "$client/$1"; do
         kill -0 "$driver" 2>/dev/null || { wait "$driver" || true; echo "PQ-STACK-FAILED $1"; exit 1; }
         test $((SECONDS-begin)) -lt 600
-        sleep 1
+        sleep "${2:-1}"
     done
 }
 ready() {
@@ -97,7 +97,7 @@ ready() {
     [[ $main =~ ^[1-9][0-9]*$ ]]
     test "$(stat -c %U "/proc/$main")" = "$3"
     [[ $(ss -H -ltnp "sport = :$1") = *"pid=$main,"* ]]
-    test "$(systemctl show -p NRestarts --value "$2")" = 0
+    test "$(systemctl show -p NRestarts --value "$2")" = "${4:-0}"
     if test "$2" = polyloquy; then
         test "$(cat "$state/forum.sqlite.lock")" = "$main"
         test "$(stat -c '%U:%G:%a' "$state")" = polyloquy:polyloquy:700
@@ -139,6 +139,32 @@ wait_client restart
 systemctl restart polyloquy
 ready 4317 polyloquy polyloquy
 touch "$run/restarted"
+wait_client interrupt 0.05
+# Observe a committed partial reply as the state's Unix owner. The HTTPS
+# client cannot read the database or name a unit, process, or file to signal.
+runuser -u polyloquy -- python3 -I -S -B - <<'PY'
+import sqlite3
+import time
+
+db = sqlite3.connect("file:/var/lib/polyloquy/forum.sqlite?mode=ro", uri=True)
+db.execute("PRAGMA trusted_schema=OFF")
+deadline = time.monotonic() + 5
+while db.execute("""SELECT count(*) FROM messages
+    WHERE json_extract(data,'$.status')='streaming' AND length(json_extract(data,'$.content'))>0""").fetchone() != (1,):
+    if time.monotonic() >= deadline:
+        raise SystemExit("Missed streaming write")
+    time.sleep(0.005)
+db.close()
+PY
+systemctl kill --kill-whom=main --signal=KILL polyloquy.service
+echo PQ-STACK-KILLED
+begin=$SECONDS
+until test "$(systemctl show -p NRestarts --value polyloquy)" = 1 && systemctl is-active --quiet polyloquy; do
+    test $((SECONDS-begin)) -lt 90
+    sleep 1
+done
+ready 4317 polyloquy polyloquy 1
+touch "$run/recovered"
 wait_client outage
 stop_issuer
 echo PQ-STACK-ISSUER-OFFLINE

@@ -4,14 +4,35 @@ Use an offline, disposable test machine. This exercise provisions synthetic secr
 
 ## Check the client separately on Windows
 
-From the compiled checkout, use the same verified absolute nginx path as the [Windows loopback exercise](../../packaging/linux/README.md). The shared client exercises the proxy, server restart, explicit activation, retry, stream replay and revocation. The stop and restart in this check use a disposable child process. A synthetic issuer supplies two signed grants. The command checks the resulting SQLite rows and shuts down the issuer to require HTTP 401. It does not exercise Keycloak, MFA, the systemd unit or an installed client.
+From the compiled checkout, use the same verified absolute nginx path as the [Windows loopback exercise](../../packaging/linux/README.md). Two signed grants from the synthetic issuer exercise the proxy, task activation, both restarts, retries, replay, revocation and refusal during issuer outage. This is a process test. It uses a disposable working directory and runs the unmodified compiled server. Include `--audit` for a second SQLite reader and six negative controls. This requires Python with SQLite support.
 
 ```powershell
 node --max-old-space-size=72 --test scripts/linux-rehearsal/agency-launch.test.mjs
 if ($LASTEXITCODE) { throw 'Launch failure handling failed' }
-node --max-old-space-size=96 scripts/linux-rehearsal/check-stack-api.mjs $nginx
+node --max-old-space-size=96 scripts/linux-rehearsal/check-stack-api.mjs $nginx --audit
 if ($LASTEXITCODE) { throw 'Windows client checks failed' }
 ```
+
+### Windows with Keycloak and PostgreSQL
+
+Use the [stopped private identity fixture](../../docs/POSTGRES_IDENTITY_LAB.md#coordinated-postgresql-and-agency-recovery-rehearsal) with its detached hashes, directory access checks and the pinned Windows nginx executable. Build the server and use a dedicated PowerShell process. Keep ports 15432, 18181 and 18282 free. Clear inherited Node options and TLS overrides. This mode needs Python and the same vendor binaries as the recovery exercise. It does not launch the Flutter client.
+
+```powershell
+$os = Get-CimInstance Win32_OperatingSystem -Property FreeVirtualMemory,FreePhysicalMemory
+if ($os.FreeVirtualMemory -lt 1572864 -or $os.FreePhysicalMemory -lt 1048576 -or
+    (Get-Item -LiteralPath $lab).PSDrive.Free -lt 420MB) { throw 'Insufficient headroom' }
+$env:POLYLOQUY_TEST_NGINX = $nginx
+node --max-old-space-size=128 --v8-pool-size=1 scripts/verify-keycloak.mjs --postgres-https-stack (Join-Path $lab 'bootstrap.json')
+if ($LASTEXITCODE) { throw 'Check the protected report and confirm cleanup before retrying' }
+```
+
+Expect five successful checks, two issuer starts, two intentional stops, a zero realm count after cleanup and a stopped PostgreSQL cluster. The credential files and detailed report must stay local. The two logins use automated Keycloak forms. The server must accept the remaining grant after the issuer returns and refuse the revoked grant even after a refresh.
+
+### Interruption and evidence
+
+Both Windows modes and the guest run the same two tasks through nginx. The first finishes normally. A restart and repeated commands must return its original result. The second request uses the built-in streaming mock with a two-second latency and nonzero simulated prices in the disposable database. A separate reader waits for committed, nonempty partial output. The controller then stops only the test agency abruptly. Missing the streaming window fails the test. The Debian run requires one automatic systemd restart with a new PID. Windows replaces the owned child directly.
+
+Retrying the second send and activation must leave the partial reply interrupted with one attempt, one usage estimate equal to the original reservation, no outstanding reservation and no result communication. Both clients compare the saved work again after the mock delay. The replay length can vary with streaming writes. The audit compares exact IDs and stream contents for that run. Windows checks a consistent SQLite snapshot and rejects changes to invocation count, accounting, partial text, task state, replay history and the recorded usage event on six separate copies.
 
 ## Prepare a fresh run
 
@@ -53,7 +74,7 @@ Disk enumeration can change when an extra device is attached. The boot hook requ
 
 ## Check from Windows
 
-Wait for clean guest shutdown and emulator exit. Use the verified 7-Zip executable, full Git revision and SHA-256 of the candidate release. Each Keycloak start uses its own systemd unit and readiness log, including when reopening the original database after the outage. The verifier checks the shutdown, volume digest, staged Keycloak runtime, service PIDs, proxy port, two distinct form logins, retry sequence and the observed provider outage. It extracts only the agency database and sidecars from the stopped test volume into a temporary directory. Two SQLite readers check the result. The event log must agree with the device roles, replay interval, all eight successful command results and the local revocation. Expect one unauthenticated probe and four separate session denials after revocation, each with its own request ID.
+Wait for clean guest shutdown and emulator exit. Use the verified 7-Zip executable, full Git revision and SHA-256 of the candidate release. Check the service lifecycle and read only the stopped test volume. Two SQLite readers must agree on the original and interrupted tasks. The event log must match the device roles, the replay interval, all 13 successful commands, crash accounting and revocation. Expect one anonymous probe and four separate session refusals after revocation, each with its own request ID. Windows nginx adds a readiness probe. The synthetic issuer omits rotation and reconnection.
 
 ```powershell
 python -I -S -B "$tools/audit-stack.py" kcstage.log stack.log agency.raw $sevenZip `

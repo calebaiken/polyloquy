@@ -26,7 +26,8 @@ def markers(log, revision, package, volume):
         "LIVE-START pqoriginal", "LIVE-READY pqoriginal", "STACK-ENROLLED",
         "STACK-LISTEN polyloquy 4317", "STACK-LISTEN pqproxy 8443", "STACK-PROXY-CHECKED",
         "STACK-MFA-TWO", "STACK-PASSIVE", "STACK-WORK-COMPLETE", "STACK-LISTEN polyloquy 4317",
-        "STACK-RETRIED", "STACK-STREAM", "STACK-REVOKED", "STACK-ISSUER-OFFLINE", "STACK-FAIL-CLOSED",
+        "STACK-RETRIED", "STACK-IN-FLIGHT", "STACK-KILLED", "STACK-LISTEN polyloquy 4317",
+        "STACK-INTERRUPTED", "STACK-STREAM", "STACK-REVOKED", "STACK-ISSUER-OFFLINE", "STACK-FAIL-CLOSED",
         "LIVE-START pqoriginal", "LIVE-READY pqoriginal", "STACK-RESULT", "STACK-SQL 0|1|2|2",
         "STACK-COLD " + volume,
     ]
@@ -41,13 +42,66 @@ def markers(log, revision, package, volume):
             row, raw = row.split(" ", 1)
             receipt = json.loads(raw)
         require(row == "PQ-" + name, "Unexpected service lifecycle")
-    require(len(set(pids)) == 3, "Expected a new agency process")
+    require(len(set(pids)) == 4, "Expected two distinct agency replacements")
     return boot, starts, receipt
 
 
-def verify_database(path, record):
+def check_work(history, record):
+    # Reuse the original single-task verifier while accounting for every row
+    # of the second attempt separately. Do not silently filter extra runs.
+    first = dict(history)
+    for table in ("runs", "jobs", "usage", "agent_tasks"):
+        require(len(history[table]) == 2, "Unexpected number of " + table)
+        first[table] = history[table][:1]
+    sent, result, pending = history["communications"]
+    first["communications"] = [sent, result]
+    task, response = db["check_work"](first)
+    interrupted = record["interrupted"]
+    run, job, usage, second = (history[k][1] for k in ("runs", "jobs", "usage", "agent_tasks"))
+    require(run["id"] == interrupted["run"] != task["runId"]
+            and second["id"] == interrupted["task"] != task["id"]
+            and pending["id"] == interrupted["sent"] == second["communicationId"] != sent["id"]
+            and pending["kind"] == "work_request" and not second.get("responseCommunicationId")
+            and job["id"] == interrupted["job"] == usage["jobId"]
+            and all(row["runId"] == run["id"] for row in (second, job, usage))
+            and all(row["roomId"] == record["room"] and row["threadId"] == record["thread"]
+                    for row in (pending, second, run)), "Wrong interrupted task lineage")
+    require(len(history["deliveries"]) == 3 and not history["approvals"], "Unexpected delivery or approval")
+    delivery, = (d for d in history["deliveries"] if d["id"] == second["deliveryId"])
+    require(delivery["taskId"] == second["id"] and delivery["communicationId"] == pending["id"]
+            and delivery["agentId"] == second["agentId"] == task["agentId"]
+            and delivery["readBy"] == "activation", "Wrong interrupted delivery")
+    partial, = (m for m in history["messages"] if m.get("runId") == run["id"] and m["origin"] == "agent")
+    require(partial["id"] == interrupted["message"] == job["messageId"] and partial["content"]
+            and partial["jobId"] == job["id"] and second["resultMessageIds"] == [partial["id"]]
+            and partial["status"] == run["state"] == second["state"] == job["state"] == "interrupted",
+            "Missing partial reply or false completion")
+    require(run["invocations"] == job["attempts"] == job["accountedAttempt"] == 1
+            and usage["modelId"] == "mock-alpha" and usage["estimated"] is True
+            and run["reservedUsd"] == job["reservedUsd"] == 0
+            and run["spentUsd"] == usage["costUsd"] > 0, "Incorrect interrupted accounting")
+    return task, response, partial, usage
+
+
+def check_interruption(events, actions, partial, usage):
+    # The saved bytes must match the final positive stream update, and the
+    # estimate must match the reservation that was outstanding at that point.
+    updates = [(i, m) for i, m in events("message.updated") if m["id"] == partial["id"]]
+    streams = [(i, m) for i, m in updates if m["status"] == "streaming" and m["content"]]
+    require(streams and streams[-1][1]["content"] == partial["content"] and updates[-1][1] == partial
+            and all(m["status"] == "streaming" for _, m in updates[:-1]), "Broken stream recovery")
+    reservations = [(i, r) for i, r in events("run.updated") if r["id"] == usage["runId"] and r["reservedUsd"] > 0]
+    charges = [(i, u) for i, u in events("usage.recorded") if u["runId"] == usage["runId"]]
+    require(len(charges) == 1 and charges[0][1]["id"] == usage["id"] and reservations
+            and reservations[-1][1]["reservedUsd"] == charges[0][1]["costUsd"] == usage["costUsd"]
+            and actions[8][0] < reservations[-1][0] < streams[-1][0]
+            and actions[9][0] < streams[-1][0] < charges[0][0]
+            < updates[-1][0] < actions[10][0], "Interrupted accounting or retry out of order")
+
+
+def verify_database(path, record, *, fixture="guest"):
     identity, grants, history, resets = db["inspect_database"](path)
-    task, response = db["check_work"](history)
+    task, response, partial, usage = check_work(history, record)
     active, revoked = record["active"], record["revoked"]
     require(identity["id"] == record["agency"] and identity["epoch"] == record["epoch"] and resets == 0
             and len(grants) == 2 and set(grants) == {active, revoked}, "Wrong agency or device pair")
@@ -79,13 +133,17 @@ def verify_database(path, record):
         require(commands == [
             (revoked, "/api/rooms", 201), (revoked, "/api/rooms/:id/threads", 201),
             (revoked, "/api/rooms/:id/agents", 201), send, activate, send, activate,
+            (active, "/api/models/:id", 200), send, activate, send, activate,
             (active, "/api/devices/:id/revoke", 200)
         ] and actions[-2][0] < revocation_id < actions[-1][0], "Unexpected command sequence or revocation")
-        # One unauthenticated probe, then the original and rotated revoked token,
-        # the active device during the outage, and the revoked token after recovery.
+        check_interruption(events, actions, partial, usage)
+        # The Windows proxy makes an extra anonymous startup probe. Both real
+        # issuers require a rotated grant and recovery after an outage.
+        probes, after = {"guest": (1, 4), "keycloak": (2, 4), "synthetic": (2, 2)}[fixture]
         refused = events("security.auth_denied")
-        require(len(refused) == 5 and refused[0][0] < actions[0][0] and refused[1][0] > actions[-1][0]
-                and len({e["requestId"] for _, e in refused}) == 5
+        require(len(refused) == probes + after and refused[probes - 1][0] < actions[0][0]
+                and refused[probes][0] > actions[-1][0]
+                and len({e["requestId"] for _, e in refused}) == probes + after
                 and all((e["method"], e["route"]) == ("GET", "/api/session") for _, e in refused),
                 "Missing or misplaced authentication refusals")
     return len(ids) - 1
@@ -104,7 +162,7 @@ def verify(args):
         replayed = verify_database(Path(folder) / "forum.sqlite", record)
     require(digest(args.disk) == volume, "Volume changed during readback")
     return dict(revision=args.revision, packageSha256=args.package_sha256, volumeSha256=volume,
-                startupSeconds=starts, installations=2, invocations=1, replayedEvents=replayed,
+                startupSeconds=starts, installations=2, invocations=2, completed=1, interrupted=1, replayedEvents=replayed,
                 localRevocations=1, providerCleanup="pending")
 
 
