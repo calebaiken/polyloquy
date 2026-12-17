@@ -12,6 +12,16 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Concurrent Windows clients, 2026-12-17
+
+A delayed authorization previously let a discussion send, cancellation or creation reach the server after the owner left the original context. Three HTTP regressions reproduced the writes. Five delayed mailbox transport cases separately reproduced stale sends, activation, read and control requests, including activation after an agent edit. The shared client now checks the interactive scope before opening a request and before adding its body. [Write and retry contract](SYNC_CONTRACT.md#writes-conflicts-and-offline-behavior).
+
+The extended Windows rehearsal used separate registered Flutter processes with synthetic grants. A barrier after authentication held both version 1 profile edits until both had arrived. The server accepted one (200) and refused one (409). Both clients read the winner at version 2. The test then closed only the peer stream, withheld a snapshot with 503 and changed the profile on the writer. The peer retained its draft, recovered version 3 on its own reconnect timer and wrote version 4. The writer saw version 4 through its original live connection. The stopped database confirmed that the subsequent task used that exact agent, version and label.
+
+Both clients were absent at completion. One manual retry recovered the original receipt after a lost response. One job attempt, one usage row and one artifact remained. Revocation still denied only the writer after restart. This run used loopback, a synthetic issuer, Windows Credential Manager test slots and a deterministic mock. It leaves installed system-browser MFA, trusted private routing, physical iPhone and independent Linux acceptance open.
+
+The first isolated copy lacked Flutter's generated package graph. A subsequent run ended during loading. The next run passed 184 tests and failed one because the isolated server had not been compiled. After compiling the private server revision, all 185 passed. Logs and local receipts are under `docs/local/native-guard-1217/`. The mobile web work is separate and unpublished.
+
 ### Windows 0.1.19 and two protected clients, 2026-12-16
 
 The [Windows package](../packaging/windows/README.md#0119-windows-package-verification) pins client source `4811ebf` and build 20. The shared client persists an unconfirmed mock submission before sending it, keeps a newer draft separate, and requires an explicit retry with the original key. 175 Flutter tests and analysis passed. The first installed Inbox observation was inconclusive. The fresh retry and the upgrade from 0.1.18 passed enrollment entry and cancellation, Inbox navigation, clean process exit, uninstall and preservation of a foreign file. Independent reads of the MSI tables and embedded cabinet agreed twice on 18 file hashes, including the 15 portable ZIP entries and three additional runtime DLLs.

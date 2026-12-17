@@ -107,7 +107,9 @@ class AgencyModel extends ChangeNotifier {
   bool busy = false, connected = false, refreshing = false;
   int _generation = 0, _failures = 0;
   bool _disposed = false, _reloadAgain = false;
-  int _runReviewEpoch = 0;
+  // Invalidated on navigation, suspension, lost streams and failed reads,
+  // even when a subsequent refresh returns to the same discussion.
+  int _interactionEpoch = 0;
   Json? _runReviewSnapshot;
   String _selectedRunId = '';
   bool _runAcceptsApprovals = false, _interactiveSuspended = false;
@@ -279,7 +281,7 @@ class AgencyModel extends ChangeNotifier {
   }
 
   void _invalidateRunReview() {
-    _runReviewEpoch++;
+    _interactionEpoch++;
     _runReviewSnapshot = null;
     _runAcceptsApprovals = false;
     _pendingApprovals = const [];
@@ -806,7 +808,7 @@ class AgencyModel extends ChangeNotifier {
       return;
     }
     final generation = _generation;
-    final reviewEpoch = _runReviewEpoch;
+    var reviewEpoch = _interactionEpoch;
     refreshing = true;
     _changed();
     try {
@@ -852,6 +854,10 @@ class AgencyModel extends ChangeNotifier {
           // A successful directory read can also retire saved access. Commit
           // the pruning before publishing the new snapshot or enabling writes.
           final retirement = _commitDiscussionPrune(api, cache);
+          if (reviewEpoch == _interactionEpoch) {
+            _invalidateRunReview();
+            reviewEpoch = _interactionEpoch;
+          }
           connected = false;
           _changed();
           try {
@@ -873,7 +879,7 @@ class AgencyModel extends ChangeNotifier {
         ..remove('approvals')
         ..remove('artifacts');
       if (!_interactiveSuspended &&
-          reviewEpoch == _runReviewEpoch &&
+          reviewEpoch == _interactionEpoch &&
           threadId.isNotEmpty) {
         _runReviewSnapshot = next;
         _projectSelectedRun();
@@ -986,18 +992,41 @@ class AgencyModel extends ChangeNotifier {
   }
 
   Future<void> action(
-    Future<void> Function(AgencyApi api) work,
+    Future<void> Function(AgencyApi api, VoidCallback assertCurrent) work,
     String success,
   ) async {
     final api = _api;
-    if (api == null || busy || !connected) return;
+    if (api == null ||
+        busy ||
+        !connected ||
+        _interactiveSuspended ||
+        _disposed) {
+      return;
+    }
     final generation = _generation;
+    final epoch = _interactionEpoch;
+    final scope = draftScope;
+    void assertCurrent() {
+      if (_disposed ||
+          _interactiveSuspended ||
+          !connected ||
+          !identical(api, _api) ||
+          epoch != _interactionEpoch ||
+          generation != _generation ||
+          scope != draftScope) {
+        throw const AgencyException(
+          'Request was not sent. Review the current selection and try again.',
+        );
+      }
+    }
+
     busy = true;
     error = '';
     notice = '';
     _changed();
     try {
-      await work(api);
+      assertCurrent();
+      await work(api, assertCurrent);
       if (generation == _generation && !_disposed) {
         notice = success;
         await refresh();
@@ -1010,20 +1039,27 @@ class AgencyModel extends ChangeNotifier {
     }
   }
 
-  Future<void> createRoom(String name) => action((api) async {
-    await api.request('/api/rooms', method: 'POST', body: {'name': name});
+  Future<void> createRoom(String name) => action((api, assertCurrent) async {
+    await api.request(
+      '/api/rooms',
+      method: 'POST',
+      body: {'name': name},
+      assertRequestCurrent: assertCurrent,
+    );
   }, 'Workspace created.');
-  Future<void> createThread(String title) => action((api) async {
+  Future<void> createThread(String title) => action((api, assertCurrent) async {
     await api.request(
       '/api/rooms/$roomId/threads',
       method: 'POST',
+      assertRequestCurrent: assertCurrent,
       body: {'title': title},
     );
   }, 'Discussion created.');
-  Future<void> createAgent(String label) => action((api) async {
+  Future<void> createAgent(String label) => action((api, assertCurrent) async {
     await api.request(
       '/api/rooms/$roomId/agents',
       method: 'POST',
+      assertRequestCurrent: assertCurrent,
       body: {
         'modelId': 'mock-alpha',
         'label': label,
@@ -1084,8 +1120,11 @@ class AgencyModel extends ChangeNotifier {
       return AgentProfileSave.unavailable;
     }
     final generation = _generation;
+    final epoch = _interactionEpoch;
     bool inScope() =>
-        _agentProfileScope(binding, room) && generation == _generation;
+        _agentProfileScope(binding, room) &&
+        generation == _generation &&
+        epoch == _interactionEpoch;
 
     final current = _editableAgent(room, agentId)!;
     if (current['version'] != expectedVersion) {
@@ -1272,7 +1311,7 @@ class AgencyModel extends ChangeNotifier {
   }
 
   Future<void> _sendPending(String scope, PendingSubmission command) async {
-    await action((api) async {
+    await action((api, assertCurrent) async {
       if (api.namespace != command.origin) {
         throw const AgencyException(
           'Return to the original connection to retry this request.',
@@ -1311,6 +1350,12 @@ class AgencyModel extends ChangeNotifier {
           '/api/threads/${command.threadId}/runs',
           method: 'POST',
           body: command.body,
+          assertRequestCurrent: () {
+            assertCurrent();
+            if (!identical(_pending[scope], command)) {
+              throw const AgencyException('Request is no longer pending.');
+            }
+          },
         );
       } on AgencyException catch (cause) {
         // Only this explicit pre-admission conflict proves no run was created.
@@ -1354,12 +1399,13 @@ class AgencyModel extends ChangeNotifier {
     }, 'Run admitted. Work continues on the server when this app closes.');
   }
 
-  bool canControl(Json run) {
+  bool canControl(Json run) =>
+      connected && !_interactiveSuspended && !busy && _mockRun(run);
+
+  bool _mockRun(Json run) {
     final frozenModels = run['models'];
     final participants = run['participants'];
-    return connected &&
-        !busy &&
-        run['roomId'] == roomId &&
+    return run['roomId'] == roomId &&
         frozenModels is List &&
         frozenModels.isNotEmpty &&
         frozenModels.every(
@@ -1377,7 +1423,9 @@ class AgencyModel extends ChangeNotifier {
   }
 
   Future<void> control(String runId, String actionName) async {
-    final run = list('runs').where((item) => item['id'] == runId).firstOrNull;
+    Json? currentRun() =>
+        list('runs').where((item) => item['id'] == runId).singleOrNull;
+    final run = currentRun();
     if (run == null ||
         !canControl(run) ||
         !['pause', 'resume', 'cancel'].contains(actionName)) {
@@ -1385,11 +1433,23 @@ class AgencyModel extends ChangeNotifier {
       _changed();
       return;
     }
-    await action((api) async {
+    await action((api, assertCurrent) async {
       await api.request(
         '/api/runs/$runId/control',
         method: 'POST',
         body: {'action': actionName},
+        assertRequestCurrent: () {
+          assertCurrent();
+          final current = currentRun();
+          if (current == null ||
+              !_mockRun(current) ||
+              current['threadId'] != run['threadId'] ||
+              current['state'] != run['state']) {
+            throw const AgencyException(
+              'Run changed. Review its current status.',
+            );
+          }
+        },
       );
     }, 'Run $actionName requested.');
   }

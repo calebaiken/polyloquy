@@ -718,12 +718,14 @@ class _DelayedRunApi extends AgencyApi {
     String method = 'GET',
     Json? body,
     int? strictJsonBytes,
+    void Function()? assertRequestCurrent,
   }) async {
     final result = await super.request(
       path,
       method: method,
       body: body,
       strictJsonBytes: strictJsonBytes,
+      assertRequestCurrent: assertRequestCurrent,
     );
     received.complete();
     await release.future;
@@ -737,9 +739,10 @@ class _DelayedRunModel extends AgencyModel {
 
   @override
   Future<void> action(
-    Future<void> Function(AgencyApi api) work,
+    Future<void> Function(AgencyApi api, void Function() assertCurrent) work,
     String success,
-  ) => super.action((_) => work(delayed), success);
+  ) =>
+      super.action((_, assertCurrent) => work(delayed, assertCurrent), success);
 }
 
 class _RecordingAgency {

@@ -63,6 +63,10 @@ The new page is bounded by row count, not a strict serialized-byte budget. Event
 
 ## Writes, conflicts and offline behavior
 
+The shared client rechecks a command after waiting for authorization and again after opening the HTTP request, before writing the body. A return to the same discussion after a disconnect, suspension or navigation does not revive a pending write. A run control also checks the run's current state and mock participants. Inbox actions belong to the open mailbox and its current connection. Activation and task controls recheck the target agent and version. A new server event can still race an already transmitted action. The server remains responsible for final admission and state checks.
+
+If no receipt was confirmed, the owner can deliberately retry a discussion submission using its original key. The mailbox keeps a pending send in memory for the same connection. Opening the app or recovering connectivity sends neither command automatically. Creation and control operations have no automatic retry. Check authoritative state before repeating an operation whose result is uncertain.
+
 - Persist a command's idempotency key before transmission. An uncertain/lost response retries the **same key and payload**. Current run creation supports this and rejects key reuse with a different payload. Other mutations need explicit idempotency support before a general offline outbox can ship.
 - Agent edits already use `expectedVersion`; a409 preserves the draft and requires explicit reload/reconciliation. Device clocks cannot resolve conflicts by overwriting newer server state.
 - Offline reading uses a clearly stale, bounded local projection. Drafts remain local until the user sends them. Cache access needs a deliberate platform security/retention policy; model keys, access tokens and refresh tokens must not appear in general snapshot/draft storage.

@@ -808,6 +808,7 @@ class AgencyInbox extends ChangeNotifier {
       {'expectedAgentVersion': d._agentVersion},
       (r) => _matchesTask(r, d),
       'Work request activated.',
+      target: d,
     );
   }
 
@@ -829,15 +830,25 @@ class AgencyInbox extends ChangeNotifier {
       (r) =>
           _matchesTask(r, d) && r['id'] == task.id && r['runId'] == task.runId,
       'Task action confirmed.',
+      target: d,
     );
   }
+
+  bool _ownsWrite(AgencyApi api, int generation, Object operation) =>
+      !_disposed &&
+      identical(api, _api) &&
+      generation == _generation &&
+      identical(_writing, operation) &&
+      connected &&
+      _open;
 
   Future<void> _write(
     String route,
     Json body,
     bool Function(Json) accepts,
-    String success,
-  ) async {
+    String success, {
+    InboxDelivery? target,
+  }) async {
     final generation = _generation;
     final operation = Object();
     final api = _api!;
@@ -851,6 +862,12 @@ class AgencyInbox extends ChangeNotifier {
         method: 'POST',
         body: body,
         strictJsonBytes: api.authenticated ? 32768 : null,
+        assertRequestCurrent: () {
+          if (!_ownsWrite(api, generation, operation) ||
+              (target != null && !_mockAgent(target))) {
+            throw const AgencyException('Mailbox action is no longer current.');
+          }
+        },
       );
       if (generation != _generation) return;
       if (r is! Json || !accepts(r)) throw _invalid;
@@ -1001,17 +1018,13 @@ class AgencyInbox extends ChangeNotifier {
     final api = _api!;
     final operation = Object();
     final original = intent.forwardSource;
-    void assertForwardCurrent() {
-      if (_disposed ||
-          !identical(api, _api) ||
-          generation != _generation ||
-          !identical(_writing, operation) ||
+    void assertDeliveryCurrent() {
+      if (!_ownsWrite(api, generation, operation) ||
           !identical(_pending[scope], intent) ||
-          !connected ||
-          !_open ||
           !_canDeliverIntent(intent) ||
           (initialForward && !identical(forwardSource, original))) {
-        throw _forwardChanged;
+        if (original != null) throw _forwardChanged;
+        throw const AgencyException('Mailbox selection changed.');
       }
     }
 
@@ -1024,11 +1037,12 @@ class AgencyInbox extends ChangeNotifier {
               '/api/rooms/${scope.$1}/communications',
               method: 'POST',
               body: intent._payload,
+              assertRequestCurrent: assertDeliveryCurrent,
             )
           : await api.sendReviewedCommunication(
               scope.$1,
               intent._payload,
-              assertReviewCurrent: assertForwardCurrent,
+              assertReviewCurrent: assertDeliveryCurrent,
             );
       if (r is! Json ||
           !isAgencyUuid(r['id']) ||

@@ -110,6 +110,14 @@ function inspect(path, run, config, reply, exited, reopened) {
     assert.equal(answer.content, reply);
     assert.equal(artifact.content, reply);
     assert.ok(!JSON.stringify(messages).includes(config.draft));
+    if (config.live) {
+      const [profile] = rows('agents');
+      assert.equal(rows('agents').length, 1);
+      assert.deepEqual([profile.id, profile.version, profile.label], [config.agent, 4, 'Shared observer']);
+      const [participant] = result.participants;
+      assert.deepEqual([participant.agentId, participant.agentVersion, participant.label],
+        [profile.id, profile.version, profile.label]);
+    }
     const completed = Date.parse(result.updatedAt);
     assert.ok(exited < completed && completed < reopened);
     return {counts, exitToCompletionMs: completed - exited, completionToReopenMs: reopened - completed};
@@ -167,6 +175,97 @@ function launchAgency(config) {
   };
 }
 
+// Place a barrier after authentication. Both clients must submit version 1
+// before either request reaches the ordinary optimistic-concurrency check.
+function observeEdits(app) {
+  const streams = {writer: new Set(), peer: new Set()};
+  const attempts = [];
+  const results = [];
+  let peerHeader, writerHeader, disconnected = false, missed = 0;
+  const role = req => {
+    const auth = req.headers.authorization;
+    if (auth && auth === peerHeader) return 'peer';
+    if (auth && auth === writerHeader) return 'writer';
+  };
+  async function until(ready) {
+    const deadline = Date.now() + 12000;
+    while (!ready() && Date.now() < deadline) await delay(20);
+    assert.ok(ready());
+  }
+  app.server.prependListener('request', (request, response) => {
+    const who = role(request);
+    if (!who || !request.url.startsWith('/api/events?')) return;
+    streams[who].add(response);
+    response.once('close', () => streams[who].delete(response));
+  });
+  app.addHook('preHandler', async (req, reply) => {
+    const who = role(req);
+    if (!who) return;
+    if (disconnected && who === 'peer' && req.url.startsWith('/api/state?')) {
+      missed++;
+      return reply.code(503).send({error: 'Test outage'});
+    }
+    if (req.method !== 'PATCH') return;
+    attempts.push({who, url: req.url, version: req.body.expectedVersion});
+    if (req.body.expectedVersion === 1) await until(() => attempts.length >= 2);
+  });
+  app.addHook('onSend', async (req, reply, payload) => {
+    if (req.method === 'PATCH' && role(req)) results.push({who: role(req), status: reply.statusCode});
+    return payload;
+  });
+  const active = who => streams[who].size === 1 && [...streams[who]][0].headersSent;
+  return {
+    bind(first, second) {
+      writerHeader = 'Bearer ' + first;
+      peerHeader = 'Bearer ' + second;
+    },
+    async exercise(writer, reader, room, agent, store) {
+      await reader.expect('watching');
+      await writer.expect('watching');
+      step = 'two authenticated event streams';
+      await until(() => active('writer') && active('peer'));
+      writer.send({race: true});
+      reader.send({race: true});
+      step = 'two simultaneous edits';
+      await until(() => results.length === 2);
+      assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+      const winner = results.find(r => r.status === 200).who;
+      const label = winner === 'writer' ? 'Writer choice' : 'Peer choice';
+      for (const [client, who] of [[writer, 'writer'], [reader, 'peer']]) {
+        await client.expect(who === winner ? 'saved' : 'conflict');
+        client.send({winner: label});
+        await client.expect('same-version');
+      }
+      const current = () => store.require('agents', agent);
+      assert.deepEqual([current().version, current().label], [2, label]);
+      step = 'disconnect peer only';
+      assert.ok(active('peer') && active('writer'));
+      const uninterrupted = [...streams.writer][0];
+      disconnected = true;
+      [...streams.peer][0].destroy();
+      await reader.expect('disconnected');
+      await until(() => missed > 0);
+      writer.send({publish: true});
+      await writer.expect('edited');
+      assert.deepEqual([current().version, current().label], [3, 'While disconnected']);
+      disconnected = false;
+      await reader.expect('caught-up');
+      await until(() => active('peer'));
+      reader.send({publish: true});
+      await reader.expect('live');
+      await writer.expect('live');
+      assert.ok(streams.writer.has(uninterrupted) && !uninterrupted.destroyed);
+      assert.deepEqual([current().version, current().label], [4, 'Shared observer']);
+      assert.deepEqual(attempts.map(a => a.version), [1, 1, 2, 3]);
+      assert.deepEqual(attempts.map(a => a.who).slice(0, 2).sort(), ['peer','writer']);
+      assert.ok(attempts.every(a => a.url === '/api/rooms/' + room + '/agents/' + agent));
+      assert.deepEqual(results.slice(2), [{who:'writer', status:200}, {who:'peer', status:200}]);
+      return {winner, concurrentStatuses: [200,409], unavailableSnapshots: missed,
+        caughtUpVersion: 3, sharedVersion: 4, profileWrites: results.length, writerStreamPreserved: true};
+    },
+  };
+}
+
 async function exercise(fixture) {
   step = 'isolated enrollment';
   const { api } = fixture;
@@ -175,12 +274,13 @@ async function exercise(fixture) {
     lost = 0;
   const sessions = [],
     attempts = [];
-  let submission;
+  let submission, profilePath, concurrency;
+  const edits = restartAgency ? observeEdits(api.app) : null;
   // Observe incoming sockets before Fastify can reject a retired device.
   // In-process setup and the other device's revocation use inject(), not HTTP.
   api.app.server.prependListener('request', (request) => {
     if (request.method === 'GET') reads++;
-    else writes++;
+    else if (request.method !== 'PATCH' || request.url !== profilePath) writes++;
   });
   api.app.addHook('onSend', async (request, reply, payload) => {
     if (request.url === '/api/session') sessions.push(reply.statusCode);
@@ -220,7 +320,8 @@ async function exercise(fixture) {
   const create = async (title) => (await admin('/api/rooms/' + room + '/threads', { title })).id;
   const thread = await create('Original');
   const other = await create('Unrelated');
-  await admin('/api/rooms/' + room + '/agents', { label: 'Observer', modelId: 'mock-alpha' });
+  const agent = (await admin('/api/rooms/' + room + '/agents', { label: 'Observer', modelId: 'mock-alpha' })).id;
+  profilePath = '/api/rooms/' + room + '/agents/' + agent;
   const { credentialConfigured, ...metadata } = api.registry.get('mock-alpha');
   const update = await api.app.inject({
     method: 'PUT',
@@ -243,7 +344,7 @@ async function exercise(fixture) {
     },
     { testLoopback: true },
   );
-  const config = { setup, room, thread, other, prompt: 'Question ' + nonce(), draft: 'Unsent ' + nonce() };
+  const config = { setup, room, thread, other, agent, live: restartAgency, prompt: 'Question ' + nonce(), draft: 'Unsent ' + nonce() };
   const nextAccess = () => fixture.token({ azp: setup.clientId });
   const first = nonce(),
     rotated = nonce();
@@ -337,18 +438,22 @@ async function exercise(fixture) {
       await reader.expect('vacant');
       peerOwned = true;
       peerRefresh = nonce();
+      edits.bind(invite.newToken, peer.newToken);
       reader.send({ access: peer.newToken, next: peerRefresh });
+      writer.send({ access: invite.newToken, next: first });
+      concurrency = await edits.exercise(writer, reader, room, agent, api.store);
       await reader.expect('converged');
       await reader.finish();
       assert.equal(writer.proc.exitCode, null);
-      assert.deepEqual(sessions, [200]);
+      assert.deepEqual(sessions, [200, 200]);
       assert.equal(writes, 0);
       assert.equal(api.store.list('runs').length, 0);
       const peerSealed = readFileSync(join(peerCache, 'discussions.v1.gcm'));
       for (const value of [peerConfig.draft, peerRefresh, peer.newToken, pairing.clientId])
         assert.ok(!peerSealed.includes(value));
     }
-    writer.send({ access: invite.newToken, next: first });
+    if (restartAgency) writer.send({ submit: true });
+    else writer.send({ access: invite.newToken, next: first });
     await writer.expect('persisted');
     assert.deepEqual([writes, lost], [1, 1]);
     const [run] = api.store.list('runs');
@@ -488,6 +593,7 @@ async function exercise(fixture) {
       ...inspection,
       ...(restartAgency
         ? {
+            concurrency,
             agencyProcesses: servers,
             ownerReadbacks: 2,
             peerOffline,

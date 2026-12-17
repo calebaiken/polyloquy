@@ -29,6 +29,78 @@ Future<void> signal(String phase) async {
   await stdout.flush();
 }
 
+// No manual refresh during these waits. Only an event, a save's normal
+// readback, or the model's reconnect timer can advance this projection.
+Future<void> exerciseLiveEdits(
+  AgencyModel model,
+  bool peer,
+  String draft,
+) async {
+  final agent = model.mockAgents.values.single;
+  final api = model.agencyApi!;
+  check(agent.version == 1 && !model.hasPendingSubmission);
+  bool sees(int version, String label) {
+    final current = model.mockAgents[agent.id];
+    return model.connected &&
+        !model.refreshing &&
+        !model.busy &&
+        current?.version == version &&
+        current?.label == label;
+  }
+
+  Future<void> until(bool Function() matches) async {
+    final watch = Stopwatch()..start();
+    while (!matches()) {
+      check(watch.elapsed < const Duration(seconds: 15));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  Future<AgentProfileSave> edit(int version, String label) =>
+      model.saveAgentProfile(
+        binding: api,
+        room: model.roomId,
+        agentId: agent.id,
+        expectedVersion: version,
+        label: label,
+        role: 'Observer',
+        responsibilities: '',
+        context: '',
+        enabled: true,
+      );
+
+  await signal('watching');
+  check((await receive())['race'] == true);
+  final outcome = await edit(1, peer ? 'Peer choice' : 'Writer choice');
+  check(outcome == AgentProfileSave.saved || outcome == AgentProfileSave.stale);
+  await signal(outcome == AgentProfileSave.saved ? 'saved' : 'conflict');
+  final winner = (await receive())['winner'] as String;
+  await until(() => sees(2, winner));
+  await signal('same-version');
+  if (peer) {
+    await until(() => !model.connected);
+    check(
+      model.draft == draft &&
+          !model.canSubmit &&
+          !model.canEditAgent(api, model.roomId, agent.id),
+    );
+    await signal('disconnected');
+    await until(() => sees(3, 'While disconnected'));
+    check(model.draft == draft);
+    await signal('caught-up');
+    check((await receive())['publish'] == true);
+    check(await edit(3, 'Shared observer') == AgentProfileSave.saved);
+  } else {
+    check((await receive())['publish'] == true);
+    check(await edit(2, 'While disconnected') == AgentProfileSave.saved);
+    await signal('edited');
+  }
+  await until(() => sees(4, 'Shared observer'));
+  check(model.draft == (peer ? draft : '') && !model.hasPendingSubmission);
+  await signal('live');
+  if (!peer) check((await receive())['submit'] == true);
+}
+
 Future<void> expectDenied(Future<Object?> Function() work) async {
   try {
     await work();
@@ -226,6 +298,14 @@ Future<void> run() async {
         } else {
           check(model.draft == draft);
         }
+      }
+      if (config['live'] == true &&
+          (phase == 'write' || phase == 'peer-initial')) {
+        await exerciseLiveEdits(model, peer, draft);
+      }
+      if (config['live'] == true) {
+        final current = model.mockAgents.values.single;
+        check(current.version == 4 && current.label == 'Shared observer');
       }
       if (phase == 'write') {
         model.selectAgent(model.mockAgents.keys.single);

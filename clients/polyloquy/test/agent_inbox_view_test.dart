@@ -70,7 +70,9 @@ class _MailboxApi extends AgencyApi {
     String method = 'GET',
     Json? body,
     int? strictJsonBytes,
+    void Function()? assertRequestCurrent,
   }) async {
+    assertRequestCurrent?.call();
     final uri = Uri.parse(path);
     if (method == 'GET' && uri.path.endsWith('/communications')) {
       listRequests.add(uri);

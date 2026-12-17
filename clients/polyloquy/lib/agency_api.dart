@@ -221,11 +221,13 @@ class AgencyApi {
     String method = 'GET',
     Json? body,
     int? strictJsonBytes,
+    void Function()? assertRequestCurrent,
   }) => _request(
     path,
     method: method,
     body: body,
     strictJsonBytes: strictJsonBytes,
+    assertReviewCurrent: assertRequestCurrent,
   );
 
   Future<dynamic> updateAgentProfile(

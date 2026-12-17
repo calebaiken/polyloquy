@@ -15,6 +15,7 @@ const when = '2026-11-19T01:02:03.000Z';
 class _Api extends AgencyApi {
   _Api() : super('http://127.0.0.1:12345');
   final writes = <(String, Json)>[];
+  Future<void> Function(Json body)? beforeWrite;
   final reads = <Uri>[];
   FutureOr<dynamic> Function(Uri) getPage = (_) => page([]);
   FutureOr<dynamic> Function(String, Json) write = (_, _) =>
@@ -25,12 +26,15 @@ class _Api extends AgencyApi {
     String method = 'GET',
     Json? body,
     int? strictJsonBytes,
+    void Function()? assertRequestCurrent,
   }) async {
     if (method == 'GET') {
       final uri = Uri.parse(path);
       reads.add(uri);
       return getPage(uri);
     }
+    if (beforeWrite != null) await beforeWrite!(body!);
+    assertRequestCurrent?.call();
     writes.add((path, body!));
     return write(path, body);
   }
@@ -131,6 +135,66 @@ void main() {
     box.dispose();
     api.close();
   });
+
+  for (final action in ['send', 'activate', 'read', 'control', 'profile']) {
+    test(
+      'delayed mailbox $action checks the current view before writing',
+      () async {
+        final item = entry();
+        if (action == 'control') {
+          (item['deliveries'] as List).single['taskId'] = id(7);
+          item['tasks'] = [
+            {
+              'id': id(7),
+              'roomId': room,
+              'threadId': thread,
+              'runId': id(8),
+              'deliveryId': delivery,
+              'communicationId': message,
+              'agentId': agent,
+              'state': 'running',
+              'resultMessageIds': [],
+            },
+          ];
+        }
+        api.getPage = (_) => page([item]);
+        await box.open(agentId: agent);
+        final d = box.items.single.deliveries.single;
+        final started = Completer<void>();
+        final release = Completer<void>();
+        Object? key;
+        api.beforeWrite = (body) {
+          key = body['requestKey'];
+          started.complete();
+          return release.future;
+        };
+        final attempt = switch (action) {
+          'send' => box.send(body: 'Queued', kind: 'note', agentIds: [agent]),
+          'read' => box.markRead(d),
+          'control' => box.control(d.task!, 'cancel'),
+          _ => box.activate(d),
+        };
+        await started.future.timeout(const Duration(seconds: 5));
+        if (action == 'profile') {
+          _bind(box, api, version: 2);
+        } else {
+          box.closeMailbox();
+          await box.open(agentId: agent);
+        }
+        release.complete();
+        await attempt;
+        expect(api.writes, isEmpty);
+        if (action == 'send') {
+          expect(key, isNotNull);
+          expect(box.pending?.body, 'Queued');
+          api.beforeWrite = null;
+          api.write = (_, body) => receipt(body);
+          expect(await box.retrySend(), isTrue);
+          expect(api.writes.single.$2['requestKey'], key);
+        }
+      },
+    );
+  }
 
   test('passive reads, stale handles and version-bound activation', () async {
     api.getPage = (_) => page([entry()]);

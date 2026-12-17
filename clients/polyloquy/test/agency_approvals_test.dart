@@ -143,6 +143,83 @@ void main() {
     },
   );
 
+  for (final transition in ['reconnected', 'changed run']) {
+    test('delayed control stays retired after $transition', () async {
+      final fixture = await _ApprovalAgency.start();
+      addTearDown(fixture.close);
+      final model = fixture.model;
+      final entered = Completer<void>();
+      final release = Completer<AuthorizationStamp>();
+      fixture.authorization.nextAuthorization = () {
+        entered.complete();
+        return release.future;
+      };
+      final write = model.control(_run, 'cancel');
+      await entered.future.timeout(const Duration(seconds: 5));
+      if (transition == 'reconnected') {
+        fixture.eventOpened = Completer<void>();
+        await fixture.stream.close();
+        await fixture.eventOpened.future.timeout(const Duration(seconds: 6));
+      } else {
+        fixture.state = 'completed';
+        await model.refresh();
+      }
+      expect(model.connected, isTrue);
+      release.complete(fixture.authorization.stamp());
+      await write;
+      expect(fixture.commands, isEmpty);
+    });
+  }
+
+  for (final action in ['run', 'control', 'create']) {
+    test(
+      'a delayed $action cannot cross a lifecycle or discussion change',
+      () async {
+        final fixture = await _ApprovalAgency.start();
+        addTearDown(fixture.close);
+        final model = fixture.model;
+        model.selectAgent(_agent);
+        model.setDraft('First draft');
+        final entered = Completer<void>();
+        final release = Completer<AuthorizationStamp>();
+        fixture.authorization.nextAuthorization = () {
+          entered.complete();
+          return release.future;
+        };
+        final write = switch (action) {
+          'run' => model.submit(),
+          'control' => model.control(_run, 'cancel'),
+          _ => model.createThread('Another discussion'),
+        };
+        await entered.future.timeout(const Duration(seconds: 5));
+        if (action == 'control') {
+          await model.selectThread(_otherThread);
+          await model.selectThread(_thread);
+        } else {
+          model.suspendRunReview();
+        }
+        release.complete(fixture.authorization.stamp());
+        await write;
+        expect(fixture.commands, isEmpty);
+        await model.foreground();
+        expect(fixture.commands, isEmpty);
+        if (action == 'run') {
+          expect(model.canRetryPending, isTrue);
+          expect(model.pendingPrompt, 'First draft');
+          model.setDraft('A later draft');
+          await model.retryPending();
+          expect(model.hasPendingSubmission, isFalse);
+          expect(model.draft, 'A later draft');
+        } else if (action == 'control') {
+          await model.control(_run, 'cancel');
+        } else {
+          await model.createThread('Another discussion');
+        }
+        expect(fixture.commands, hasLength(1));
+      },
+    );
+  }
+
   test(
     'suspending review while authorization is pending prevents the POST',
     () async {
@@ -175,6 +252,8 @@ void main() {
   );
 }
 
+const _agent = '60000000-0000-4000-8000-000000000000';
+
 class _Authorization implements AgencyAuthorization {
   @override
   final AgencyPairing pairing;
@@ -206,6 +285,9 @@ class _ApprovalAgency {
   final approvals = [_toolRequest()];
   final artifacts = <Json>[];
   final decisions = <Json>[];
+  final commands = <String>[];
+  late HttpResponse stream;
+  String state = 'waiting_approval';
   Completer<void> eventOpened = Completer<void>();
   late final StreamSubscription<HttpRequest> requests;
   Future<void> Function(HttpResponse, Json)? decisionResponse;
@@ -249,6 +331,7 @@ class _ApprovalAgency {
       try {
         response.write(': quiet connection\n\n');
         await response.flush();
+        stream = response;
         if (!eventOpened.isCompleted) eventOpened.complete();
       } catch (_) {}
       return;
@@ -256,6 +339,31 @@ class _ApprovalAgency {
     response.headers.contentType = ContentType.json;
     if (request.method == 'POST') {
       final body = jsonDecode(await utf8.decoder.bind(request).join()) as Json;
+      if (!request.uri.path.startsWith('/api/approvals/')) {
+        commands.add(request.uri.path);
+        if (request.uri.path == '/api/threads/$_thread/runs') {
+          response.write(
+            jsonEncode({
+              'id': _run,
+              'roomId': _room,
+              'threadId': _thread,
+              'mode': body['mode'],
+              'requestKey': body['requestKey'],
+              'participants': [
+                {'agentId': _agent, 'agentVersion': 1, 'modelId': 'mock'},
+              ],
+              'models': [
+                {'id': 'mock', 'provider': 'mock'},
+              ],
+              'limits': body['limits'],
+            }),
+          );
+        } else {
+          response.write('{}');
+        }
+        await response.close();
+        return;
+      }
       decisions.add(body);
       final row = approvals.singleWhere(
         (item) => item['id'] == request.uri.pathSegments.last,
@@ -283,7 +391,13 @@ class _ApprovalAgency {
                 'id': _run,
                 'roomId': _room,
                 'threadId': _thread,
-                'state': 'waiting_approval',
+                'state': state,
+                'models': [
+                  {'id': 'mock', 'provider': 'mock'},
+                ],
+                'participants': [
+                  {'modelId': 'mock'},
+                ],
               },
               {
                 'id': _otherRun,
@@ -295,9 +409,22 @@ class _ApprovalAgency {
           ],
           'approvals': scoped ? approvals : [],
           'artifacts': scoped ? artifacts : [],
-          'agents': [],
+          'mockRunPreconditions': true,
+          'agents': [
+            if (scoped)
+              {
+                'id': _agent,
+                'label': 'Synthetic',
+                'roomId': _room,
+                'modelId': 'mock',
+                'version': 1,
+                'enabled': true,
+              },
+          ],
           'messages': [],
-          'models': [],
+          'models': [
+            {'id': 'mock', 'provider': 'mock', 'enabled': true},
+          ],
         }),
       );
     }

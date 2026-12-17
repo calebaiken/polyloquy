@@ -4,6 +4,10 @@ This roadmap continues the accepted foundation. It does not replace working prov
 
 Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub milestones [A](https://github.com/calebaiken/polyloquy/milestone/1), [B](https://github.com/calebaiken/polyloquy/milestone/2), [C](https://github.com/calebaiken/polyloquy/milestone/3), [D](https://github.com/calebaiken/polyloquy/milestone/4) and [E](https://github.com/calebaiken/polyloquy/milestone/5) hold the persistent project record. [A1](https://github.com/calebaiken/polyloquy/issues/1) is delivered; [A2](https://github.com/calebaiken/polyloquy/issues/2) remains separate. The authoritative BYO-VPS clarification brings **E0 shared-state/runtime proof** forward now, followed by E1 security/pairing review and E2 native-client spike. [B inbox activation](https://github.com/calebaiken/polyloquy/issues/3) remains the next runtime-domain increment and can advance independently of client packaging.
 
+## Shared client synchronization, 2026-12-17
+
+Two authenticated Windows Flutter test processes now compete to update one agent, recover from an interrupted event stream and use the same updated agent for one bounded task. [Verification and remaining gates](ALPHA_PROGRESS.md#concurrent-windows-clients-2026-12-17) include the distinction between synthetic sign-in, installed Windows checks and the required two-device run. Next, repeat these operations with a privately trusted HTTPS route, system-browser MFA and physical iPhone credentials. Keep the operational Linux and restore checks open.
+
 ## Private alpha checkpoint, 2026-12-16
 
 [Linux service verification](ALPHA_PROGRESS.md#linux-service-rehearsal-2026-12-16) passed on an isolated Debian guest with the packaged systemd unit. The installed server survived forced restart, rollback, re-upgrade and reboot. After encrypted restore the old grants were rejected. Seven readbacks and fourteen retries retained a single mock invocation. Use `1d5e437` or a verified successor for server tooling. Older commands could exit successfully through the `current` symlink without taking a backup.
