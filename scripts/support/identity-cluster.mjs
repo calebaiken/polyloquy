@@ -2,7 +2,8 @@
 // This launcher owns each Java child and supervises only this invocation's cluster.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
+import { setDefaultCACertificates } from 'node:tls';
 import { once } from 'node:events';
 import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readdirSync,
   realpathSync, statfsSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -96,8 +97,8 @@ export function recoveryCluster(root, credentials, report, check) {
         '-Djava.util.logging.manager=org.jboss.logmanager.LogManager', '-Dpicocli.disable.closures=true',
         '-cp', join(home, 'lib/quarkus-run.jar'), 'io.quarkus.bootstrap.runner.QuarkusEntryPoint',
         'start', '--optimized', '--http-enabled=false', '--http-host=' + host, '--https-port=18181',
-        '--hostname=https://127.0.0.1:18181', '--https-certificate-file=' + join(root,'issuer.crt'),
-        '--https-certificate-key-file=' + join(root,'issuer.key'), '--cache=local',
+        '--hostname=https://127.0.0.1:18181', '--https-certificate-file=' + join(folder,'issuer.crt'),
+        '--https-certificate-key-file=' + join(folder,'issuer.key'), '--cache=local',
       ], { windowsHide: true, cwd: folder, stdio: ['ignore', file, file], env: {
         ...env, KC_DB: 'postgres', KC_DB_URL: 'jdbc:postgresql://127.0.0.1:15432/' + database +
           '?ApplicationName=polyloquy-keycloak-lab&sslmode=disable', KC_DB_USERNAME: databaseUser, KC_DB_PASSWORD: password,
@@ -141,6 +142,21 @@ export function recoveryCluster(root, credentials, report, check) {
     }
     const disk = statfsSync(folder);
     check(disk.bavail * disk.bsize >= 420 * 1024 ** 2, 'Insufficient disk before fresh lab');
+    // The stopped fixture's one-day issuer certificate may already have expired.
+    // This CLI owns a new temporary issuer. Trust only its certificate before
+    // the first HTTPS request, without changing the Windows root store.
+    const cert = join(folder, 'issuer.crt'), key = join(folder, 'issuer.key');
+    const openssl = join(process.env.ProgramFiles, 'Git', 'mingw64', 'bin', 'openssl.exe');
+    check(!existsSync(cert) && !existsSync(key), 'Refusing to replace lab TLS material');
+    const result = spawnSync(openssl, ['req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days', '1',
+      '-subj', '/CN=Disposable identity lab', '-addext', 'subjectAltName=IP:127.0.0.1',
+      '-out', cert, '-keyout', key], { windowsHide: true, cwd: folder, stdio: 'ignore', timeout: 30000 });
+    check(result.status === 0, 'Disposable issuer certificate generation failed');
+    const pem = readFileSync(cert, 'utf8'), issued = new X509Certificate(pem);
+    check(issued.checkIP(host) === host && issued.validFromDate <= new Date() && issued.validToDate > new Date(),
+      'Invalid loopback issuer certificate');
+    setDefaultCACertificates([pem]);
+    log.issuerCertificateSha256 = digest(issued.raw);
     const init = spawnSync(executable('initdb'), ['-D', data, '--username=polyloquy_lab_admin', '--pwfile=' + pgAdmin,
       '--auth=scram-sha-256', '--encoding=UTF8', '--locale=C'], { env, windowsHide: true, timeout: 90000, stdio:'ignore' });
     check(init.status === 0, 'Fresh recovery cluster initialization failed');

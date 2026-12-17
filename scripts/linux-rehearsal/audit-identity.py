@@ -83,7 +83,8 @@ def read_archives(args, expected, saved, saved_sha, epoch, summary):
 def boot_id(log):
     boots = re.findall(r"^PQ-BEGIN ([a-f0-9-]{36})$", log, re.MULTILINE)
     require(len(boots) == log.count("PQ-BEGIN ") == 1 and log.count("PQ-END ") == 1
-            and not re.search(r"PQ-(?:[\w-]+-)?FAILED|Traceback \(most recent", log)
+            and not re.search(r"PQ-(?:[\w-]+-)?FAILED|Traceback \(most recent|Input/output error|"
+                              r"I/O error, dev vd[a-z]|EXT4-fs error|aborted journal", log, re.IGNORECASE)
             and log.find("reboot: Power down") > log.find("PQ-END 0\n") > log.index("PQ-BEGIN "),
             "Incomplete or failed guest")
     return boots[0]

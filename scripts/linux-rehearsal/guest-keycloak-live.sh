@@ -1,0 +1,190 @@
+#!/bin/bash
+# One fresh overlay of the offline Keycloak build. No keys or restored data come from the host.
+set -Eeuo pipefail
+test "$(cat /sys/class/dmi/id/product_serial)" = PQ-DISPOSABLE-1215
+test "$(ls /sys/class/net)" = lo
+test "$(id -u)" = 0
+test "$PWD" = /run/pqmedia
+test "$(findmnt -no FSTYPE /run)" = tmpfs
+test ! -e /etc/systemd/system/polyloquy.service
+test ! -e /var/lib/polyloquy/forum.sqlite
+test ! -e /var/lib/pqdr
+test ! -e /var/lib/pqlive
+test ! -e /opt/pqlive
+test ! -e /run/pqlive
+kc=/opt/pqkc/keycloak-26.8.2
+test -s "$kc/lib/quarkus/quarkus-application.dat"
+bin=/usr/lib/postgresql/18/bin
+data=/var/lib/pqlabpg/data
+test "$(cat "$data/PG_VERSION")" = 18
+test ! -e "$data/postmaster.pid"
+test -z "$(ss -H -ltn 'sport = :18181 or sport = :15432')"
+trap 'echo "PQ-LIVE-SHELL-FAILED line $LINENO status $?"' ERR
+read -r hash file < <(tail -1 pins.txt)
+revision=$(cut -d- -f3 <<<"$file" | cut -d. -f1)
+[[ $revision =~ ^[0-9a-f]{40}$ ]]
+release=/opt/polyloquy/releases/$revision
+# Verify every staged file against the archive on the read-only medium.
+python3 -I -S -B - "$release" "$file" <<'CHECK'
+from hashlib import file_digest
+from pathlib import Path
+import sys
+import tarfile
+root = Path(sys.argv[1])
+with tarfile.open(sys.argv[2], "r:gz") as archive:
+    for entry in archive:
+        target = root / entry.name
+        assert entry.isfile() and target.is_relative_to(root) and target.resolve(strict=True) == target
+        with target.open("rb") as source, archive.extractfile(entry) as reference:
+            assert file_digest(source, "sha256").digest() == file_digest(reference, "sha256").digest()
+CHECK
+echo "PQ-LIVE-PACKAGE $revision $hash"
+umask 022
+install -d /opt/pqlive/scripts/{support,linux-rehearsal}
+ln -s "$release/dist" /opt/pqlive/dist
+ln -s "$release/node_modules" /opt/pqlive/node_modules
+install -m 0644 keycloak-profile.mjs /opt/pqlive/scripts/
+install -m 0644 guest-keycloak.mjs /opt/pqlive/scripts/linux-rehearsal/
+install -m 0644 identity-forms.mjs identity-restore.mjs loopback-proxy.mjs /opt/pqlive/scripts/support/
+cd /opt/pqlive
+umask 077
+run=/run/pqlive
+install -d -m 0755 "$run"
+echo PQ-DISPOSABLE-1215 >"$run/guest"
+chmod 0444 "$run/guest"
+install -d -m 0700 -o polyloquy -g polyloquy /var/lib/pqlive "$run/operator"
+openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=127.0.0.1 \
+    -addext 'subjectAltName=IP:127.0.0.1' -keyout "$run/issuer.key" -out "$run/issuer.crt" 2>"$run/cert.log"
+chown pqkc:pqkc "$run/issuer.key"
+chmod 0444 "$run/issuer.crt"
+pg() { runuser -u pqlabpg -- "$bin/$1" "${@:2}"; }
+db_started=0
+unit=''
+stop_issuer() {
+    if test -n "$unit"; then
+        systemctl stop "$unit"
+        test -z "$(ss -H -ltn 'sport = :18181')"
+        unit=''
+    fi
+}
+stop_cluster() {
+    if test "$db_started" = 1; then
+        pg pg_ctl -D "$data" -t 90 -m fast -w stop
+        db_started=0
+    fi
+}
+trap 'stop_issuer; stop_cluster' EXIT
+pg pg_ctl -D "$data" -l /var/lib/pqlabpg/startup.log -t 90 -w start \
+    -o "-h 127.0.0.1 -k /var/lib/pqlabpg -p 15432 -c shared_buffers=16MB -c jit=off -c autovacuum=off"
+db_started=1
+check_port() {
+    local listeners
+    listeners=$(ss -H -ltn "sport = :$1")
+    test "$(wc -l <<<"$listeners")" = 1
+    [[ $listeners = *"127.0.0.1:$1 "* ]]
+}
+check_port 15432
+password=$(openssl rand -hex 32)
+admin=$(openssl rand -hex 32)
+pg psql -X -w -q -v ON_ERROR_STOP=1 -h /var/lib/pqlabpg -p 15432 postgres <<SQL
+CREATE ROLE pqidentity LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '$password';
+CREATE DATABASE pqoriginal TEMPLATE template0 OWNER pqidentity;
+CREATE DATABASE pqrecovery TEMPLATE template0 OWNER pqidentity;
+REVOKE CONNECT ON DATABASE pqoriginal, pqrecovery FROM PUBLIC;
+SQL
+for database in pqoriginal pqrecovery; do
+    printf '127.0.0.1:15432:%s:pqidentity:%s\n' "$database" "$password" >>"$run/operator/pgpass"
+done
+printf '{"username":"disposable","password":"%s"}\n' "$admin" >"$run/operator/bootstrap.json"
+chown polyloquy:polyloquy "$run/operator/"{bootstrap.json,pgpass}
+cat >"$run/provider.env" <<ENV
+JAVA_OPTS="-Xms32m -Xmx192m -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=32m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k -Djava.awt.headless=true -Djava.net.preferIPv4Stack=true"
+KC_DB=postgres
+KC_DB_USERNAME=pqidentity
+KC_DB_PASSWORD=$password
+KC_DB_POOL_INITIAL_SIZE=1
+KC_DB_POOL_MIN_SIZE=1
+KC_DB_POOL_MAX_SIZE=3
+ENV
+printf 'KC_BOOTSTRAP_ADMIN_USERNAME=disposable\nKC_BOOTSTRAP_ADMIN_PASSWORD=%s\n' "$admin" >"$run/bootstrap.env"
+unset password admin
+start_issuer() {
+    local db=$1 bootstrap=() begin=$SECONDS
+    test -z "$unit"
+    case "$db" in
+      pqoriginal) bootstrap=(-p "EnvironmentFile=$run/bootstrap.env") ;;
+      pqrecovery) test -e "$run/stopped" ;;
+      *) exit 1 ;;
+    esac
+    unit="pq-issuer-$db.service"
+    echo "PQ-LIVE-START $db"
+    systemd-run --quiet --unit="$unit" --service-type=exec --uid=pqkc --gid=pqkc \
+      -p "EnvironmentFile=$run/provider.env" "${bootstrap[@]}" \
+      -p "StandardOutput=append:$run/$db.log" -p StandardError=inherit \
+      -p NoNewPrivileges=true -p UMask=0077 -p TimeoutStopSec=120 \
+      -p "WorkingDirectory=$kc" \
+      --setenv="KC_DB_URL=jdbc:postgresql://127.0.0.1:15432/$db?ApplicationName=pqlive&sslmode=disable" \
+      "$kc/bin/kc.sh" start --optimized --http-enabled=false --http-host=127.0.0.1 --https-port=18181 \
+      --hostname=https://127.0.0.1:18181 --https-certificate-file="$run/issuer.crt" \
+      --https-certificate-key-file="$run/issuer.key" --cache=local
+    until grep -Fq 'Listening on: https://127.0.0.1:18181' "$run/$db.log"; do
+        if ! systemctl is-active --quiet "$unit" || (( SECONDS - begin > 1700 )); then
+            # Never copy provider messages, arguments or environment into the serial log.
+            grep -Eo '(org|java|io)\.[[:alnum:]_.]+(Error|Exception)' "$run/$db.log" | sort -u | head -8 || true
+            echo "PQ-LIVE-ISSUER-FAILED $db"
+            exit 1
+        fi
+        sleep 3
+    done
+    check_port 18181
+    echo "PQ-LIVE-READY $db $((SECONDS-begin))"
+    touch "$run/$db"
+    chmod 0444 "$run/$db"
+}
+
+start_issuer pqoriginal
+runuser -u polyloquy -- env -i HOME=/var/lib/pqlive PATH=/usr/bin:/bin LC_ALL=C.UTF-8 \
+    NODE_EXTRA_CA_CERTS="$run/issuer.crt" node --max-old-space-size=128 --v8-pool-size=1 \
+    scripts/linux-rehearsal/guest-keycloak.mjs &
+driver=$!
+await_signal() {
+    local begin=$SECONDS
+    while ! test -f "$run/operator/$1"; do
+        kill -0 "$driver" 2>/dev/null || { wait "$driver" || true; echo "PQ-LIVE-DRIVER-FAILED $1"; exit 1; }
+        test $((SECONDS-begin)) -lt 1500
+        sleep 2
+    done
+}
+await_signal stop
+stop_issuer
+echo PQ-LIVE-SOURCE-STOPPED
+touch "$run/stopped"
+await_signal restore
+start_issuer pqrecovery
+wait "$driver"
+stop_issuer
+# Separate peer-authenticated readback after all clients disconnect.
+for database in pqoriginal pqrecovery; do
+    result=$(pg psql -X -qAtw -v ON_ERROR_STOP=1 -h /var/lib/pqlabpg -p 15432 "$database" <<'SQL'
+SELECT
+  (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()),
+  (SELECT count(*) FROM public.realm WHERE name LIKE 'polyloquy-e1-%'),
+  (SELECT count(*) FROM public.credential WHERE type='otp'),
+  count(*) FILTER (WHERE c.enabled),
+  count(*) FILTER (WHERE NOT c.enabled),
+  (SELECT count(*) FROM public.offline_client_session s JOIN public.client k ON k.id=s.client_id
+     WHERE NOT k.enabled AND k.client_id LIKE 'polyloquy-device-%')
+FROM public.client c WHERE c.client_id LIKE 'polyloquy-device-%';
+SQL
+)
+    echo "PQ-LIVE-SQL $database $result"
+    if test "$database" = pqoriginal; then
+        test "$result" = '0|1|1|1|0|0'
+    else
+        test "$result" = '0|1|1|1|1|0'
+    fi
+done
+stop_cluster
+test ! -e "$data/postmaster.pid"
+test -z "$(ss -H -ltn 'sport = :18181 or sport = :15432')"
+echo PQ-LIVE-STOPPED

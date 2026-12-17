@@ -2,13 +2,15 @@
 
 Updated 2026-12-16 (America/New_York).
 
+[Live Keycloak recovery on Debian](ALPHA_PROGRESS.md#live-keycloak-recovery-2026-12-16) passed in a fresh isolated guest. Keycloak still recognized the copied session after restore. Polyloquy denied the revoked installation. Provider logout and client disablement were verified before a replacement client used the original MFA factor. The Windows recovery rerun passed with a fresh temporary certificate. The deployed agency, proxy and issuer still need a combined installed-client test.
+
 [Linux service verification](ALPHA_PROGRESS.md#linux-service-rehearsal-2026-12-16) passed on an isolated Debian guest with the packaged systemd unit. The installed server survived forced restart, rollback, re-upgrade and reboot. After encrypted restore the old grants were rejected. Seven readbacks and fourteen retries retained a single mock invocation. Use `1d5e437` or a verified successor for server tooling. Older commands could exit successfully through the `current` symlink without taking a backup.
 
 [Windows 0.1.18](../packaging/windows/README.md#0118-windows-package-verification) passed fresh installation, upgrade from 0.1.17 and uninstall. The installed client listed all 23 reports in a 6.63 MB discussion and returned to the identical saved reply without another model call. The MSI is unsigned.
 
 [Database recovery across Windows and Debian](ALPHA_PROGRESS.md#cross-os-identity-recovery-2026-12-16) preserved all 1,677 provider rows, nine application tables and the approved file through two restores. Both restores revoked the copied device grant. Two provider session records were also preserved. Keep the restored databases isolated until the old sessions and client registrations are retired.
 
-[Bounded discussion reads](ALPHA_PROGRESS.md#bounded-discussion-reads-2026-12-15) allow the 0.1.18 client to read complete native snapshots up to 16 MiB. Update the agency and proxy first. The [extracted server](ALPHA_PROGRESS.md#windows-0118-and-release-verification-2026-12-15) checked authorization for both parts with a synthetic issuer on Windows. Live Keycloak startup and credential retirement on Linux, system-browser login from installed clients, trusted private HTTPS and Windows/iPhone convergence remain open.
+[Bounded discussion reads](ALPHA_PROGRESS.md#bounded-discussion-reads-2026-12-15) allow the 0.1.18 client to read complete native snapshots up to 16 MiB. Update the agency and proxy first. The [extracted server](ALPHA_PROGRESS.md#windows-0118-and-release-verification-2026-12-15) checked authorization for both parts with a synthetic issuer on Windows. System-browser login from installed clients, trusted private HTTPS and Windows/iPhone convergence remain open.
 
 [Windows 0.1.17](../packaging/windows/README.md#0117-windows-package-verification) passed fresh installation and upgrade from 0.1.16. The installed client opened a discussion beside 23 archived reports and returned to the same reply with no additional invocation. The [sync change](ALPHA_PROGRESS.md#native-snapshots-for-large-workspaces-2026-12-15) requires the updated server for smaller responses. The MSI is unsigned.
 

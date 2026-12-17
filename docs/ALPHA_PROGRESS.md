@@ -12,6 +12,27 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Live Keycloak recovery, 2026-12-16
+
+**What passed.** In a fresh, offline Debian 13.8 guest, Keycloak 26.8.2 and PostgreSQL 18.7 recovered a synthetic MFA owner, a paired encrypted agency and an approved workspace write. The [opt-in procedure](../scripts/linux-rehearsal/KEYCLOAK.md) used the packaged server at `1d5e437`, OpenJDK 25.0.5, one virtual CPU and 768 MiB of guest RAM. The issuer had only a loopback HTTPS listener. Systemd supervised Keycloak. The driver exercised the compiled agency in process through its request handlers.
+
+| Check | Observed result |
+| --- | --- |
+| Startup | Fresh and recovered issuers reported ready in 40 and 15 seconds respectively. |
+| Backup and restore | A live capture was refused. A wrong digest, wrong archive type, wrong subject and populated destination were refused. A clean restore rotated the agency epoch. |
+| Copied credentials | The original access token still introspected as active. A rotated token from the copied session passed signature, owner, client, audience and MFA checks. Polyloquy refused the revoked installation with HTTP 401. |
+| Provider retirement | Logout removed the old client session. Refresh returned HTTP 400 with `invalid_grant`. Introspection reported inactive. Both admin readback and SQL showed the old registration disabled. |
+| Replacement | The original TOTP factor worked without a reset on a new client. Fresh access returned 200. The stale epoch and repeated approval returned 409. Repeated submission returned the existing run with no additional usage. |
+| Independent evidence | After both issuers disconnected, a separate database account verified one OTP credential, one enabled replacement and no sessions on the disabled client. The Windows reader matched the signed-in history across nine SQLite tables, two usage rows, both copies of the approved file, the epoch change, both grant states and the receipt and ciphertext digests. |
+
+**Failure retained.** In the first software-emulated run the guest reported a root disk write failure, an aborted ext4 journal and a failed shutdown script before the issuer became ready. The host recorded resource pressure and sleep transitions. The underlying cause was not established. The disposable emulator was stopped after the script failed. Both QCOW2 metadata checks passed, so disk image metadata alone would have missed this failure. The host audit now rejects these errors even if later markers indicate success. A fresh overlay of the clean staging disk ran with Windows Hypervisor Platform using the same live ISO. Six driver checks passed, PostgreSQL stopped and Debian powered down with an exit marker of zero.
+
+**Windows regression.** The [Windows test](POSTGRES_IDENTITY_LAB.md#coordinated-postgresql-and-agency-recovery-rehearsal) shares the form driver. The prior one-day certificate had expired. A new certificate confined to the test process let all nine checks pass in a fresh PostgreSQL 18.6 cluster. Independent inspection verified the archive and original file, and confirmed grant replacement. Both realms were removed, PostgreSQL stopped and the test listeners were absent. Ten Python checks and four JavaScript driver tests also passed.
+
+The independent host verifier rejected all 14 invalid cases. These included the failed guest, altered package and receipt digests, repeated boots, a still-enabled old client and mixed Windows and Debian databases.
+
+**Limits.** This separate live test never attached the cross-OS recovery disk. The service reboot test and the real issuer recovery ran separately. Verify the deployed agency, issuer, proxy and private client path together. Installed browser login, signed physical iPhone tests and convergence across devices remain open. Neither the ephemeral test keys nor the observed resource use establish production readiness. Detailed receipts stay local in `docs/local/linux-vm-1215/` and `../linux-vm-1215/`.
+
 ### Cross-OS identity recovery, 2026-12-16
 
 [Reproduction steps](../scripts/linux-rehearsal/IDENTITY.md) cover the original synthetic Windows recovery archive, pinned binaries, isolated guest and independent Windows readback. This was a database recovery exercise. Keycloak and the agency service stayed stopped throughout the transfer. Only PostgreSQL and the operator tools ran against the restored databases.

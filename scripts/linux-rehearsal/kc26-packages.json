@@ -1,0 +1,56 @@
+{
+  "ca-certificates-java.deb": {
+    "sha256": "176db8376cd024879056f81811fef78251600906bd74cc4a6eb18db7050433b8",
+    "size": 11608,
+    "url": "https://deb.debian.org/debian/pool/main/c/ca-certificates-java/ca-certificates-java_20240118_all.deb",
+    "version": "20240118"
+  },
+  "java-common.deb": {
+    "sha256": "4fcd0d8965fb339c941dfdc17cfe08a0239e0b95962bfc96fa5e871da5dc1e50",
+    "size": 6776,
+    "url": "https://deb.debian.org/debian/pool/main/j/java-common/java-common_0.76_all.deb",
+    "version": "0.76"
+  },
+  "keycloak.zip": {
+    "sha256": "321ffee62ec28fab18fe885d8cd62cc814edce72a35cd062dc81b504c1a406b3",
+    "size": 173780410,
+    "url": "https://github.com/keycloak/keycloak/releases/download/26.8.2/keycloak-26.8.2.zip",
+    "version": "26.8.2"
+  },
+  "libjpeg62-turbo.deb": {
+    "sha256": "5504299ad0e3c0a9ca9f962a68a650a040db52f9f416a109e74df48d55601d3f",
+    "size": 168152,
+    "url": "https://deb.debian.org/debian/pool/main/libj/libjpeg-turbo/libjpeg62-turbo_2.1.5-4_amd64.deb",
+    "version": "1:2.1.5-4"
+  },
+  "liblcms2-2.deb": {
+    "sha256": "32e53c2002ccea8c60c02779bea0ba49ac132fef702988a30d64af79b6617806",
+    "size": 160264,
+    "url": "https://deb.debian.org/debian/pool/main/l/lcms2/liblcms2-2_2.16-2+deb13u2_amd64.deb",
+    "version": "2.16-2+deb13u2"
+  },
+  "libnspr4.deb": {
+    "sha256": "87fc2039ee89cff2b8010fa9535706b1def40031acfc52bf12197dcb3cb7b064",
+    "size": 109800,
+    "url": "https://deb.debian.org/debian/pool/main/n/nspr/libnspr4_4.36-1_amd64.deb",
+    "version": "2:4.36-1"
+  },
+  "libnss3.deb": {
+    "sha256": "7059839165c39e734ff59c712fde83ef5ea01328872819dfbabd1c08e75f3116",
+    "size": 1392784,
+    "url": "https://deb.debian.org/debian/pool/main/n/nss/libnss3_3.110-1+deb13u5_amd64.deb",
+    "version": "2:3.110-1+deb13u5"
+  },
+  "libpcsclite1.deb": {
+    "sha256": "a8bc4725549060d1e696d358e32a3699d947d5381871553a290389830bebccbd",
+    "size": 55248,
+    "url": "https://deb.debian.org/debian/pool/main/p/pcsc-lite/libpcsclite1_2.3.3-1_amd64.deb",
+    "version": "2.3.3-1"
+  },
+  "openjdk-25-jre-headless.deb": {
+    "sha256": "39e85474c6c05d2345b6cf7fbb1d68f52b83053b0d58fd86fcc4dc849094783d",
+    "size": 53607568,
+    "url": "https://deb.debian.org/debian/pool/main/o/openjdk-25/openjdk-25-jre-headless_25.0.5+8-1~deb13u1_amd64.deb",
+    "version": "25.0.5+8-1~deb13u1"
+  }
+}

@@ -107,6 +107,8 @@ The Windows exercise used a stopped API and forced stops of owned Keycloak proce
 
 The [offline Linux database rehearsal](../scripts/linux-rehearsal/IDENTITY.md) restored that Windows archive into PostgreSQL 18.7 on Debian. A Linux capture then restored into a second database. The original installation stayed revoked after both epoch changes. The host also confirmed that two client session records remained in the provider database. **Keep restored services isolated.** Complete provider retirement and test earlier credentials before admitting traffic. This rehearsal left Keycloak stopped.
 
+In the [live Debian recovery test](../scripts/linux-rehearsal/KEYCLOAK.md), Keycloak allowed a real refresh from the restored session before logout. The recovered agency denied that installation. After logout, refresh failed and introspection returned inactive. The operator also disabled the original registration and verified its state before re-enrollment. This evidence comes from a separate synthetic realm. Repeat the retirement checks on the deployment being recovered.
+
 ## Rehearse with disposable data
 
 Run `node scripts/verify-restore-interruption.mjs` from a built checkout. The script captures a SQLite copy during a synthetic model response, just after another job's approval commits and before its file write. It invokes the guarded operator and starts the restored scheduler twice. It checks for one usage estimate, preserved partial text, no repeated write and zero new invocations across four resubmissions.

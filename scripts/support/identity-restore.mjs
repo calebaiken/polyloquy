@@ -17,16 +17,17 @@ const sha = path => createHash('sha256').update(readFileSync(path)).digest('hex'
 export async function verifyIdentityRestore(context) {
   const { cluster, issuer, realm, ownerId, clientId, clientInternalId, apiSecret, apiClientId,
     redirect, check, caseOf, admin, renewAdmin, authorization, exchange, refreshed, request, formPost } = context;
-  const { folder, sql } = cluster;
+  const { folder, sql, emulated = false } = cluster;
   const source = join(folder, 'agency'), target = join(folder, 'restored');
   const scratch = join(folder, 'scratch'), archive = join(folder, 'archive');
-  const key = join(folder, 'test.key'), cert = join(folder, 'test.crt');
+  const secrets = cluster.secrets ?? folder;
+  const key = join(secrets, 'test.key'), cert = join(secrets, 'test.crt');
   const input = join(folder, 'source.json'), output = join(folder, 'target.json');
   const config = { ...cluster.config, issuer, subject: ownerId };
   const rejected = () => join(folder, 'refused-' + randomUUID().slice(0, 8));
   function backup(expect, ...args) {
     const result = spawnSync(process.execPath, ['--max-old-space-size=128', 'dist/server/agency-backup.js', ...args],
-      { windowsHide: true, timeout: 90000, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+      { windowsHide: true, timeout: emulated ? 420000 : 90000, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
     check(result.status === (expect ? 0 : 1), 'Unexpected ' + args[0] + ' result' +
       (result.stderr?.startsWith('Identity database precondition') ? ' at PostgreSQL' : ''));
     if (expect) return JSON.parse(result.stdout);
@@ -45,7 +46,14 @@ export async function verifyIdentityRestore(context) {
       return reply.json();
     };
   }
+  check(/^[a-f0-9-]{36}$/.test(clientInternalId), 'Unexpected client identifier');
   const sessions = database => sql(database, "SELECT count(*) FROM public.offline_client_session WHERE client_id='" + clientInternalId + "';");
+  async function active(token) {
+    const reply = await request(issuer + '/protocol/openid-connect/token/introspect',
+      formPost({ client_id: apiClientId, client_secret: apiSecret, token }));
+    check(reply.status === 200 && typeof reply.json().active === 'boolean', 'Introspection unavailable');
+    return reply.json().active;
+  }
   const empty = () => sql(cluster.target, "SELECT count(*) FROM pg_tables WHERE schemaname='public';") === '0';
   let binding, first, room, thread, run, plan, before, state, workspacePath, capture, restore;
   const fileText = 'Deterministic approved mock result.';
@@ -60,6 +68,12 @@ export async function verifyIdentityRestore(context) {
     const response = await exchange(await authorization());
     check(response.status === 200, 'Original login refused');
     first = response.json();
+    if (emulated) {
+      // Warm the live issuer endpoints on the emulated CPU. The compiled
+      // API retains its own JWKS validation and introspection deadlines.
+      check((await request(issuer + '/protocol/openid-connect/certs')).status === 200 &&
+        await active(first.access_token), 'Original issuer readiness');
+    }
     const app = await appAt(source);
     try {
       const send = api(app, first.access_token, binding);
@@ -136,17 +150,48 @@ export async function verifyIdentityRestore(context) {
     await renewAdmin();
     const user = await admin('realms/' + realm + '/users/' + ownerId);
     check(user.id === ownerId && user.totp, 'Restored owner factor missing');
-    const introspection = await request(issuer + '/protocol/openid-connect/token/introspect',
-      formPost({ client_id: apiClientId, client_secret: apiSecret, token: first.access_token }));
-    check(introspection.status === 200 && introspection.json().active === true, 'Original access no longer active before retirement');
+    const copiedTokenActiveAtProvider = await active(first.access_token);
+    let session = first;
+    if (emulated) {
+      // Emulated recovery can outlast the 300-second access token. Require
+      // a real rotation from the restored session before testing local denial.
+      const rotated = await refreshed(first.refresh_token);
+      check(rotated.status === 200, 'Restored provider session unavailable');
+      session = rotated.json();
+      check(session.refresh_token && session.refresh_token !== first.refresh_token &&
+        session.access_token !== first.access_token && await active(session.access_token),
+        'Restored session failed rotation');
+      const keys = await request(issuer + '/protocol/openid-connect/certs');
+      check(keys.status === 200, 'Restored keys missing');
+      const { createLocalJWKSet, jwtVerify } = await import('jose');
+      const { payload, protectedHeader } = await jwtVerify(session.access_token, createLocalJWKSet(keys.json()),
+        { issuer, audience: apiClientId, algorithms: ['RS256'] });
+      check(protectedHeader.typ === 'JWT' && payload.typ === 'Bearer' && payload.azp === clientId &&
+        payload.sub === ownerId && payload.acr === '2' && payload.scope?.split(' ').includes('polyloquy:owner') &&
+        payload.exp - payload.iat === 300 && Number.isInteger(payload.auth_time) && payload.sid && payload.jti,
+        'Restored session identity mismatch');
+    } else check(copiedTokenActiveAtProvider, 'Original access no longer active before retirement');
     const app = await appAt(target);
-    try { await api(app, first.access_token, { ...binding, epoch: restore.epoch })('/session', undefined, 401); }
+    try { await api(app, session.access_token, { ...binding, epoch: restore.epoch })('/session', undefined, 401); }
     finally { await app.app.close(); }
     await admin('realms/' + realm + '/users/' + ownerId + '/logout', 'POST');
     await until(() => sessions(cluster.target) === '0', 'restored session invalidation');
-    const stale = await refreshed(first.refresh_token);
+    const stale = await refreshed(session.refresh_token);
     check(stale.status === 400 && stale.json().error === 'invalid_grant', 'Restored refresh remains usable');
-    return { copiedTokenActiveAtProvider: true, copiedGrant: 401, oldRefresh: stale.status, sessionsAfterLogout: 0 };
+    if (emulated) {
+      check(!await active(session.access_token), 'Provider still recognizes logged-out session');
+      const path = 'realms/' + realm + '/clients/' + clientInternalId;
+      const previous = await admin(path);
+      check(previous.id === clientInternalId && previous.clientId === clientId && previous.enabled === true,
+        'Original installation registration mismatch');
+      await admin(path, 'PUT', { enabled: false });
+      check((await admin(path)).enabled === false &&
+        sql(cluster.target, "SELECT enabled FROM public.client WHERE id='" + clientInternalId + "';") === 'f',
+        'Old installation still enabled');
+    }
+    return { copiedTokenActiveAtProvider, copiedGrant: 401, oldRefresh: stale.status, sessionsAfterLogout: 0,
+      ...(emulated ? { restoredRefreshRotated: true, verifiedRestoredClaims: true,
+        loggedOutAccessActive: false, previousClientEnabled: false } : {}) };
   });
   await caseOf('fresh installation and original MFA recover exact history without executing again', async () => {
     const fresh = 'polyloquy-device-' + randomUUID();

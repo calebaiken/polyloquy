@@ -2,7 +2,7 @@
 
 This exercise boots a disposable Debian machine, stages two specific releases, and runs the shipped systemd unit with synthetic identities. It creates users and services, switches releases, deliberately kills a test process, reboots and restores a database inside that guest. Never execute the guest scripts on an existing server. Do not reuse the test disk, issuer, keys, grants or network setup for a private agency.
 
-For coordinated recovery of SQLite, workspace files and a real synthetic Keycloak database, see the [cross-OS PostgreSQL rehearsal](IDENTITY.md). It needs the separate Windows recovery fixture.
+The [cross-OS PostgreSQL rehearsal](IDENTITY.md) checks a synthetic Windows snapshot on Debian with Keycloak stopped. The [live issuer rehearsal](KEYCLOAK.md) starts a separate Keycloak instance on a fresh disk and checks MFA and session retirement after a restore.
 
 ## Prepare the inputs
 
@@ -35,18 +35,22 @@ The read-only [NoCloud](https://docs.cloud-init.io/en/latest/reference/datasourc
 Set `$image`, `$kernel`, `$initrd`, `$partuuid` and `$firmware` for the verified image and emulator. Keep the disk chain in one directory. Use paths without commas. The test machine has no network card or interactive login console, so the guest command line omits the network-online wait, SSH service and serial login prompt. The Polyloquy unit and its security settings remain unchanged.
 
 ```powershell
-function Invoke-PolyloquyGuest([string]$disk, [string]$media, [string]$log, [int]$ram, [string[]]$fwInputs = @()) {
+function Invoke-PolyloquyGuest([string]$disk, [string]$media, [string]$log, [int]$ram, [string[]]$fwInputs = @(),
+                              [switch]$WindowsHypervisor) {
     if (Test-Path -LiteralPath $log) { throw 'Use a new serial log' }
     $cmdline = "root=PARTUUID=$partuuid ro console=ttyS0,115200 earlyprintk=ttyS0,115200 panic=15 " +
       "systemd.mask=systemd-networkd-wait-online.service systemd.mask=serial-getty@ttyS0.service " +
       "systemd.getty_auto=no systemd.mask=ssh.service systemd.mask=ssh.socket"
-    qemu-system-x86_64 -L $firmware -machine pc -accel 'tcg,thread=single,tb-size=64' `
-      -cpu 'qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16' -kernel $kernel -initrd $initrd `
+    $acceleration = @('-accel','tcg,thread=single,tb-size=64','-cpu','qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16')
+    if ($WindowsHypervisor) { $acceleration = @('-accel','whpx') }
+    qemu-system-x86_64 -L $firmware -machine pc @acceleration -kernel $kernel -initrd $initrd `
       -append $cmdline -m $ram -smp 1 -display none -vga none -nic none -monitor none `
       -parallel none -serial "file:$log" -smbios 'type=1,serial=PQ-DISPOSABLE-1215' `
       -drive "if=virtio,format=qcow2,file=$disk" `
       -drive "if=virtio,format=raw,readonly=on,file=$media" -device virtio-rng-pci @fwInputs
-    if ($LASTEXITCODE -or !(Select-String -LiteralPath $log -SimpleMatch 'PQ-END 0' -Quiet)) {
+    if ($LASTEXITCODE -or !(Select-String -LiteralPath $log -SimpleMatch 'PQ-END 0' -Quiet) -or
+        !(Select-String -LiteralPath $log -SimpleMatch 'reboot: Power down' -Quiet) -or
+        (Select-String -LiteralPath $log -Pattern 'PQ-.*FAILED|Input/output error|I/O error, dev vd|EXT4-fs error|aborted journal' -Quiet)) {
         throw 'Inspect the guest serial log'
     }
 }

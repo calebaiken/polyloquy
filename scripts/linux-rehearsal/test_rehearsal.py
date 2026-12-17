@@ -68,16 +68,39 @@ class RehearsalTest(unittest.TestCase):
                         self.assertEqual(sidecar.read_bytes(), b'pending')
                         sidecar.unlink()
 
-    def test_database_package_cannot_be_substituted(self):
+    def test_identity_packages_cannot_be_substituted(self):
+        for lock, index, ext in (("pg18-packages.json", "postgres.sha256", ".deb"),
+                                 ("kc26-packages.json", "keycloak.sha256", "")):
+            with self.subTest(lock=lock), TemporaryDirectory() as root:
+                pins = json.loads((HERE / lock).read_text(encoding="utf-8"))
+                name = next(iter(pins))
+                target = Path(root) / (name + ext)
+                with self.assertRaisesRegex(ValueError, "Unexpected package"):
+                    seed["pinned_packages"](target.parent, lock, index, ext)
+                target.write_bytes(bytes(pins[name]["size"]))
+                with self.assertRaisesRegex(ValueError, "Digest mismatch"):
+                    seed["pinned_packages"](target.parent, lock, index, ext)
+
+    def test_only_pinned_keycloak_files_enter_guest(self):
+        pins = json.loads((HERE / "kc26-packages.json").read_text(encoding="utf-8"))
+        archive, = (item for item in runpy.run_path(str(HERE.parent / "stage-windows-identity.py"))["PACKAGES"]
+                    if item[0] == "identity")
+        self.assertEqual((pins["keycloak.zip"]["size"], pins["keycloak.zip"]["url"],
+                          pins["keycloak.zip"]["sha256"]), archive[2:])
+        self.assertEqual(sum(key.endswith(".deb") for key in pins), 8)
         with TemporaryDirectory() as root:
-            pins = json.loads((HERE / "pg18-packages.json").read_text(encoding="utf-8"))
-            name = next(iter(pins))
-            target = Path(root) / (name + ".deb")
-            with self.assertRaisesRegex(ValueError, "Unexpected database package"):
-                seed["database_packages"](target.parent)
-            target.write_bytes(bytes(pins[name]["size"]))
-            with self.assertRaisesRegex(ValueError, "Digest mismatch"):
-                seed["database_packages"](target.parent)
+            directory = Path(root)
+            (directory / "private.key").touch()
+            (directory / "sample.zip").write_bytes(b"abc")
+            lock = directory / "input.json"
+            lock.write_text(json.dumps({"sample.zip": {"size": 3,
+                "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}), encoding="utf-8")
+            files = seed["pinned_packages"](directory, lock, "checksums")
+            self.assertEqual(set(files), {"sample.zip", "checksums"})
+            self.assertTrue(files["checksums"].endswith(b"  sample.zip\n"))
+            lock.write_text('{"../private.key": {}}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Unsafe package name"):
+                seed["pinned_packages"](directory, lock, "checksums")
 
     def test_provider_comparison_counts_duplicates_and_ignores_physical_order(self):
         heading = b"COPY public.client (id, display) FROM stdin;\n"
@@ -108,10 +131,65 @@ class RehearsalTest(unittest.TestCase):
         start = "PQ-BEGIN " + boot + "\n"
         end = "PQ-END 0\nreboot: Power down\n"
         self.assertEqual(identity["boot_id"](start + end), boot)
+        # An empty emulated floppy is unrelated to the guest's root disk.
+        self.assertEqual(identity["boot_id"](start + "I/O error, dev fd0, sector 0\n" + end), boot)
+        for error in ("I/O error, dev vda, sector 2962952", "Detected aborted journal",
+                      "EXT4-fs error (device vda1)", "/usr/bin/systemctl: Input/output error"):
+            with self.subTest(error=error), self.assertRaises(ValueError):
+                identity["boot_id"](start + error + "\n" + end)
         for invalid in (start, end, start + start + end, start + "PQ-END 1\n" + end,
                         start + "PQ-PG-FAILED\n" + end, end + start, start + "PQ-END 0\n"):
             with self.assertRaises(ValueError):
                 identity["boot_id"](invalid)
+
+    def test_provider_lifecycle_must_bind_both_starts_and_receipt_to_this_boot(self):
+        verify = runpy.run_path(str(HERE / "audit-keycloak.py"))["markers"]
+        revision, package, proof = "1" * 40, "2" * 64, "3" * 64
+        steps = [f"PQ-LIVE-PACKAGE {revision} {package}", "PQ-LIVE-START pqoriginal",
+                 "PQ-LIVE-READY pqoriginal 349", "PQ-LIVE-CHECK 1", "PQ-LIVE-PASS 1",
+                 "PQ-LIVE-CHECK 2", "PQ-LIVE-PASS 2", "PQ-LIVE-CHECK 3", "PQ-LIVE-SOURCE-STOPPED",
+                 "PQ-LIVE-PASS 3", "PQ-LIVE-CHECK 4", "PQ-LIVE-PASS 4", "PQ-LIVE-CHECK 5",
+                 "PQ-LIVE-START pqrecovery", "PQ-LIVE-READY pqrecovery 215", "PQ-LIVE-PASS 5",
+                 "PQ-LIVE-CHECK 6", "PQ-LIVE-PASS 6", "PQ-LIVE-VERIFIED " + proof,
+                 "PQ-LIVE-SQL pqoriginal 0|1|1|1|0|0", "PQ-LIVE-SQL pqrecovery 0|1|1|1|1|0",
+                 "PQ-LIVE-STOPPED", "PQ-END 0"]
+        log = "\n".join(steps)
+        self.assertEqual(verify(log, revision, package, proof), [349, 215])
+        for tampered in (log.replace(proof, "0" * 64), log.replace("1|1|1|1|0", "1|1|1|1|1"),
+                         log.replace(steps[8], ""), log.replace(steps[9], steps[9] + "\n" + steps[9]),
+                         log.replace(steps[15], "PQ-LIVE-FAILED"), log.replace(steps[14], steps[2])):
+            with self.assertRaises(ValueError):
+                verify(tampered, revision, package, proof)
+
+    def test_provider_receipt_needs_real_rotation_and_fresh_factor(self):
+        verify = runpy.run_path(str(HERE / "audit-keycloak.py"))["receipt"]
+        with TemporaryDirectory() as root:
+            archive = Path(root) / "test.cms"
+            archive.write_bytes(b"fixture")
+            retirement = dict(copiedTokenActiveAtProvider=False, copiedGrant=401, restoredRefreshRotated=True,
+                              verifiedRestoredClaims=True, oldRefresh=400, sessionsAfterLogout=0,
+                              loggedOutAccessActive=False, previousClientEnabled=False)
+            checks = [dict(observedVersion="26.8.2", accessSeconds=300, refreshReuse=0, registration=False),
+                      dict(usage=2, artifacts=1, approvedFile=True),
+                      dict(scratchEmpty=True, liveCaptureRefused=True, sha256=identity["digest"](archive), bytes=123),
+                      dict(restoredBytes=123, epochChanged=True, refused=4, sessionsBeforeRetirement=1), retirement,
+                      dict(originalTotpReused=True, replacementApi=200, staleEpoch=409, approvalReplay=409,
+                           exactHistory=True, exactFile=True, originalUsage=2, additionalUsage=0,
+                           sourceSessionPreserved=True)]
+            trace = [dict(stage=stage, callbackCode=stage == "after-otp", callbackError=False,
+                          fieldNames=[factor] if stage == "after-password" else [])
+                     for factor in ("totpSecret", "otp") for stage in ("authorization", "after-password", "after-otp")]
+            record = dict(checks=[dict(details=c) for c in checks], formTrace=trace)
+            self.assertIs(verify(record, archive), False)
+            for key in ("restoredRefreshRotated", "verifiedRestoredClaims", "loggedOutAccessActive",
+                        "previousClientEnabled"):
+                retirement[key] = not retirement[key]
+                with self.assertRaisesRegex(ValueError, "retirement"):
+                    verify(record, archive)
+                retirement[key] = not retirement[key]
+            trace[4]["fieldNames"] = ["totpSecret"]
+            with self.assertRaisesRegex(ValueError, "MFA"):
+                verify(record, archive)
 
     def test_guest_marker_alone_and_repeated_boot_ids_do_not_pass(self):
         with TemporaryDirectory() as root:

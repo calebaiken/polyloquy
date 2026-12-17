@@ -66,18 +66,20 @@ def npm_packages(cache, digests, output):
             bundle.addfile(member, BytesIO(data))
 
 
-def database_packages(root):
-    manifest = json.loads((HERE / "pg18-packages.json").read_text(encoding="utf-8"))
+def pinned_packages(root, lock, checksum, suffix=""):
+    manifest = json.loads((HERE / lock).read_text(encoding="utf-8"))
     files, digests = {}, []
     for package, pin in manifest.items():
-        name = package + ".deb"
+        name = package + suffix
+        if Path(name).name != name or name in ("", ".", "..", checksum):
+            raise ValueError("Unsafe package name")
         path = root / name
         if path.is_symlink() or not path.is_file() or path.stat().st_size != pin["size"]:
-            raise ValueError("Unexpected database package " + name)
+            raise ValueError("Unexpected package " + name)
         checked(path, pin["sha256"])
         digests.append(f'{pin["sha256"]}  {name}\n')
         files[name] = path
-    files["postgres.sha256"] = "".join(digests).encode("ascii")
+    files[checksum] = "".join(digests).encode("ascii")
     return files
 
 
@@ -108,15 +110,20 @@ def make(args):
         releases[path.name] = path
         print(json.dumps(record))
 
+    # Two emulated JVM starts and a full database restore can exceed the
+    # short single-service rehearsal. A new NoCloud instance installs this
+    # per-boot script on the clean build overlay. Product timeouts are unchanged.
+    instance = "iid-pq-live-keycloak" if args.kc_live else "iid-polyloquy-isolated-01"
+    hook = HOOK.replace("timeout 1400s", "timeout 6000s") if args.kc_live else HOOK
     cloud = {"disable_root": True, "write_files": [{
         "path": "/var/lib/cloud/scripts/per-boot/95-polyloquy",
-        "permissions": "0700", "content": HOOK,
+        "permissions": "0700", "content": hook,
     }]}
     with ExitStack() as stack:
         packages = stack.enter_context(tempfile.TemporaryFile())
         npm_packages(args.cache, locks, packages)
         files = {
-            "meta-data": b"instance-id: iid-polyloquy-isolated-01\nlocal-hostname: polyloquy-lab\n",
+            "meta-data": f"instance-id: {instance}\nlocal-hostname: polyloquy-lab\n".encode(),
             "user-data": ("#cloud-config\n" + json.dumps(cloud) + "\n").encode(),
             "network-config": b"version: 2\nethernets: {}\n",
             "run.sh": (HERE / "run.sh").read_bytes().replace(b"\r\n", b"\n"),
@@ -129,8 +136,16 @@ def make(args):
         if args.stage_only:
             check = HERE.parent / "verify-restore-interruption.mjs"
             files[check.name] = check.read_bytes().replace(b"\r\n", b"\n")
+        elif args.kc_live:
+            files["guest-exercise.sh"] = (HERE / "guest-keycloak-live.sh").read_bytes().replace(b"\r\n", b"\n")
+            for module in ("linux-rehearsal/guest-keycloak.mjs", "keycloak-profile.mjs",
+                           "support/identity-forms.mjs", "support/identity-restore.mjs", "support/loopback-proxy.mjs"):
+                files[Path(module).name] = (HERE.parent / module).read_bytes().replace(b"\r\n", b"\n")
+        elif args.kc_stage:
+            files.update(pinned_packages(args.kc_stage, "kc26-packages.json", "keycloak.sha256"))
+            files["guest-exercise.sh"] = (HERE / "guest-keycloak-stage.sh").read_bytes().replace(b"\r\n", b"\n")
         elif args.pg_stage:
-            files.update(database_packages(args.pg_stage))
+            files.update(pinned_packages(args.pg_stage, "pg18-packages.json", "postgres.sha256", ".deb"))
             files["guest-exercise.sh"] = (HERE / "guest-postgres.sh").read_bytes().replace(b"\r\n", b"\n")
         elif args.identity_only:
             files["guest-exercise.sh"] = (HERE / "guest-identity.sh").read_bytes().replace(b"\r\n", b"\n")
@@ -172,5 +187,7 @@ if __name__ == "__main__":
     mode.add_argument("--stage-only", action="store_true")
     mode.add_argument("--restart-only", action="store_true")
     mode.add_argument("--pg-stage", type=Path, metavar="DEB_DIRECTORY")
+    mode.add_argument("--kc-stage", type=Path, metavar="PACKAGE_DIRECTORY")
+    mode.add_argument("--kc-live", action="store_true")
     mode.add_argument("--identity-only", action="store_true")
     make(parser.parse_args())

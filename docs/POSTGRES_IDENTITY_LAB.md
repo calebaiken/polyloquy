@@ -91,7 +91,9 @@ Offline checks after building the server run with `python -I -S -B tests/windows
 
 ## Coordinated PostgreSQL and agency recovery rehearsal
 
-Use only the protected disposable Windows fixture from the preceding HTTPS procedure. This additional test requires that the original lab has finished, PostgreSQL stopped successfully and the temporary issuer certificate is still valid. It requires the compact runtime manifest, a verified optimized Keycloak build from this lab, and the compiled agency. Use a new lab if provenance or the private ACL is uncertain. The script never starts the prior cluster.
+Use only the protected disposable Windows fixture from the preceding HTTPS procedure. Require the original lab to have finished, PostgreSQL to have stopped successfully and the pinned runtime and optimized build to be intact. Use a new lab if provenance or the private ACL is uncertain. This exercise uses the compiled agency and a new cluster. It never starts the prior cluster.
+
+The original one-day issuer certificate may have expired. The recovery command generates a fresh certificate and key for `127.0.0.1` in its new private directory. On the project's pinned Node 24.17.0 it uses [thread-local TLS trust](https://nodejs.org/api/tls.html#tlssetdefaultcacertificatescerts) before opening any HTTPS connections. It records the SHA-256 fingerprint of the certificate in DER form. The Windows trust store and original files are unchanged. This applies only to the recovery CLI. Other HTTPS lab modes still require the original live issuer and its certificate.
 
 The generated Quarkus files change during the first Keycloak build. Immediately after the trusted original run, measure those four generated files and keep their digest separately. All other runtime files are checked against the detached compact inventory. A local measurement alone cannot establish vendor authenticity. Use an independently retained build digest on subsequent runs.
 
@@ -105,14 +107,14 @@ Confirm that the private directory still has only the original user and SYSTEM w
 
 ```powershell
 $env:POLYLOQUY_KEYCLOAK_BUILD_SHA256 = '<separately retained generated build digest>'
-$env:NODE_EXTRA_CA_CERTS = Join-Path $lab 'issuer.crt'
+if ($env:NODE_EXTRA_CA_CERTS -or $env:NODE_TLS_REJECT_UNAUTHORIZED) { throw 'Use a clean lab shell' }
 $os = Get-CimInstance Win32_OperatingSystem -Property FreeVirtualMemory,FreePhysicalMemory
 if ($os.FreeVirtualMemory -lt 1572864 -or $os.FreePhysicalMemory -lt 1048576) { throw 'Insufficient headroom' }
 node --max-old-space-size=128 --v8-pool-size=1 scripts/verify-keycloak.mjs --postgres-https-recovery (Join-Path $lab 'bootstrap.json')
 if ($LASTEXITCODE) { throw 'Review the private cluster and redacted report before retrying' }
 ```
 
-The launcher uses only the fixture's synthetic credentials and temporary TLS material. It creates a separate private `dr-*` directory, a fresh cluster with two databases, a temporary backup recipient and a paired archive. Generated test keys remain with the lab and provide no offline custody assurance. The active issuer moves from source to restored database and back for fixture cleanup. Each transition forcibly stops the owned Java child. Check the HTTP and SQL realm removal results, PostgreSQL fast stop 0 and final status 3, and confirm no remaining owned processes or listeners. The [operator procedure](ENCRYPTED_AGENCY_BACKUP.md#recover-the-agency-and-its-identity-database-together) describes required manual isolation and retirement work. No external ingress, real administrator account or production service is needed.
+The launcher uses only the fixture's synthetic credentials. It creates a separate private `dr-*` directory, a fresh cluster with two databases, a new one-day test issuer certificate, a temporary backup recipient and a paired archive. Generated test keys remain with the lab and provide no offline custody assurance. The active issuer moves from source to restored database and back for fixture cleanup. Each transition forcibly stops the owned Java child. Check the HTTP and SQL realm removal results, PostgreSQL fast stop 0 and final status 3, and confirm no remaining owned processes or listeners. The [operator procedure](ENCRYPTED_AGENCY_BACKUP.md#recover-the-agency-and-its-identity-database-together) describes required manual isolation and retirement work. No external ingress, real administrator account or production service is needed.
 
 Run the independent Windows verifier against the original, trusted, small test fixture after shutdown. Retain the archive digest from the capture step separately. The verifier reads the CMS payload into memory, checks the PostgreSQL table inventory with the pinned `pg_restore`, and compares agency tables, device grants, epoch and approved file bytes without activating either service. It refuses larger files and is specific to this synthetic test.
 
