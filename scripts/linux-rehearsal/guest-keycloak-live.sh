@@ -123,11 +123,46 @@ stop_cluster() {
     if test "$db_started" = 1; then
         pg pg_ctl -D "$data" -t 90 -m fast -w stop
         db_started=0
+        if test -n "$observer"; then systemctl stop pqpostgres; fi
     fi
 }
 trap 'stop_issuer; stop_cluster' EXIT
-pg pg_ctl -D "$data" -l /var/lib/pqlabpg/startup.log -t 90 -w start \
-    -o "-h 127.0.0.1 -k /var/lib/pqlabpg -p 15432 -c shared_buffers=16MB -c jit=off -c autovacuum=off"
+observer=''
+issuer_limits=()
+proxy_limits=()
+finish_observation() {
+    if test -n "$observer"; then
+        touch "$run/end-observation"
+        wait "$observer"
+        test -s "$run/resources.jsonl"
+        test ! -L "$1/resources.jsonl" && test ! -e "$1/resources.jsonl"
+        (set -C; cat "$run/resources.jsonl" >"$1/resources.jsonl")
+        echo "PQ-RESOURCES $(sha256sum "$run/resources.jsonl" | cut -d' ' -f1)"
+    fi
+}
+postgres_options="-h 127.0.0.1 -k /var/lib/pqlabpg -p 15432 -c shared_buffers=16MB -c jit=off -c autovacuum=off"
+if test -f /run/pqmedia/guest-resources.py; then
+    # Isolate the database in its own slice of system.slice. pg_ctl still
+    # performs its normal synchronous startup and fast shutdown.
+    test "$resume" = 0
+    python3 -I -S -B /run/pqmedia/guest-resources.py &
+    observer=$!
+    begin=$SECONDS
+    until test -e "$run/observing"; do
+        kill -0 "$observer"
+        test $((SECONDS-begin)) -lt 15
+        sleep 0.1
+    done
+    install -d /run/systemd/system/polyloquy.service.d
+    printf '%s\n' '[Service]' MemoryMax=224M TasksMax=64 CPUQuota=90% >/run/systemd/system/polyloquy.service.d/lab.conf
+    issuer_limits=(-p MemoryMax=512M -p TasksMax=128 -p CPUQuota=100%)
+    proxy_limits=(-p MemoryMax=48M -p TasksMax=16 -p CPUQuota=100%)
+    systemd-run --quiet --unit=pqpostgres --uid=pqlabpg --gid=pqlabpg \
+        --service-type=oneshot -p RemainAfterExit=yes -p MemoryMax=128M -p TasksMax=64 -p CPUQuota=100% \
+        "$bin/pg_ctl" -D "$data" -l /var/lib/pqlabpg/startup.log -t 90 -w start -o "$postgres_options"
+else
+    pg pg_ctl -D "$data" -l /var/lib/pqlabpg/startup.log -t 90 -w start -o "$postgres_options"
+fi
 db_started=1
 check_port() {
     local listeners
@@ -181,7 +216,7 @@ start_issuer() {
     test ! -e "$logfile"
     echo "PQ-LIVE-START $db"
     systemd-run --quiet --unit="$unit" --service-type=exec --uid=pqkc --gid=pqkc \
-      -p "EnvironmentFile=$run/provider.env" "${bootstrap[@]}" \
+      "${issuer_limits[@]}" -p "EnvironmentFile=$run/provider.env" "${bootstrap[@]}" \
       -p "StandardOutput=append:$logfile" -p StandardError=inherit \
       -p NoNewPrivileges=true -p UMask=0077 -p TimeoutStopSec=120 \
       -p "WorkingDirectory=$kc" \
@@ -339,6 +374,7 @@ test ! -e "$data/postmaster.pid"
 test -z "$(ss -H -ltn 'sport = :18181 or sport = :15432')"
 echo PQ-LIVE-STOPPED
 if test -n "${recovery_disk:-}"; then
+    finish_observation /var/lib/pqlive
     sync
     umount /var/lib/pqlive
     if test -f /run/pqmedia/rotate-secret.py; then

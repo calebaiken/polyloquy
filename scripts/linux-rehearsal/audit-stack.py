@@ -15,7 +15,10 @@ kc = runpy.run_path(str(HERE / "audit-keycloak.py"))
 db, require, digest = (kc[key] for key in ("db", "require", "digest"))
 
 
-def markers(log, revision, package, volume, *, reboot=False):
+def markers(log, revision, package, volume, *, reboot=False, measured=False):
+    require(not (reboot and measured) and measured == ("PQ-RESOURCES" in log)
+            and measured == ("PQ-UNATTENDED" in log) and measured == ("PQ-EXIT-SIGNAL-" in log),
+            "Wrong stack resource profile")
     if reboot:
         starts = list(re.finditer(r"^PQ-BEGIN ", log, re.MULTILINE))
         require(len(starts) == 2, "Expected a full reboot")
@@ -44,7 +47,9 @@ def markers(log, revision, package, volume, *, reboot=False):
         "STACK-COLD " + (cold if reboot else volume),
     ]
     if not reboot:
-        starts, receipt = lifecycle(log, expected, 4)
+        if measured:
+            expected.insert(expected.index("STACK-WORK-COMPLETE"), "STACK-LISTEN pqproxy 8443")
+        starts, receipt = lifecycle(log, expected, 5 if measured else 4)
     else:
         expected.insert(expected.index("STACK-RESULT"), "STACK-HISTORY " + history)
         starts, receipt = lifecycle(first, expected, 4)
@@ -140,7 +145,35 @@ def check_interruption(events, actions, partial, usage):
             < updates[-1][0] < actions[10][0], "Interrupted accounting or retry out of order")
 
 
-def verify_database(path, record, *, fixture="guest"):
+def unattended_interval(log):
+    (row,) = re.findall(r"^PQ-UNATTENDED.*$", log, re.M)
+    values = re.fullmatch(r"PQ-UNATTENDED (\d+) (\d+) (\d+)", row)
+    require(values and log.index("PQ-STACK-PASSIVE") < log.index(row)
+            < log.rindex("PQ-STACK-LISTEN pqproxy ") < log.index("PQ-STACK-WORK-COMPLETE")
+            and log.count("PQ-EXIT-SIGNAL-") == 1 and log.index("PQ-STACK-IN-FLIGHT") <
+            log.index("\nPQ-EXIT-SIGNAL-9\n") < log.index("PQ-STACK-KILLED"), "Wrong outage or exit evidence")
+    return tuple(map(int, values.groups()))
+
+
+def check_unattended(events, actions, task, result, usage, interval, conn):
+    first, last, elapsed = interval
+    state = [(i, t) for i, t in events("task.updated") if t["id"] == task["id"]]
+    initial = [(i, t) for i, t in state if i <= first]
+    (charge, stored), = [(i, u) for i, u in events("usage.recorded") if u["runId"] == task["runId"]]
+    (reply, response), = [(i, r) for i, r in events("communication.created") if r["id"] == result["id"]]
+    # Usage events carry the room in the envelope. The persisted row includes it in data.
+    envelope = conn.execute("SELECT room_id,run_id FROM events WHERE id=?", (charge,)).fetchone()
+    between = conn.execute("SELECT count(*) FROM events WHERE id>? AND id<=? AND type LIKE 'security.%'",
+                           (first, last)).fetchone()
+    require(envelope == (task["roomId"], task["runId"]) and "roomId" not in stored
+            and dict(stored, roomId=task["roomId"]) == usage and response == result, "Wrong offline result or usage")
+    require(0 < elapsed < 30000 and initial and initial[-1][1]["state"] == "running"
+            and initial[-1][1]["runId"] == task["runId"] and state[-1] == (last, task)
+            and actions[5][0] <= first < charge < reply < last < actions[6][0]
+            and between == (0,), "Task did not finish during HTTPS outage")
+
+
+def verify_database(path, record, *, fixture="guest", interval=None):
     identity, grants, history, resets = db["inspect_database"](path)
     task, response, partial, usage = check_work(history, record)
     active, revoked = record["active"], record["revoked"]
@@ -171,12 +204,15 @@ def verify_database(path, record, *, fixture="guest"):
         commands = [(e["deviceId"], e["route"], e["statusCode"]) for _, e in actions]
         send = (revoked, "/api/rooms/:roomId/communications", 201)
         activate = (active, "/api/rooms/:roomId/deliveries/:id/activate", 200)
+        model = (active, "/api/models/:id", 200)
+        setup = [send, model, activate, send, activate] if interval else [send, activate, send, activate, model]
         require(commands == [
             (revoked, "/api/rooms", 201), (revoked, "/api/rooms/:id/threads", 201),
-            (revoked, "/api/rooms/:id/agents", 201), send, activate, send, activate,
-            (active, "/api/models/:id", 200), send, activate, send, activate,
+            (revoked, "/api/rooms/:id/agents", 201), *setup, send, activate, send, activate,
             (active, "/api/devices/:id/revoke", 200)
         ] and actions[-2][0] < revocation_id < actions[-1][0], "Unexpected command sequence or revocation")
+        if interval:
+            check_unattended(events, actions, task, response, history["usage"][0], interval, conn)
         check_interruption(events, actions, partial, usage)
         # The Windows proxy makes an extra anonymous startup probe. Both real
         # issuers require a rotated grant and recovery after an outage.
@@ -236,23 +272,33 @@ def check_retries(source, record, node):
 def verify(args):
     require(args.disk.stat().st_size == 64 * 1024 ** 2 and not args.disk.is_symlink(), "Wrong disk")
     volume = digest(args.disk)
-    boot, starts, record = markers(kc["text"](args.serial), args.revision, args.package_sha256,
-                                   volume, reboot=args.reboot)
+    log = kc["text"](args.serial)
+    boot, starts, record = markers(log, args.revision, args.package_sha256, volume,
+                                   reboot=args.reboot, measured=args.measure_resources)
     boots = boot if args.reboot else (boot,)
     require(kc["check_stage"](args.stage) not in boots, "Repeated boot")
     with TemporaryDirectory() as folder:
         # Only this stopped volume is read. Include WAL, lock and journal files.
         subprocess.run([str(args.seven_zip.resolve(strict=True)), "e", "-text", "-o" + folder,
-                        str(args.disk.resolve()), "forum.sqlite*"], stdin=subprocess.DEVNULL,
+                        str(args.disk.resolve()), "forum.sqlite*",
+                        *(["resources.jsonl"] if args.measure_resources else [])], stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=True)
         path = Path(folder) / "forum.sqlite"
-        replayed = verify_database(path, record, fixture="reboot" if args.reboot else "guest")
+        interval, proof = None, {}
+        if args.measure_resources:
+            interval = unattended_interval(log)
+            audit = runpy.run_path(str(HERE / "audit-resources.py"))
+            proof["resources"] = audit["verify"](path.parent / "resources.jsonl", log, boot,
+                                                   recovery=False, interval_ms=interval[2])
+            proof["unattended"] = dict(firstEvent=interval[0], lastEvent=interval[1],
+                                       elapsedMs=interval[2], completed=1, charges=1, autoRestarts=1, signal=9)
+        replayed = verify_database(path, record, fixture="reboot" if args.reboot else "guest", interval=interval)
         retries = check_retries(path, record, args.retry_node) if args.retry_node else None
     require(digest(args.disk) == volume, "Volume changed during readback")
     return dict(revision=args.revision, packageSha256=args.package_sha256, volumeSha256=volume,
                 startupSeconds=starts, installations=2, invocations=2, completed=1, interrupted=1, replayedEvents=replayed,
                 localRevocations=1, providerCleanup="pending", coldRetries=retries,
-                guestBoots=len(boots), authenticatedReopen=args.reboot)
+                guestBoots=len(boots), authenticatedReopen=args.reboot, **proof)
 
 
 if __name__ == "__main__":
@@ -261,6 +307,7 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--reboot", action="store_true", help="Require authenticated continuity over two boots")
+    parser.add_argument("--measure-resources", action="store_true")
     parser.add_argument("--package-sha256", required=True)
     parser.add_argument("--retry-node", type=Path, help="Also retry on a fresh copy with the compiled server")
     print(json.dumps(verify(parser.parse_args()), indent=2))

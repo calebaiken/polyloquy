@@ -261,13 +261,17 @@ def verify(args):
     kc = runpy.run_path(str(HERE / "audit-keycloak.py"))
     digest = kc["digest"]
     log = kc["text"](args.serial)
-    require(kc["check_stage"](args.stage) != kc["boot_id"](log), "Reused staging boot")
+    boot = kc["boot_id"](log)
+    require(kc["check_stage"](args.stage) != boot, "Reused staging boot")
+    require(args.measure_resources == ("PQ-RESOURCES" in log) and
+            (not args.measure_resources or args.rotate_service_secret), "Wrong resource profile")
     require(not args.disk.is_symlink() and args.disk.stat().st_size == 64 * 1024 ** 2, "Wrong test disk")
     volume = digest(args.disk)
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
         subprocess.run([str(args.seven_zip.resolve(strict=True)), "x", "-text", "-o" + tmp,
-                        str(args.disk.resolve()), "receipt.json", "agency/*", "restored/*", "archive/*"],
+                        str(args.disk.resolve()), "receipt.json", "agency/*", "restored/*", "archive/*",
+                        *(["resources.jsonl"] if args.measure_resources else [])],
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        timeout=60, check=True)
         receipt = folder / "receipt.json"
@@ -299,6 +303,9 @@ def verify(args):
                     and expected.read_bytes() == b"Deterministic approved mock result."
                     and not (path.parent / "keycloak.dump").exists(), "Unexpected restored files")
         proof = inspect_files(left, right, record)
+        if args.measure_resources:
+            audit = runpy.run_path(str(HERE / "audit-resources.py"))
+            proof["resources"] = audit["verify"](folder / "resources.jsonl", log, boot, recovery=True)
         if bindings:
             proof["matchedProviderSessions"] = [2, 1]
         require(digest(args.disk) == volume, "Test volume changed")
@@ -312,6 +319,7 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     parser.add_argument("--recovery-service", action="store_true")
     parser.add_argument("--rotate-service-secret", action="store_true")
+    parser.add_argument("--measure-resources", action="store_true")
     parser.add_argument("--revision", required=True)
     parser.add_argument("--package-sha256", required=True)
     print(json.dumps(verify(parser.parse_args()), indent=2))

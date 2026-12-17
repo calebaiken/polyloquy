@@ -72,6 +72,30 @@ Invoke-PolyloquyGuest stack.qcow2 stack.iso stack.log $ram -fwInputs $volume -Wi
 
 Disk enumeration can change when an extra device is attached. The boot hook requires one read-only `CIDATA` ISO. The guest requires an empty state directory and exactly one writable `PQ-EMPTY-STACK` disk. It checks the size, device type, mounts, holders and all 64 MiB for zero bytes before initializing that disk. The packaged systemd unit uses its usual state path. The packaged nginx server block runs unchanged inside a test-only HTTP configuration. The default single-boot exercise keeps the temporary keys and service credentials in guest tmpfs. The synthetic realm, sessions and agency history on the disks remain sensitive. Preserve failed runs separately.
 
+## Measure service resources and disconnected work
+
+Use one virtual CPU, the staged Debian 13 guest with cgroup v2, no swap and the fresh media, overlay and volume checks above. Keep all network interfaces except loopback absent. Set `$ram` before checking headroom and pass the same value at launch. For a comparison, run the same read-only medium once at 832 MiB and once at 1024 MiB. Give every boot a **new** overlay, evidence disk and serial log. This profile is single boot only. On the Windows test host both sizes used `clearcpuid=hypervisor` as described below.
+
+Choose one of the following two exercises. Include `--measure-resources` in **both** the media command and its corresponding host audit. The host accepts only the selected profile.
+
+- For a disconnected task, add the option to the regular `--kc-stack` command and to [audit-stack.py](#check-from-windows) with `--retry-node`. Keep the blank disk serial `PQ-EMPTY-STACK`.
+- For [recovery with credential rotation](KEYCLOAK.md#rotate-the-test-service-credential), keep `--rotate-service-secret` on both commands and add the measurement option to `make-seed.py` and `audit-work.py`. Use the recovery disk serial `PQ-EMPTY-RECOVERY`.
+
+The measured stack configures the same two-second mock and simulated price before the first activation. Both synthetic clients then wait without polling. The controller stops nginx and checks that no HTTPS listener or established agency or proxy connections remain. A separate read-only SQLite connection under the agency account must observe a running task with no result or charge, then one completed task with one of each. Before reopening HTTPS the controller repeats the connection and lock checks. The host checks the precise event interval, verifies the usage envelope and result, and requires service samples from the original agency while nginx was absent. The second task still exercises an intentional SIGKILL, a single automatic restart and interrupted accounting.
+
+| Guest service | Memory maximum | Task maximum | CPU quota |
+| --- | ---: | ---: | ---: |
+| PostgreSQL | 128 MiB | 64 | 100% |
+| Keycloak, each start | 512 MiB | 128 | 100% |
+| Agency | 224 MiB | 64 | 90% |
+| nginx | 48 MiB | 16 | 100% |
+
+The limits apply to temporary units and a runtime-only agency override. The memory ceilings exceed the smaller guest’s RAM in aggregate. No memory is reserved. The packaged service stays unchanged. Establish production capacity with representative workloads.
+
+[The sampler](guest-resources.py) collects numeric readings roughly every 250 ms from before database startup until after service shutdown. It records the kernel boot ID, free space available to unprivileged users, memory availability, CPU ticks, pressure totals, cgroup counters and process IDs. The state volume is counted only while mounted, before copying the samples. Keep the stopped disks and logs private. [The host audit](audit-resources.py) checks the sample file against its serial digest, the boot ID, process starts and effective limits. A gap over one second, an observed memory or task limit hit, swap or an OOM kill fails the profile.
+
+CPU time and memory peaks use the last or highest sampled kernel counters for each cgroup lifetime. A final increment between samples can be missed. Busy CPU excludes idle and I/O wait. Pressure reports cumulative microseconds when at least one task was stalled for each resource. Categories can overlap. Whole-guest measurements include the test driver and sampler. The brief outage and deterministic workload do not establish long-running reliability or live-provider performance.
+
 ## Reopen the same agency after a full reboot
 
 Use the same checks and **new** overlay, agency disk and log from the fresh-run procedure above. Make this choice before building the medium or starting QEMU. This variant runs the first exercise, stops the services cleanly after the earlier process crash, then reboots Debian once and starts the stack again from the per-boot hook. It exercises continuity of the existing databases. Recovery from a backup must instead invalidate the old device grants.

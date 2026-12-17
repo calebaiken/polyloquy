@@ -4,13 +4,19 @@ This roadmap continues the accepted foundation. It does not replace working prov
 
 Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub milestones [A](https://github.com/calebaiken/polyloquy/milestone/1), [B](https://github.com/calebaiken/polyloquy/milestone/2), [C](https://github.com/calebaiken/polyloquy/milestone/3), [D](https://github.com/calebaiken/polyloquy/milestone/4) and [E](https://github.com/calebaiken/polyloquy/milestone/5) hold the persistent project record. [A1](https://github.com/calebaiken/polyloquy/issues/1) is delivered; [A2](https://github.com/calebaiken/polyloquy/issues/2) remains separate. The authoritative BYO-VPS clarification brings **E0 shared-state/runtime proof** forward now, followed by E1 security/pairing review and E2 native-client spike. [B inbox activation](https://github.com/calebaiken/polyloquy/issues/3) remains the next runtime-domain increment and can advance independently of client packaging.
 
+## Client-independent work under resource limits, 2026-12-17
+
+[Four isolated Debian boots](ALPHA_PROGRESS.md#measured-recovery-and-disconnected-work-2026-12-17) verified task completion without an HTTPS listener, interruption accounting, authentication recovery and credential rotation at 832 MiB and 1 GiB. [Repeat under temporary limits](../scripts/linux-rehearsal/STACK.md#measure-service-resources-and-disconnected-work) after changes to the workload or service release. The larger guest had more measured headroom in both cases.
+
+Next for [E3](https://github.com/calebaiken/polyloquy/issues/9), extend the disconnected interval across several bounded work requests. Verify sustained resource use, queue limits, event continuity, reconnect behavior and single charging across repeated cycles. Deployment sizing, operator key custody, trusted private routing, installed Windows acceptance and physical iPhone tests remain open.
+
 ## Supervised recovery and device cleanup, 2026-12-17
 
 The [isolated Debian recovery check](ALPHA_PROGRESS.md#supervised-recovery-of-interrupted-work-2026-12-17) verified two old device refusals behind nginx, exclusive offline cleanup of both restored registrations, replacement enrollment and authenticated history after another restart. [Repeat on fresh disks](../scripts/linux-rehearsal/KEYCLOAK.md#recover-through-the-supervised-https-service) after a service release change.
 
 The [credential rotation check](ALPHA_PROGRESS.md#isolated-service-credential-rotation-2026-12-17) verified rejection of a stale service credential and recovery of the same authenticated session without new work. [Repeat on fresh disks](../scripts/linux-rehearsal/KEYCLOAK.md#rotate-the-test-service-credential) after a service or identity change.
 
-Next for [E3](https://github.com/calebaiken/polyloquy/issues/9), measure service resource use during authenticated recovery and client-independent execution. Record workload, limits, exit causes and operating headroom before recommending deployment settings. Persistent key custody, trusted private routing and installed Windows and iPhone checks remain separate.
+The [resource measurements](#client-independent-work-under-resource-limits-2026-12-17) extend this procedure with temporary cgroup limits.
 
 ## Paired restore of interrupted work, 2026-12-17
 

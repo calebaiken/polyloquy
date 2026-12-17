@@ -12,6 +12,25 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Measured recovery and disconnected work, 2026-12-17
+
+[Reproduction steps and limits](../scripts/linux-rehearsal/STACK.md#measure-service-resources-and-disconnected-work) · [Guest sampler](../scripts/linux-rehearsal/guest-resources.py) · [Host verifier](../scripts/linux-rehearsal/audit-resources.py)
+
+Four fresh Debian 13.8 guests used one virtual CPU each, no network adapter, no swap and the same [compiled server release](https://github.com/calebaiken/polyloquy/commit/653cbc1a7bae54a44f676bac94597244a8588b92). Both sizes used the identical recovery medium `c726474ee5f54e01abec9682d73fb269d1d6ea021e11edf50658e010512bd60b` and the identical stack medium `b007595275d46c98a8cb0bfe72588e806afc5f7d183eefd54d6abc84b923a46c` respectively. Independent reads verified the 43 compiled files and 76 package archives on each medium.
+
+| Workload | RAM, MiB | Samples | Seconds | CPU busy | Minimum available, MiB | Memory pressure, seconds | Minimum state free, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Recovery and rotation | 832 | 468 | 117.964 | 65.64% | 34.76 | 0.833 | 47.01 |
+| Disconnected work and interruption | 832 | 432 | 108.932 | 60.52% | 46.25 | 0.873 | 49.13 |
+| Recovery and rotation | 1024 | 462 | 116.391 | 65.46% | 156.71 | 0.169 | 47.30 |
+| Disconnected work and interruption | 1024 | 436 | 109.954 | 60.16% | 199.19 | 0.187 | 49.13 |
+
+The longest sampling gap was 277 ms. Each run retained at least 1,754 MiB free on the root filesystem. Maximum observed cgroup memory peaks across the four tests were 454.99 MiB for Keycloak, 108.61 MiB for PostgreSQL, 83.31 MiB for the agency and 6.66 MiB for nginx. These peaks occurred at different times. Memory pressure uses the change in the kernel's memory `some` total. The agency accumulated at most 91,531 µs of observed CPU throttling per guest. No observed task or memory limit hits, OOM kills or unexpected service starts. Prefer 1 GiB for the next lab runs when host headroom permits. There was only one observation per workload and size. Production sizing remains open.
+
+Both stack runs stopped nginx after activation, with no client polling. The same agency remained present through nine samples without the proxy in each case. Independent SQLite reads saw a running task at event 30, one usage record at 34, one reply at 39 and the completed task at 41 before reconnection. The two observed transitions took 1,819 and 2,021 ms. Each separate forced SIGKILL during streaming triggered one automatic restart. Both clients replayed the same history, and each cold audit returned six unchanged results and six conflicts with zero provider attempts or row changes. Provider cleanup intentionally stayed pending for the local revocation test.
+
+Both recoveries refused two prior devices, retired their registrations, checked the rotated service credential and preserved interrupted work without another invocation. The first stack audit compared the usage payload directly with the saved row and rejected the extra stored room ID. The corrected check verifies both IDs in the event envelope and every field of the row. Each guest powered off with emulator exit 0. The four new reports and the four earlier regression reports matched on repeat. Nineteen Python tests and seven Node tests passed with no skips. Private receipts remain in `docs/local/resources-1217/`. The packaged service, real installations and local web changes were outside the change set.
+
 ### Isolated service credential rotation, 2026-12-17
 
 [Debian procedure](../scripts/linux-rehearsal/KEYCLOAK.md#rotate-the-test-service-credential) · [Guest rotation check](../scripts/linux-rehearsal/rotate-secret.py) · [Independent host checks](../scripts/linux-rehearsal/audit-work.py)

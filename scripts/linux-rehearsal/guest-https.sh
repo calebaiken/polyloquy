@@ -72,6 +72,6 @@ stop_services() {
 start_proxy() {
     systemd-run --quiet --unit=pqproxy --service-type=exec --uid=pqproxy --gid=pqproxy \
         -p NoNewPrivileges=true -p UMask=0077 -p ProtectSystem=strict -p "ReadWritePaths=$prefix/logs $prefix/temp" \
-        "$proxy" -e stderr -p "$prefix/" -c nginx.conf -g 'daemon off;'
+        "${proxy_limits[@]}" "$proxy" -e stderr -p "$prefix/" -c nginx.conf -g 'daemon off;'
     ready 8443 pqproxy pqproxy
 }

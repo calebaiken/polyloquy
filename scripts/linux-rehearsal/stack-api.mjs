@@ -84,7 +84,7 @@ export function stackClient(origin, ca) {
     await send('/session', null, { headers: { host: '127.0.0.1:1' }, expect: 421 });
   }
 
-  async function exercise(a, b, { restart, interrupt, mark }) {
+  async function exercise(a, b, { restart, interrupt, mark, unattended }) {
     assert.notEqual(a.session.deviceId, b.session.deviceId);
     for (const field of ['id', 'accountId', 'workspaceId', 'epoch']) {
       check(a.session[field] && a.session[field] === b.session[field]);
@@ -100,11 +100,24 @@ export function stackClient(origin, ca) {
     const inbox = await send(path + '/communications?agentId=' + agent.id, b);
     const [item] = inbox.items;
     assert.equal(item.communication.id, sent.id);
-    assert.deepEqual((await send(snapshot, b)).runs, []);
+    const passive = await send(snapshot, b);
+    assert.deepEqual(passive.runs, []);
+    const latencyMs = 2000;
+    async function priceMock(state) {
+      const { credentialConfigured, ...model } = state.models.find(m => m.id === 'mock-alpha');
+      check(credentialConfigured && model.provider === 'mock');
+      await send('/models/mock-alpha', b, { method: 'PUT', body: { ...model, latencyMs,
+        pricing: { inputPerMillion: 1, outputPerMillion: 1 } } });
+    }
+    if (unattended) await priceMock(passive);
     mark('PASSIVE');
     const activation = path + '/deliveries/' + item.deliveries[0].id + '/activate';
     const body = { expectedAgentVersion: agent.version };
     const task = await send(activation, b, { body });
+    if (unattended) {
+      assert.equal(task.state, 'running');
+      await unattended();
+    }
     const taskPath = path + '/tasks/' + task.id;
     const deadline = performance.now() + 30000;
     let completed;
@@ -134,11 +147,7 @@ export function stackClient(origin, ca) {
 
     // A second, independently addressed request. Keep the shipped mock adapter
     // intact. Its simulated price makes an omitted or duplicate estimate visible.
-    const { credentialConfigured, ...model } = before.models.find(m => m.id === 'mock-alpha');
-    check(credentialConfigured && model.provider === 'mock');
-    const latencyMs = 2000;
-    await send('/models/mock-alpha', b, { method: 'PUT', body: { ...model, latencyMs,
-      pricing: { inputPerMillion: 1, outputPerMillion: 1 } } });
+    if (!unattended) await priceMock(before);
     const second = { ...message, requestKey: randomUUID(), body: 'Observe interrupted output. '.repeat(64).trim() };
     const pending = await send(path + '/communications', a, { expect: 201, body: second });
     const entries = (await send(path + '/communications?agentId=' + agent.id, b)).items;

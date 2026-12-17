@@ -120,6 +120,8 @@ The guest operator validates a bounded configuration from the lab driver, permit
 
 The test keeps a second private copy on tmpfs until shutdown to check for accidental disclosure. It searches the agency and proxy journal for this boot and the entire unmounted 64 MiB test volume for both literal secrets and their HTTP Basic encodings. The journal must contain three agency start messages. The scan excludes the issuer database and host operating system, and covers only those four byte patterns. Do not reuse the temporary realm or driver as production secret storage. A real rotation needs protected operator custody and a deployment-specific recovery procedure.
 
+For a resource comparison, use the [single-boot measurement procedure](STACK.md#measure-service-resources-and-disconnected-work) with the rotating recovery profile. The measurement flag must match between media generation and host verification.
+
 ## Read back from the host
 
 Use this full partition procedure only for the single-device test.

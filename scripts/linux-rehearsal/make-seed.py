@@ -154,6 +154,8 @@ def make(args):
         elif args.kc_live or args.kc_stack:
             files["guest-exercise.sh"] = (HERE / "guest-keycloak-live.sh").read_bytes().replace(b"\r\n", b"\n")
             modules = ["keycloak-profile.mjs", "support/identity-forms.mjs"]
+            if args.measure_resources:
+                modules.append("linux-rehearsal/guest-resources.py")
             if args.stack_reboot:
                 modules.append("linux-rehearsal/stack-reboot.mjs")
             if args.kc_stack or args.recovery_service:
@@ -231,7 +233,11 @@ if __name__ == "__main__":
                         help="Exercise the restored package through systemd and pinned nginx")
     parser.add_argument("--rotate-service-secret", action="store_true",
                         help="Rotate the disposable introspection credential during service recovery")
+    parser.add_argument("--measure-resources", action="store_true",
+                        help="Measure a single boot of the supervised stack or rotating recovery under lab limits")
     options = parser.parse_args()
+    if options.measure_resources and (options.stack_reboot or not (options.kc_stack or options.rotate_service_secret)):
+        parser.error("--measure-resources requires a single --kc-stack boot or --rotate-service-secret")
     if options.rotate_service_secret and not options.recovery_service:
         parser.error("--rotate-service-secret requires --recovery-service")
     if options.recovery_service and not options.recovery_work:

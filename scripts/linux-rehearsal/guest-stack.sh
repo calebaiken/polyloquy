@@ -118,6 +118,44 @@ if test "$resume" = 1; then
         NODE_EXTRA_CA_CERTS="$run/issuer.crt" node --max-old-space-size=80 --v8-pool-size=1 "$handoff" client
 else
 touch "$run/online"
+if test -n "$observer"; then
+    wait_client unattended 0.05
+    # Both clients are waiting on the same local barrier. Remove their only
+    # HTTPS listener before checking for a running task, with no API reads.
+    systemctl stop pqproxy
+    disconnected() {
+        test -z "$(ss -H -ltn 'sport = :8443')"
+        test -z "$(ss -H -tn state established 'sport = :4317 or sport = :8443')"
+        test "$(cat "$state/forum.sqlite.lock")" = "$(systemctl show -p MainPID --value polyloquy)"
+    }
+    disconnected
+    runuser -u polyloquy -- python3 -I -S -B - <<'PY'
+import sqlite3
+import time
+
+db = sqlite3.connect("file:/var/lib/polyloquy/forum.sqlite?mode=ro", uri=True)
+db.execute("PRAGMA trusted_schema=OFF")
+sql = """SELECT json_extract(data,'$.state'), (SELECT MAX(id) FROM events),
+         (SELECT count(*) FROM usage), (SELECT count(*) FROM communications WHERE json_extract(data,'$.kind')='result')
+         FROM agent_tasks"""
+started = time.monotonic_ns()
+(state, start, charges, results), = db.execute(sql)
+assert (state, charges, results) == ("running", 0, 0)
+while True:
+    time.sleep(0.05)
+    (state, end, charges, results), = db.execute(sql)
+    elapsed = (time.monotonic_ns() - started) // 1000000
+    assert elapsed < 30000
+    if state != "running":
+        assert (state, charges, results) == ("completed", 1, 1) and end > start
+        break
+db.close()
+print("PQ-UNATTENDED", start, end, elapsed)
+PY
+    disconnected
+    start_proxy
+    touch "$run/reconnected"
+fi
 wait_client restart
 systemctl restart polyloquy
 ready 4317 polyloquy polyloquy
@@ -140,6 +178,15 @@ while db.execute("""SELECT count(*) FROM messages
 db.close()
 PY
 systemctl kill --kill-whom=main --signal=KILL polyloquy.service
+if test -n "$observer"; then
+    begin=$SECONDS
+    until test "$(systemctl show -p Result --value polyloquy)" = signal; do
+        test $((SECONDS-begin)) -lt 4
+        sleep 0.05
+    done
+    test "$(systemctl show -p ExecMainStatus --value polyloquy)" = 9
+    echo PQ-EXIT-SIGNAL-9
+fi
 echo PQ-STACK-KILLED
 begin=$SECONDS
 until test "$(systemctl show -p NRestarts --value polyloquy)" = 1 && systemctl is-active --quiet polyloquy; do
@@ -172,6 +219,7 @@ stop_cluster
 test ! -e "$data/postmaster.pid"
 test -z "$(ss -H -ltn 'sport = :18181 or sport = :15432 or sport = :4317 or sport = :8443')"
 test ! -s "$prefix/logs/error.log"
+finish_observation "$state"
 sync
 umount "$state"
 trap - EXIT
