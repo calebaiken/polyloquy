@@ -6,7 +6,7 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 ## Registration interruption, 2026-12-17
 
-[E1](https://github.com/calebaiken/polyloquy/issues/6) now has [repeatable interrupted-registration checks](POSTGRES_IDENTITY_LAB.md#interrupted-registration-across-agency-restarts) against a disposable issuer. The agency refused uncertain delivery across restarts. A confirmed canceled registration could be removed. Two other registrations needed test realm disposal. Request audit IDs now stay distinct across process restarts. Next, exercise abrupt process loss during creation and credential replacement. Verify that uncertain records remain traceable and cannot grant access. Keep operational reconciliation, key rotation, installed client sign-in and Linux recovery open.
+[E1](https://github.com/calebaiken/polyloquy/issues/6) now has [repeatable interrupted-registration checks](POSTGRES_IDENTITY_LAB.md#interrupted-registration-across-agency-restarts) against a disposable issuer. The agency refused uncertain delivery across restarts. A confirmed canceled registration could be removed. Two other registrations needed test realm disposal. Request audit IDs now stay distinct across process restarts. A separate [abrupt exit test](POSTGRES_IDENTITY_LAB.md#abrupt-agency-process-exit) confirmed that unsettled operations still block all issuance after retirement. Next, specify operator reconciliation of missing or stale credentials, including the proof required before resuming issuance. Keep disk failure, key rotation, installed client sign-in and Linux recovery open.
 
 ## Shared client synchronization, 2026-12-17
 

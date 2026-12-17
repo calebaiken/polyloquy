@@ -1,7 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { verifyWorker } from '../scripts/support/registration-faults.mjs';
-import { interruptResponse } from '../scripts/support/registration-worker.mjs';
+import { crashPoint, interruptResponse } from '../scripts/support/registration-worker.mjs';
+
+test('abrupt exit requires the selected completed write, an empty response trace and exit 86', () => {
+  const created = [['token', 200], ['create', 201]];
+  const updated = [...created, ['read', 200], ['enforce', 200]];
+  for (const [phase, provider] of [['crash-create', created], ['crash-update', updated]]) {
+    const receipt = { pid: 42, phase, provider, codes: [] };
+    const [op, status] = provider.at(-1);
+    assert.equal(crashPoint(phase, op, status), true);
+    assert.equal(crashPoint(phase, op, 403), false);
+    assert.equal(crashPoint('issue', op, status), false);
+    for (const pair of provider.slice(0, -1)) assert.equal(crashPoint(phase, ...pair), false);
+    verifyWorker(phase, receipt, assert.ok, 86);
+    for (const exit of [0, 1, null]) assert.throws(() => verifyWorker(phase, receipt, assert.ok, exit));
+    for (const change of [{ codes: [503] }, { provider: provider.slice(0, -1) }, { pid: -1 }]) {
+      assert.throws(() => verifyWorker(phase, { ...receipt, ...change }, assert.ok, 86));
+    }
+  }
+});
+
+test('outstanding create must block dispatch even with a fresh key after local retirement', () => {
+  const ok = { pid: 43, phase: 'blocked', codes: [503, 409, 200, 503], provider: [] };
+  verifyWorker('blocked', ok, assert.ok);
+  for (const change of [{ codes: ok.codes.with(3, 200) }, { codes: ok.codes.with(1, 200) },
+    { provider: [['token', 200]] }, { provider: [['create', 201]] }]) {
+    assert.throws(() => verifyWorker('blocked', { ...ok, ...change }, assert.ok));
+  }
+});
 
 for (const [name, operation, status] of [['lost-create', 'create', 201], ['lost-update', 'enforce', 200]]) {
   test(name + ' discards only the committed response', async () => {

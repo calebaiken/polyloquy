@@ -1,6 +1,6 @@
 // Disposable enrollment fixture. Only the parent owns the realm and its administrator.
 // Input is a private pipe. The only outputs are fixed stage names and bounded status traces.
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { setDefaultCACertificates } from 'node:tls';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -10,6 +10,12 @@ import { openKeycloakEnrollmentAdapters } from '../../dist/server/keycloak-enrol
 import { requireLab } from './enrollment-lab.mjs';
 
 export const cases = ['lost-create', 'lost-update', 'cancel-update'];
+export const crashCases = ['crash-create', 'crash-update'];
+
+export function crashPoint(phase, op, status) {
+  return phase === 'crash-create' && op === 'create' && status === 201 ||
+    phase === 'crash-update' && op === 'enforce' && status === 200;
+}
 function check(ok) { if (!ok) throw Error('Registration fixture failed'); }
 
 // The fault is applied only after the real issuer has replied successfully.
@@ -34,15 +40,27 @@ async function run(input) {
   const { issuer, phase, creator, oidc, session, intents } = input;
   requireLab({ ...input, check });
   const root = realpathSync.native(process.cwd());
+  const crashing = crashCases.includes(phase);
+  const blocked = phase === 'blocked';
+  const fault = crashing || blocked;
+  const label = intents[0].label;
   check(process.platform === 'win32' && /^dr-[a-zA-Z0-9]{6}$/.test(basename(root)) &&
     /^keycloak-postgres-runtime-[0-9a-f-]{36}$/.test(basename(dirname(root))) &&
-    ['issue', 'recover', 'control'].includes(phase) && creator.issuer === issuer && oidc.issuer === issuer &&
-    !oidc.testLoopback && isDeepStrictEqual(intents.map(i => i.label), [...cases, 'control']));
+    creator.issuer === issuer && oidc.issuer === issuer && !oidc.testLoopback &&
+    (fault ? intents.length === 1 && crashCases.includes(label) && (blocked || label === phase) :
+      ['issue', 'recover', 'control'].includes(phase) &&
+      isDeepStrictEqual(intents.map(i => i.label), [...cases, 'control'])));
+  const directory = fault ? join(root, label) : root;
   setDefaultCACertificates([readFileSync(join(root, 'issuer.crt'), 'utf8')]);
   const base = issuer + '/clients-registrations/default';
   const provider = [], codes = [];
   let name, cancel, admin, orphan;
+  let unexpectedDispatch = false;
   const observed = async (url, init) => {
+    if (blocked) {
+      unexpectedDispatch = true;
+      throw Error('Unexpected registration dispatch');
+    }
     const member = url.startsWith(base + '/') && /^polyloquy-device-[a-f0-9-]{36}$/.test(url.slice(base.length + 1));
     const op = url === issuer + '/protocol/openid-connect/token' && init.method === 'POST' ? 'token'
       : url === base && init.method === 'POST' ? 'create'
@@ -55,16 +73,23 @@ async function run(input) {
     } else check(op !== 'remove');
     const result = await fetch(url, init);
     provider.push([op, result.status]);
+    if (crashPoint(phase, op, result.status)) {
+      // The disposable worker alone exits. Do not unwind the handler, settle
+      // the adapter or close either database after the issuer has committed.
+      await result.arrayBuffer();
+      writeFileSync(1, JSON.stringify({ phase, pid: process.pid, provider, codes }));
+      process.exit(86);
+    }
     return phase === 'issue' ? interruptResponse(name, op, result, cancel) : result;
   };
   stage = 'open';
   const runtime = await createApp({
-    dbPath: join(root, 'agency', 'agency.sqlite'), workspaceRoot: join(root, 'tools'),
+    dbPath: join(directory, 'agency', 'agency.sqlite'), workspaceRoot: join(directory, 'tools'),
     startScheduler: 'after-listen', oidc,
     enrollmentFactory: async (security, context) => {
       const owned = await openKeycloakEnrollmentAdapters(security, {
         issuer, clientId: creator.clientId, secret: creator.secret,
-        credentialDirectory: join(root, 'custody'), fetch: observed,
+        credentialDirectory: join(directory, 'custody'), fetch: observed,
         enforceNativeRevocationOnCreate: true, allowPendingRetirement: phase === 'recover',
       }, context);
       admin = owned.provision;
@@ -88,6 +113,23 @@ async function run(input) {
       if ((name === 'control') !== (phase === 'control')) continue;
       cancel = new AbortController();
       stage = name;
+      if (crashing) {
+        await post('', intent, 503);
+        throw Error('Interrupted worker returned');
+      }
+      if (blocked) {
+        const path = '/' + input.enrollmentId;
+        check(/^[a-f0-9-]{36}$/.test(input.enrollmentId));
+        await post('', intent, 503);
+        await post(path + '/delivery', {}, 409);
+        const retired = await post(path + '/retire', {}, 200);
+        check(retired.state === 'retired' && !retired.deliveryAvailable && retired.id === input.enrollmentId);
+        // Local retirement cannot confirm what the issuer did. A new key
+        // must also remain blocked until a trusted reconciliation.
+        await post('', { ...intent, requestKey: input.freshKey }, 503);
+        check(!unexpectedDispatch);
+        continue;
+      }
       if (phase === 'issue') {
         await post('', intent, 503);
         check(cancel.signal.aborted === (name === 'cancel-update'));

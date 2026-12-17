@@ -15,7 +15,8 @@ const enroll = process.argv[2] === '--postgres-https-native-enrollment';
 const pair = enroll || process.argv[2] === '--postgres-https-native-pair';
 const nativeTls = pair || process.argv[2] === '--postgres-https-native';
 const recovery = process.argv[2] === '--postgres-https-recovery';
-const registrationFaults = process.argv[2] === '--postgres-https-registration-faults';
+const abrupt = process.argv[2] === '--postgres-https-registration-crash';
+const registrationFaults = abrupt || process.argv[2] === '--postgres-https-registration-faults';
 const freshCluster = pair || recovery || registrationFaults;
 const tls = nativeTls || freshCluster || process.argv[2] === '--postgres-https-retirement';
 check((tls || ['--loopback-lab', '--postgres-lab', '--postgres-retirement-lab'].includes(process.argv[2])) && process.argv.length === 4, 'Explicit lab mode and bootstrap credential file required');
@@ -49,7 +50,8 @@ const report = { startedAt: new Date().toISOString(), realm, version: keycloakVe
   checks: [], cleanup: 'not attempted', remaining: [...(postgresMode ? ['production PostgreSQL operations, TLS and backup/restore'] : ['PostgreSQL']), 'trusted HTTPS', 'system browser and native client', 'OS credential/cache storage', 'iPhone', 'isolated Linux operations'] };
 if (registrationFaults) {
   report.evidenceClass = 'Disposable Keycloak registration faults, real HTTPS issuer, separate Fastify injection processes';
-  report.remaining = ['production issuer', 'operator resolution of missing credentials', 'installed clients', 'ungraceful termination'];
+  report.remaining = ['production issuer', 'operator resolution of missing credentials', 'installed clients',
+    abrupt ? 'power loss during local database writes' : 'ungraceful termination'];
   const modules = ['app', 'storage', 'security', 'enrollment', 'enrollment-http', 'enrollment-state',
     'enrollment-vault', 'enrollment-profile', 'enrollment-coordinator', 'enrollment-claim', 'keycloak-enrollment'];
   for (const file of ['scripts/support/registration-faults.mjs', 'scripts/support/registration-worker.mjs',
@@ -126,9 +128,10 @@ try {
     await verifyIdentityRestore({ cluster, issuer, realm, ownerId, clientId, clientInternalId, apiSecret, apiClientId,
       redirect, check, caseOf, admin, renewAdmin, authorization, exchange, refreshed, request, formPost });
   } else if (registrationFaults) {
-    await caseOf('Registration loss, cancellation, restart and orphan retirement', async () => {
+    await caseOf(abrupt ? 'Abrupt registration process exit and blocked retries' :
+      'Registration loss, cancellation, restart and orphan retirement', async () => {
       const { verifyRegistrationFaults } = await import('./support/registration-faults.mjs');
-      return verifyRegistrationFaults({ cluster, admin, realm, issuer, ownerId, clientId, clientInternalId,
+      return verifyRegistrationFaults({ abrupt, cluster, admin, realm, issuer, ownerId, clientId, clientInternalId,
         apiSecret, apiClientId, redirect, request, check, authorization, exchange, renewAdmin });
     });
   } else if (pair) {

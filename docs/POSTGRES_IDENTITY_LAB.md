@@ -199,4 +199,21 @@ Use the same build for readback. The independent checker requires all 22 recorde
 
 The first agency process drops successful responses after the issuer commits a create and a profile update. A third request cancels after buffering the update, so the adapter sees a late response. All three requests must return 503. Independent SQL checks confirm which provider clients exist. A separate administrative read checks the profile flags. The second agency process repeats the same requests, confirms uncertainty without new creates, refuses delivery, and retires all three reservations. Only the canceled update has a confirmed recovery credential. The test explicitly enables the existing internal orphan cleanup for that process and permits deletion only of that one unclaimed fixture registration. A separate SQL read must confirm absence. The final process creates a fresh invitation, receives its ticket once, rejects repeat delivery and retires it without enrolling a device.
 
-Compare the 16 command attempts, results and HTTP enrollment outcomes by request ID. The readback must reject a reused ID even if every response code matches. Provider observations and process IDs come from the driver. The independent checker cross-checks the local state and cannot independently reconstruct the network exchanges from SQLite. Review shutdown and confirm the two listeners are gone as above. The disposable realm is removed with any remaining fixture registrations. Do not interpret realm cleanup as recovery of a missing credential on a deployed service. These are controlled interruptions with ordinary process exits, using Fastify injection, real HTTPS provider calls and a synthetic owner. A crash during an outstanding create, production operator recovery, and installed clients remain separate work.
+Compare the 16 command attempts, results and HTTP enrollment outcomes by request ID. The readback must reject a reused ID even if every response code matches. Provider observations and process IDs come from the driver. The independent checker cross-checks the local state and cannot independently reconstruct the network exchanges from SQLite. Review shutdown and confirm the two listeners are gone as above. The disposable realm is removed with any remaining fixture registrations. Do not interpret realm cleanup as recovery of a missing credential on a deployed service. These are controlled interruptions with ordinary process exits, using Fastify injection, real HTTPS provider calls and a synthetic owner. The next mode exercises abrupt exits.
+
+### Abrupt agency process exit
+
+Use the same build, test prerequisites, resource checks and stopped Windows fixture as above. Start a **new** cluster through the following mode. It writes a separate local report. The worker exits only inside this disposable test path.
+
+```powershell
+node --max-old-space-size=128 --v8-pool-size=1 scripts/verify-keycloak.mjs --postgres-https-registration-crash (Join-Path $lab 'bootstrap.json')
+if ($LASTEXITCODE) { throw 'Inspect the local test report and service shutdown' }
+python -I -S -B scripts/verify-registration-faults.py $lab '<absolute path to the crash report.json>' --crash
+if ($LASTEXITCODE) { throw 'Crash evidence rejected' }
+```
+
+The driver uses two independent agency databases in the same synthetic realm. In one worker, the issuer returns 201 for a new installation. In the other, it returns 200 for a profile update. Each worker exits with code 86 after reading the successful HTTP response and before returning it to the adapter. This skips normal completion, request cleanup and database close. The original PostgreSQL client IDs and the profile flags must match the expected writes.
+
+A fresh process per store retries the original key, attempts delivery, retires the local invitation and tries a new key. Expect HTTP 503, 409, 200 and 503 in that order and zero further registration calls. The checker requires five command attempts and four matched responses per store, the outstanding flag on each retired record, no new grant and separate credential custody for each failure point. Confirm cluster shutdown and listener closure after each run.
+
+This demonstrates application process loss between a successful provider write and local capture. Power loss, interrupted disk writes and operator recovery remain open. The test never clears an outstanding marker, reuses an unconfirmed credential or grants broader rights.

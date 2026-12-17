@@ -11,17 +11,21 @@ import { isDeepStrictEqual } from 'node:util';
 import { Store } from '../../dist/server/storage.js';
 import { bootstrapOwner, enrollOperatorDevice } from '../../dist/server/security.js';
 import { prepareTestCreator, requireLab } from './enrollment-lab.mjs';
-import { cases } from './registration-worker.mjs';
+import { cases, crashCases } from './registration-worker.mjs';
 
 const created = [['token', 200], ['create', 201]];
 const updated = [...created, ['read', 200], ['enforce', 200]];
 const expected = {
+  'crash-create': [[], created],
+  'crash-update': [[], updated],
+  blocked: [[503, 409, 200, 503], []],
   issue: [[503, 503, 503], [...created, ...updated, ...updated]],
   recover: [cases.flatMap(() => [200, 409, 200]), [['read', 200], ['remove', 204]]],
   control: [[200, 200, 409, 200], [...updated, ['read', 200]]],
 };
-export function verifyWorker(phase, result, check) {
+export function verifyWorker(phase, result, check, exitCode = 0) {
   check(Object.hasOwn(expected, phase) && result.phase === phase &&
+    exitCode === (crashCases.includes(phase) ? 86 : 0) &&
     Number.isSafeInteger(result.pid) && result.pid > 0 &&
     isDeepStrictEqual(Object.keys(result).sort(), ['codes', 'phase', 'pid', 'provider']) &&
     isDeepStrictEqual([result.codes, result.provider], expected[phase]), 'Unexpected registration operation trace');
@@ -37,9 +41,9 @@ function launch(phase, folder, input, check) {
   });
   const receipt = JSON.parse(result.stdout || '{}');
   const error = ['binding', 'open', 'session', ...cases, 'orphan', 'control', 'closed'].find(s => s === receipt.failed);
-  check(result.status === 0 && result.pid === receipt.pid, 'Registration worker failed: ' + phase + '/' + (error ?? 'process'));
-  verifyWorker(phase, receipt, check);
-  return receipt;
+  check(!result.error && !result.signal && result.pid === receipt.pid, 'Registration worker failed: ' + phase + '/' + (error ?? 'process'));
+  verifyWorker(phase, receipt, check, result.status);
+  return crashCases.includes(phase) ? { ...receipt, exitCode: result.status } : receipt;
 }
 
 function records(path) {
@@ -69,27 +73,72 @@ function providerRows(cluster, realm, grants, check) {
   return ids;
 }
 
-export async function verifyRegistrationFaults(config) {
-  requireLab(config);
-  const { cluster, issuer, realm, ownerId, clientId, clientInternalId, redirect, check, apiClientId, apiSecret } = config;
-  const { credentials: creator, evidence } = await prepareTestCreator(config);
-  const auth = await config.authorization();
-  const token = await config.exchange(auth);
-  check(token.status === 200, 'Owner authentication failed');
-  const dbPath = join(cluster.folder, 'agency', 'agency.sqlite');
-  mkdirSync(join(cluster.folder, 'agency'));
+function prepareAgency(config, folder, creator, token, labels) {
+  const { issuer, realm, ownerId, clientId, clientInternalId, redirect, apiClientId, apiSecret } = config;
+  const dbPath = join(folder, 'agency', 'agency.sqlite');
+  mkdirSync(join(folder, 'agency'));
   const store = new Store(dbPath);
   let identity;
   try {
     identity = bootstrapOwner(store, { issuer, subject: ownerId });
     enrollOperatorDevice(store, { clientId, idpClientId: clientInternalId, label: 'Registration fault fixture' });
   } finally { store.close(); }
-  const intents = [...cases, 'control'].map(label =>
+  const intents = labels.map(label =>
     ({ requestKey: randomUUID(), platform: 'windows', redirectUri: redirect, label }));
   const input = { issuer, realm, ownerId, clientInternalId, redirect, creator, intents,
     oidc: { issuer, audience: apiClientId, introspectionClientId: apiClientId, introspectionSecret: apiSecret },
     session: { authorization: 'Bearer ' + token.json().access_token, 'x-polyloquy-agency': identity.id,
       'x-polyloquy-epoch': identity.epoch, 'x-polyloquy-workspace': identity.workspaceId } };
+  return { input, intents, dbPath };
+}
+
+async function verifyCrashes(config, creator, token, evidence) {
+  const { cluster, realm, clientId, clientInternalId, check } = config;
+  const registered = [{ clientId }];
+  const before = [clientInternalId];
+  const workers = [], flags = [];
+  for (const label of crashCases) {
+    // Separate stores keep the first unresolved marker intact throughout.
+    const folder = join(cluster.folder, label);
+    mkdirSync(folder);
+    const { input, dbPath, intents } = prepareAgency(config, folder, creator, token, [label]);
+    workers.push(launch(label, cluster.folder, input, check));
+    const pending = records(dbPath);
+    const [row] = pending;
+    check(pending.length === 1 && row.label === label && row.requestKey === intents[0].requestKey &&
+      row.state === 'provisioning' && row.createOutstanding === true && !row.idpClientId,
+      'Lost durable creation intent');
+    registered.push(row);
+    const ids = providerRows(cluster, realm, registered, check);
+    check(isDeepStrictEqual(ids.slice(0, -1), before) && ids.at(-1), 'Missing or changed issuer write');
+    before.push(ids.at(-1));
+    await config.renewAdmin();
+    const profile = await config.admin('realms/' + realm + '/clients/' + ids.at(-1));
+    flags.push(profile.attributes['backchannel.logout.revoke.offline.tokens']);
+    workers.push(launch('blocked', cluster.folder,
+      { ...input, enrollmentId: row.id, freshKey: randomUUID() }, check));
+    const retired = records(dbPath);
+    check(retired.length === 1 && retired[0].id === row.id && retired[0].state === 'retired' &&
+      retired[0].createOutstanding === true && !Object.hasOwn(retired[0], 'secretHash') &&
+      isDeepStrictEqual(providerRows(cluster, realm, registered, check), before),
+      'Retirement cleared uncertainty or changed the issuer');
+  }
+  check(isDeepStrictEqual(flags, ['false', 'true']) && new Set(workers.map(w => w.pid)).size === 4,
+    'Wrong crash point or reused process');
+  const after = providerRows(cluster, realm, registered, check);
+  check(isDeepStrictEqual(after, before), 'Final provider inventory changed');
+  return { evidence, workers, before, flags, after };
+}
+
+export async function verifyRegistrationFaults(config) {
+  requireLab(config);
+  const { cluster, realm, clientId, clientInternalId, check } = config;
+  const { credentials: creator, evidence } = await prepareTestCreator(config);
+  const auth = await config.authorization();
+  const token = await config.exchange(auth);
+  check(token.status === 200, 'Owner authentication failed');
+  if (config.abrupt) return verifyCrashes(config, creator, token, evidence);
+  const { input, dbPath, intents } = prepareAgency(config, cluster.folder, creator, token, [...cases, 'control']);
   const owner = { clientId };
   const issue = launch('issue', cluster.folder, input, check);
   const uncertain = records(dbPath);

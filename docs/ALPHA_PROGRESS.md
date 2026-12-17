@@ -12,6 +12,12 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Abrupt registration exit, 2026-12-17
+
+Two [abrupt exits](POSTGRES_IDENTITY_LAB.md#abrupt-agency-process-exit) in separate Windows test agencies left one durable unresolved registration each. Neither the original nor a fresh request could bypass the block. Local retirement removed delivery material and retained the marker. The issuer still held both registrations until disposable realm cleanup. This prevents duplicate dispatch but also prevents new invitations pending operator reconciliation. No startup permissions or production behavior changed.
+
+The stopped database verifier matched ten attempts to eight responses, two missing completions, no additional grants and no retry dispatches. The controlled cancellation scenario passed again on the same build. All 17 lab checks passed. The checker rejected 20 modified crash reports and 16 modified controlled reports. Both clusters stopped with no test listeners remaining. Local evidence is indexed in `docs/local/registration-crash-1217/verified-handoff.json`. The current tests skip normal worker shutdown after a completed upstream write. They do not simulate power failure or a partially written database page.
+
 ### Registration interruption and request audit, 2026-12-17
 
 [Reproduce the isolated test](POSTGRES_IDENTITY_LAB.md#interrupted-registration-across-agency-restarts). Three Windows agency processes reopened the same local store and credential vault against a disposable Keycloak 26.8.2 and PostgreSQL 18.6 fixture. A lost creation response, lost profile update and late cancellation each blocked invitation delivery. Retrying issued no second create and granted no device access. A separate fresh invitation was delivered once and replay was refused. Only the cancellation left a confirmed credential for the internal cleanup check. SQL confirmed removal of that one registration. Two uncertain registrations remained until the test realm was removed.
