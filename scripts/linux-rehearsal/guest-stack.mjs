@@ -57,13 +57,20 @@ async function run() {
     interrupt: async () => { signal('interrupt'); await wait('recovered'); },
     outage: async () => { signal('outage'); await wait('offline'); },
     reconnect: async () => { signal('reconnect'); await wait('returned'); },
+    save: existsSync('/run/pqmedia/stack-reboot.mjs') ? async state => {
+      const { historyDigest } = await import('/run/pqmedia/stack-reboot.mjs');
+      const digest = await historyDigest(stackClient('https://127.0.0.1:8443', ca).send, state.b, state.record);
+      signal('reopen.json', JSON.stringify({ issuer, first, second, active: state.b.refresh,
+        session: state.b.session, revoked: state.revoked, record: state.record, digest }));
+      mark('HISTORY ' + digest);
+    } : undefined,
   });
   console.log('PQ-STACK-RESULT', JSON.stringify(record));
 }
 
 // Run the same protocol against a disposable Windows cluster or the Debian services.
 export async function exerciseKeycloak({ origin, ca, issuer, first, second, forms, report, mark,
-  restart, interrupt, outage, reconnect }) {
+  restart, interrupt, outage, reconnect, save }) {
   const { probe, send, exercise } = stackClient(origin, ca);
   await probe();
   mark('PROXY-CHECKED');
@@ -105,6 +112,11 @@ export async function exerciseKeycloak({ origin, ca, issuer, first, second, form
   assert.deepEqual(await send('/session', b), b.session);
   await send('/session', a, { expect: 401 });
   await confirm(b);
+  if (save) {
+    const revoked = rotated.json().refresh_token;
+    check(revoked && b.refresh);
+    await save({ b, record, revoked });
+  }
   return record;
 }
 

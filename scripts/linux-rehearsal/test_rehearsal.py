@@ -135,6 +135,39 @@ PQ-END 0
 reboot: Power down
 """
         self.assertEqual(verify(log, rev, package, volume)[1], [40, 15])
+        history, final = "8" * 64, "9" * 64
+        first = log.split("PQ-END")[0].replace("PQ-STACK-RESULT", f"PQ-STACK-HISTORY {history}\nPQ-STACK-RESULT")
+        both = first + f"""PQ-REQUEST-REBOOT
+reboot: Restarting system
+PQ-BEGIN 00000000-0000-4000-a000-000000000011
+PQ-LIVE-PACKAGE {rev} {package}
+PQ-STACK-REMOUNT {volume}
+nginx.deb: OK
+PQ-STACK-NGINX-VERIFIED
+PQ-LIVE-START pqoriginal
+PQ-LIVE-READY pqoriginal 30
+PQ-STACK-LISTEN polyloquy 4317 110
+PQ-STACK-LISTEN pqproxy 8443 115
+PQ-STACK-ROTATED-AND-DENIED
+PQ-STACK-REOPENED {history}
+PQ-STACK-SQL 0|1|2|2
+PQ-STACK-COLD {final}
+PQ-END 0
+reboot: Power down
+"""
+        self.assertEqual(verify(both, rev, package, final, reboot=True)[1], [40, 15, 30])
+        with self.assertRaises(ValueError):
+            verify(both, rev, package, final)
+        with self.assertRaises(ValueError):
+            verify(log, rev, package, volume, reboot=True)
+        for old, new in (("000000000011", "000000000010"), ("reboot: Restarting system", ""),
+                         ("PQ-REQUEST-REBOOT", "PQ-END 0"), ("PQ-STACK-REMOUNT", "PQ-STACK-EMPTY"),
+                         ("REMOUNT " + volume, "REMOUNT " + final), ("REOPENED " + history, "REOPENED " + volume),
+                         ("PQ-STACK-ROTATED-AND-DENIED", ""), ("PQ-STACK-REOPENED", "PQ-STACK-ENROLLED"),
+                         ("PQ-STACK-HISTORY", "PQ-STACK-FAILED\nPQ-STACK-HISTORY"),
+                         ("PQ-STACK-REMOUNT", "I/O error, dev vda\nPQ-STACK-REMOUNT")):
+            with self.subTest(reboot=old), self.assertRaises(ValueError):
+                verify(both.replace(old, new), rev, package, final, reboot=True)
         for old, new in (("120", "110"), ("8443", "4317"), ("nginx.deb: OK", ""),
                          ("0|1|2|2", "1|1|2|2"), ("PQ-STACK-STREAM", ""),
                          ("PQ-STACK-REVOKED", "PQ-STACK-STREAM"), ("PQ-STACK-FAIL-CLOSED", ""),

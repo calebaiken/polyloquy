@@ -15,23 +15,63 @@ kc = runpy.run_path(str(HERE / "audit-keycloak.py"))
 db, require, digest = (kc[key] for key in ("db", "require", "digest"))
 
 
-def markers(log, revision, package, volume):
-    boot = kc["boot_id"](log)
+def markers(log, revision, package, volume, *, reboot=False):
+    if reboot:
+        starts = list(re.finditer(r"^PQ-BEGIN ", log, re.MULTILINE))
+        require(len(starts) == 2, "Expected a full reboot")
+        first, second = log[:starts[1].start()], log[starts[1].start():]
+        boot = (kc["boot_id"](first, restart=True), kc["boot_id"](second))
+        require(boot[0] != boot[1], "Reused boot identifier")
+        history = one_hash(first, "HISTORY")
+        cold = one_hash(first, "COLD")
+        require(cold != volume, "Expected a new refusal in the final database")
+        guest_checks(first, "PQ-REQUEST-REBOOT")
+        guest_checks(second, "PQ-END 0")
+    else:
+        boot = kc["boot_id"](log)
+        guest_checks(log, "PQ-END 0")
     require(re.fullmatch("[0-9a-f]{40}", revision) and re.fullmatch("[0-9a-f]{64}", package)
             and re.fullmatch("[0-9a-f]{64}", volume), "Invalid input pin")
-    require(log.count("nginx.deb: OK") == 1 and log.index("nginx.deb: OK") < log.index("PQ-STACK-NGINX-VERIFIED")
-            and log.index("PQ-STACK-COLD ") < log.index("PQ-END 0"), "Missing guest checks")
-    rows = re.findall(r"^PQ-(?:STACK|LIVE)-[^\n]*", log, re.MULTILINE)
+    package_row = "LIVE-PACKAGE " + revision + " " + package
     expected = [
-        "LIVE-PACKAGE " + revision + " " + package, "STACK-EMPTY", "STACK-NGINX-VERIFIED",
+        package_row, "STACK-EMPTY", "STACK-NGINX-VERIFIED",
         "LIVE-START pqoriginal", "LIVE-READY pqoriginal", "STACK-ENROLLED",
         "STACK-LISTEN polyloquy 4317", "STACK-LISTEN pqproxy 8443", "STACK-PROXY-CHECKED",
         "STACK-MFA-TWO", "STACK-PASSIVE", "STACK-WORK-COMPLETE", "STACK-LISTEN polyloquy 4317",
         "STACK-RETRIED", "STACK-IN-FLIGHT", "STACK-KILLED", "STACK-LISTEN polyloquy 4317",
         "STACK-INTERRUPTED", "STACK-STREAM", "STACK-REVOKED", "STACK-ISSUER-OFFLINE", "STACK-FAIL-CLOSED",
         "LIVE-START pqoriginal", "LIVE-READY pqoriginal", "STACK-RESULT", "STACK-SQL 0|1|2|2",
-        "STACK-COLD " + volume,
+        "STACK-COLD " + (cold if reboot else volume),
     ]
+    if not reboot:
+        starts, receipt = lifecycle(log, expected, 4)
+    else:
+        expected.insert(expected.index("STACK-RESULT"), "STACK-HISTORY " + history)
+        starts, receipt = lifecycle(first, expected, 4)
+        more, _ = lifecycle(second, [
+            package_row, "STACK-REMOUNT " + cold, "STACK-NGINX-VERIFIED",
+            "LIVE-START pqoriginal", "LIVE-READY pqoriginal", "STACK-LISTEN polyloquy 4317",
+            "STACK-LISTEN pqproxy 8443", "STACK-ROTATED-AND-DENIED", "STACK-REOPENED " + history,
+            "STACK-SQL 0|1|2|2", "STACK-COLD " + volume,
+        ], 2)
+        starts.extend(more)
+    return boot, starts, receipt
+
+
+def one_hash(log, name):
+    values = re.findall(r"^PQ-STACK-" + name + r" ([0-9a-f]{64})$", log, re.MULTILINE)
+    require(len(values) == 1, "Missing or duplicate " + name)
+    return values[0]
+
+
+def guest_checks(log, end):
+    require(log.count("nginx.deb: OK") == 1 and log.index("PQ-BEGIN ") < log.index("PQ-LIVE-PACKAGE ")
+            < log.index("nginx.deb: OK") < log.index("PQ-STACK-NGINX-VERIFIED")
+            < log.index("PQ-STACK-COLD ") < log.index(end), "Missing guest checks")
+
+
+def lifecycle(log, expected, services):
+    rows = re.findall(r"^PQ-(?:STACK|LIVE)-[^\n]*", log, re.MULTILINE)
     pids, starts = [], []
     receipt = None
     for row, name in zip(rows, expected, strict=True):
@@ -43,8 +83,8 @@ def markers(log, revision, package, volume):
             row, raw = row.split(" ", 1)
             receipt = json.loads(raw)
         require(row == "PQ-" + name, "Unexpected service lifecycle")
-    require(len(set(pids)) == 4, "Expected two distinct agency replacements")
-    return boot, starts, receipt
+    require(len(set(pids)) == services, "Expected distinct service processes within a boot")
+    return starts, receipt
 
 
 def check_work(history, record):
@@ -140,7 +180,7 @@ def verify_database(path, record, *, fixture="guest"):
         check_interruption(events, actions, partial, usage)
         # The Windows proxy makes an extra anonymous startup probe. Both real
         # issuers require a rotated grant and recovery after an outage.
-        probes, after = {"guest": (1, 4), "keycloak": (2, 4), "synthetic": (2, 2)}[fixture]
+        probes, after = {"guest": (1, 4), "reboot": (1, 5), "keycloak": (2, 4), "synthetic": (2, 2)}[fixture]
         refused = events("security.auth_denied")
         require(len(refused) == probes + after and refused[probes - 1][0] < actions[0][0]
                 and refused[probes][0] > actions[-1][0]
@@ -196,20 +236,23 @@ def check_retries(source, record, node):
 def verify(args):
     require(args.disk.stat().st_size == 64 * 1024 ** 2 and not args.disk.is_symlink(), "Wrong disk")
     volume = digest(args.disk)
-    boot, starts, record = markers(kc["text"](args.serial), args.revision, args.package_sha256, volume)
-    require(boot != kc["check_stage"](args.stage), "Repeated boot")
+    boot, starts, record = markers(kc["text"](args.serial), args.revision, args.package_sha256,
+                                   volume, reboot=args.reboot)
+    boots = boot if args.reboot else (boot,)
+    require(kc["check_stage"](args.stage) not in boots, "Repeated boot")
     with TemporaryDirectory() as folder:
         # Only this stopped volume is read. Include WAL, lock and journal files.
         subprocess.run([str(args.seven_zip.resolve(strict=True)), "e", "-text", "-o" + folder,
                         str(args.disk.resolve()), "forum.sqlite*"], stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=True)
         path = Path(folder) / "forum.sqlite"
-        replayed = verify_database(path, record)
+        replayed = verify_database(path, record, fixture="reboot" if args.reboot else "guest")
         retries = check_retries(path, record, args.retry_node) if args.retry_node else None
     require(digest(args.disk) == volume, "Volume changed during readback")
     return dict(revision=args.revision, packageSha256=args.package_sha256, volumeSha256=volume,
                 startupSeconds=starts, installations=2, invocations=2, completed=1, interrupted=1, replayedEvents=replayed,
-                localRevocations=1, providerCleanup="pending", coldRetries=retries)
+                localRevocations=1, providerCleanup="pending", coldRetries=retries,
+                guestBoots=len(boots), authenticatedReopen=args.reboot)
 
 
 if __name__ == "__main__":
@@ -217,6 +260,7 @@ if __name__ == "__main__":
     for name in ("stage", "serial", "disk", "seven_zip"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--revision", required=True)
+    parser.add_argument("--reboot", action="store_true", help="Require authenticated continuity over two boots")
     parser.add_argument("--package-sha256", required=True)
     parser.add_argument("--retry-node", type=Path, help="Also retry on a fresh copy with the compiled server")
     print(json.dumps(verify(parser.parse_args()), indent=2))

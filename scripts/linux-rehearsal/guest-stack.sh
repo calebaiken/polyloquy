@@ -5,15 +5,38 @@ test "$(cat /sys/class/dmi/id/product_serial)" = PQ-DISPOSABLE-1215
 test "$(ls /sys/class/net)" = lo
 test "$(id -u)" = 0 && test "$run" = /run/pqlive && test "$PWD" = /opt/pqlive
 test "$db_started" = 1
-test ! -e /opt/polyloquy/current
-test ! -e /etc/polyloquy/runtime.env
+if test "$resume" = 1; then
+    test "$(readlink /opt/polyloquy/current)" = "$release"
+    test "$(readlink /etc/polyloquy/runtime.env)" = "$run/runtime.env"
+    cmp /etc/systemd/system/polyloquy.service "$release/packaging/linux/polyloquy.service"
+else
+    test ! -e /opt/polyloquy/current
+    test ! -e /etc/polyloquy/runtime.env
+fi
 test -z "$(ss -H -ltn 'sport = :4317 or sport = :8443')"
 trap 'echo "PQ-STACK-FAILED line $LINENO status $?"' ERR
 state=/var/lib/polyloquy
 media=/run/pqmedia
 client=$run/client
 prefix=$run/nginx
-# Only the dedicated, new, completely blank 64 MiB test volume may be initialized.
+# Preflight the optional ephemeral key drive before initializing anything.
+handoff=$media/stack-reboot.mjs
+if test -f "$handoff"; then
+    keys=()
+    for candidate in /sys/block/vd?; do
+        test -r "$candidate/serial" && test "$(cat "$candidate/serial")" = PQ-REBOOT-KEY || continue
+        keys+=("$candidate")
+    done
+    test "${#keys[@]}" = 1
+    keydisk="/dev/$(basename "${keys[0]}")"
+    test -b "$keydisk"
+    test "$(cat "${keys[0]}/ro")" = 0
+    test "$(lsblk -nro TYPE "$keydisk")" = disk
+    test "$(blockdev --getsize64 "$keydisk")" = 1048576
+    test -z "$(ls "${keys[0]}/holders")"
+    test -z "$(lsblk -nro MOUNTPOINT "$keydisk")"
+    if test "$resume" = 0; then cmp -s -n 1048576 "$keydisk" /dev/zero; fi
+fi
 volumes=()
 for device in /sys/block/vd?; do
     test -r "$device/serial" && test "$(cat "$device/serial")" = PQ-EMPTY-STACK || continue
@@ -29,25 +52,43 @@ test "$(blockdev --getsize64 "$volume")" = 67108864
 test -z "$(ls "$sysdev/holders")"
 test -z "$(lsblk -nro MOUNTPOINT "$volume")"
 test -z "$(ls -A "$state")"
-cmp -s -n 67108864 "$volume" /dev/zero
-mkfs.ext4 -q -E nodiscard -L PQAGENCY "$volume"
+if test "$resume" = 1; then
+    test "$(blkid -p -s TYPE -o value "$volume")" = ext4
+    test "$(blkid -p -s LABEL -o value "$volume")" = PQAGENCY
+    cold=$(sha256sum "$volume" | cut -d' ' -f1)
+    node "$handoff" open "$keydisk" "$revision" "$cold"
+    echo "PQ-STACK-REMOUNT $cold"
+else
+    # Only the dedicated, new, completely blank test volume may be initialized.
+    cmp -s -n 67108864 "$volume" /dev/zero
+    mkfs.ext4 -q -E nodiscard -L PQAGENCY "$volume"
+    useradd --system -U -M -d "$client" -s /usr/sbin/nologin pqclient
+    useradd --system -U -M -d "$prefix" -s /usr/sbin/nologin pqproxy
+    echo PQ-STACK-EMPTY
+fi
 mount -t ext4 -o nosuid,noexec,nodev "$volume" "$state"
 test "$(findmnt -no SOURCE "$state")" = "$volume"
-chown polyloquy:polyloquy "$state"
-chmod 0700 "$state"
-echo PQ-STACK-EMPTY
-useradd --system -U -M -d "$client" -s /usr/sbin/nologin pqclient
-useradd --system -U -M -d "$prefix" -s /usr/sbin/nologin pqproxy
 chown root:root "$run/operator"
 install -d -m 0700 -o pqclient -g pqclient "$client"
-install -m 0600 -o pqclient -g pqclient "$run/operator/bootstrap.json" "$client/"
+if test "$resume" = 1; then
+    test "$(stat -c '%U:%G:%a' "$state")" = polyloquy:polyloquy:700
+    test -s "$state/forum.sqlite"
+    test ! -e "$state/forum.sqlite.lock"
+    install -m 0600 -o pqclient -g pqclient "$run/reopen.json" "$client/"
+else
+    chown polyloquy:polyloquy "$state"
+    chmod 0700 "$state"
+    install -m 0600 -o pqclient -g pqclient "$run/operator/bootstrap.json" "$client/"
+fi
 install -d -m 0700 "$run/input"
 install -d -m 0755 "$prefix"
 install -d -m 0700 -o pqproxy -g pqproxy "$prefix/logs" "$prefix/temp"
 (cd "$media" && sha256sum --strict --check nginx.sha256)
 test "$(dpkg-deb -f "$media/nginx.deb" Version)" = 1.26.3-3+deb13u10
-install -d -m 0755 /opt/pqnginx
-dpkg-deb -x "$media/nginx.deb" /opt/pqnginx
+if test "$resume" = 0; then
+    install -d -m 0755 /opt/pqnginx
+    dpkg-deb -x "$media/nginx.deb" /opt/pqnginx
+fi
 proxy=/opt/pqnginx/usr/sbin/nginx
 test "$("$proxy" -v 2>&1)" = 'nginx version: nginx/1.26.3'
 openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=Agency \
@@ -73,8 +114,10 @@ NGINX
 chmod 0644 "$prefix/nginx.conf"
 runuser -u pqproxy -- "$proxy" -t -e stderr -p "$prefix/" -c nginx.conf
 test -z "$(find "$release" -xdev ! -type l \( ! -user root -o -perm /022 \) -print -quit)"
-ln -sT "$release" /opt/polyloquy/current
-install -m 0644 "$release/packaging/linux/polyloquy.service" /etc/systemd/system/polyloquy.service
+if test "$resume" = 0; then
+    ln -sT "$release" /opt/polyloquy/current
+    install -m 0644 "$release/packaging/linux/polyloquy.service" /etc/systemd/system/polyloquy.service
+fi
 systemctl daemon-reload
 echo PQ-STACK-NGINX-VERIFIED
 wait_client() {
@@ -112,6 +155,7 @@ stop_services() {
 }
 trap 'systemctl stop pqproxy.service polyloquy.service 2>/dev/null || true; stop_issuer; stop_cluster' EXIT
 start_issuer pqoriginal
+if test "$resume" = 0; then
 runuser -u pqclient -- env -i HOME="$client" PATH=/usr/bin:/bin LC_ALL=C.UTF-8 \
     NODE_EXTRA_CA_CERTS="$run/issuer.crt" node --max-old-space-size=80 --v8-pool-size=1 \
     scripts/linux-rehearsal/guest-stack.mjs &
@@ -128,12 +172,17 @@ operator bootstrap-owner owner
 operator enroll-device one
 operator enroll-device two
 echo PQ-STACK-ENROLLED
+fi
 systemctl start polyloquy
 ready 4317 polyloquy polyloquy
 systemd-run --quiet --unit=pqproxy --service-type=exec --uid=pqproxy --gid=pqproxy \
     -p NoNewPrivileges=true -p UMask=0077 -p ProtectSystem=strict -p "ReadWritePaths=$prefix/logs $prefix/temp" \
     "$proxy" -e stderr -p "$prefix/" -c nginx.conf -g 'daemon off;'
 ready 8443 pqproxy pqproxy
+if test "$resume" = 1; then
+    runuser -u pqclient -- env -i HOME="$client" PATH=/usr/bin:/bin LC_ALL=C.UTF-8 \
+        NODE_EXTRA_CA_CERTS="$run/issuer.crt" node --max-old-space-size=80 --v8-pool-size=1 "$handoff" client
+else
 touch "$run/online"
 wait_client restart
 systemctl restart polyloquy
@@ -173,6 +222,7 @@ wait_client reconnect
 start_issuer pqoriginal
 touch "$run/returned"
 wait "$driver"
+fi
 stop_services
 stop_issuer
 result=$(pg psql -X -qAtw -v ON_ERROR_STOP=1 -h /var/lib/pqlabpg -p 15432 pqoriginal <<'SQL'
@@ -191,4 +241,9 @@ test ! -s "$prefix/logs/error.log"
 sync
 umount "$state"
 trap - EXIT
-echo "PQ-STACK-COLD $(sha256sum "$volume" | cut -d' ' -f1)"
+cold=$(sha256sum "$volume" | cut -d' ' -f1)
+echo "PQ-STACK-COLD $cold"
+if test "$resume" = 0 && test -f "$handoff"; then
+    runuser -u pqclient -- cat "$client/reopen.json" | node "$handoff" seal "$keydisk" "$revision" "$cold"
+    touch /run/pq-reboot
+fi

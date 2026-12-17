@@ -125,7 +125,8 @@ def make(args):
     # Two emulated JVM starts and a full database restore can exceed the
     # short single-service rehearsal. A new NoCloud instance installs this
     # per-boot script on the clean build overlay. Product timeouts are unchanged.
-    instance = ("iid-pq-agency-stack" if args.kc_stack else
+    instance = ("iid-pq-stack-reboot" if args.stack_reboot else
+                "iid-pq-agency-stack" if args.kc_stack else
                 "iid-pq-live-keycloak" if args.kc_live else "iid-polyloquy-isolated-01")
     hook = HOOK.replace("timeout 1400s", "timeout 6000s") if args.kc_live or args.kc_stack else HOOK
     cloud = {"disable_root": True, "write_files": [{
@@ -153,6 +154,8 @@ def make(args):
         elif args.kc_live or args.kc_stack:
             files["guest-exercise.sh"] = (HERE / "guest-keycloak-live.sh").read_bytes().replace(b"\r\n", b"\n")
             modules = ["keycloak-profile.mjs", "support/identity-forms.mjs"]
+            if args.stack_reboot:
+                modules.append("linux-rehearsal/stack-reboot.mjs")
             if args.kc_stack:
                 files.update(pinned_packages(args.kc_stack, "nginx-packages.json", "nginx.sha256", ".deb"))
                 modules.extend(("linux-rehearsal/guest-stack.sh", "linux-rehearsal/guest-stack.mjs",
@@ -212,4 +215,8 @@ if __name__ == "__main__":
     mode.add_argument("--kc-live", action="store_true")
     mode.add_argument("--kc-stack", type=Path, metavar="DEB_DIRECTORY")
     mode.add_argument("--identity-only", action="store_true")
-    make(parser.parse_args())
+    parser.add_argument("--stack-reboot", action="store_true", help="Reopen the same stack on a second boot")
+    options = parser.parse_args()
+    if options.stack_reboot and not options.kc_stack:
+        parser.error("--stack-reboot requires --kc-stack")
+    make(options)

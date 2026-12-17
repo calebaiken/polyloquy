@@ -12,6 +12,20 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Authenticated Debian reboot, 2026-12-17
+
+[Reproduction steps](../scripts/linux-rehearsal/STACK.md#reopen-the-same-agency-after-a-full-reboot) · [Guest check](../scripts/linux-rehearsal/stack-reboot.mjs) · [Independent audit](../scripts/linux-rehearsal/audit-stack.py)
+
+The [653cbc1 release](https://github.com/calebaiken/polyloquy/commit/653cbc1a7bae54a44f676bac94597244a8588b92) ran on an isolated Debian 13.8 guest with PostgreSQL, Keycloak, nginx and the packaged systemd service. The rehearsal media SHA-256 was `2530050c429913c530249a5c67ce4be406e2463eccf7f87023420f4d14da2994`. Independent media readback matched the pinned archives, 76 distinct dependency packages, 32 server and shared outputs and 11 web assets. No application code or device policy changed for this check.
+
+The first attempt stalled during the second kernel startup with WHPX virtual processor exit code 4. The databases had stopped and the agency disk had been unmounted. The test process was stopped after its CPU and log ceased advancing. The audit rejects this attempt. A fresh run with the same medium and `clearcpuid=hypervisor` on the guest kernel command line completed both boots and powered down with emulator exit 0. The Windows host stayed running.
+
+Two protocol clients signed in with MFA. On the first boot one mock task completed and a second was interrupted by a process kill after a committed stream write. Systemd recovered the service. A local device revocation cut off the open stream. The other device lost access during an issuer outage and regained it after the issuer returned. After an orderly service stop and full guest reboot, the original volume hash matched before remount. The second boot reused the databases without provisioning users or enrolling devices. Both refresh grants rotated. The revoked installation received HTTP 401 with the new token. The active installation recovered its original session and matching history.
+
+Two independent reads of the stopped SQLite database confirmed 44 replayed events, 1,250 bytes of preserved partial output, one invocation and one usage entry per task, 13 successful commands and six session refusals including the anonymous probe. Six exact retries on a copy returned the existing results. Six conflicting requests were refused. There were no new provider calls or changed rows. Three altered request fingerprints produced conflicts. Nine incomplete or altered boot records were refused. The earlier single-boot audit still passed. The first offline upgrade test could not start Git Bash through the restricted process boundary. With Git Bash available, all 13 Python and seven Node tests passed.
+
+Local evidence is under `docs/local/reboot-1217/`. Test credentials stayed in the disposable lab. The temporary key drive's backing file remained blank. No key or disk is included in Git. The per-boot lab hook starts the services. This covers a real guest reboot of the same agency after a service crash. A whole-machine power loss during a write, a coordinated backup restore with device invalidation, unattended service startup under production secret custody and installed Windows/iPhone use over a trusted private route remain separate. Provider cleanup intentionally remained pending for the denial test.
+
 ### Debian restart and request retries, 2026-12-17
 
 [Release 653cbc1](https://github.com/calebaiken/polyloquy/commit/653cbc1a7bae54a44f676bac94597244a8588b92) · [Procedure](../scripts/linux-rehearsal/STACK.md) · [Host audit](../scripts/linux-rehearsal/audit-stack.py) · [Retry check](../scripts/linux-rehearsal/check-stack-retries.mjs)

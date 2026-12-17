@@ -70,7 +70,33 @@ $volume = @('-drive','if=none,id=pqstate,format=raw,file=agency.raw',
 Invoke-PolyloquyGuest stack.qcow2 stack.iso stack.log $ram -fwInputs $volume -WindowsHypervisor
 ```
 
-Disk enumeration can change when an extra device is attached. The boot hook requires one read-only `CIDATA` ISO. The guest requires an empty state directory and exactly one writable `PQ-EMPTY-STACK` disk. It checks the size, device type, mounts, holders and all 64 MiB for zero bytes before initializing that disk. The packaged systemd unit uses its usual state path. The packaged nginx server block runs unchanged inside a test-only HTTP configuration. All temporary keys and service credentials remain in guest tmpfs. The synthetic realm, sessions and agency history on the disks remain sensitive. Preserve failed runs separately.
+Disk enumeration can change when an extra device is attached. The boot hook requires one read-only `CIDATA` ISO. The guest requires an empty state directory and exactly one writable `PQ-EMPTY-STACK` disk. It checks the size, device type, mounts, holders and all 64 MiB for zero bytes before initializing that disk. The packaged systemd unit uses its usual state path. The packaged nginx server block runs unchanged inside a test-only HTTP configuration. The default single-boot exercise keeps the temporary keys and service credentials in guest tmpfs. The synthetic realm, sessions and agency history on the disks remain sensitive. Preserve failed runs separately.
+
+## Reopen the same agency after a full reboot
+
+Use the same checks and **new** overlay, agency disk and log from the fresh-run procedure above. Make this choice before building the medium or starting QEMU. This variant runs the first exercise, stops the services cleanly after the earlier process crash, then reboots Debian once and starts the stack again from the per-boot hook. It exercises continuity of the existing databases. Recovery from a backup must instead invalidate the old device grants.
+
+1. Add `--stack-reboot` beside `--kc-stack $packages` in the media command. The option requires the combined service exercise.
+2. On this Windows hypervisor, add `clearcpuid=hypervisor` to the **guest** kernel command line in the local copy of `Invoke-PolyloquyGuest`, immediately after `ro`. Keep the other arguments and resource checks. The default kernel configuration stalled at the second kernel startup on this host. Never resume an incomplete run using the stopped disk.
+3. After preparing `$volume`, replace the launch line with the following block. Keep `snapshot=on` on the key drive only. Use a private scratch directory, including for QEMU temporary files. Do not log or export scratch contents.
+
+```powershell
+$keyPath = Join-Path $PWD 'scratch.raw'
+$blank = [IO.File]::Open($keyPath, 'CreateNew', 'Write', 'None')
+try { $blank.SetLength(1MB) } finally { $blank.Dispose() }
+$zero = '30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58'
+if ((Get-FileHash $keyPath).Hash -ne $zero) { throw 'Nonblank scratch volume' }
+$volume += @('-drive','if=none,id=pqkey,format=raw,snapshot=on,file=scratch.raw',
+             '-device','virtio-blk-pci,drive=pqkey,serial=PQ-REBOOT-KEY')
+Invoke-PolyloquyGuest stack.qcow2 stack.iso stack.log $ram -fwInputs $volume -WindowsHypervisor
+if ((Get-FileHash $keyPath).Hash -ne $zero) { throw 'Unexpected scratch write' }
+```
+
+The isolated driver saves synthetic refresh credentials and the service environment in an AES-256-GCM envelope. The binding includes the candidate revision and the SHA-256 of the unmounted agency volume. The key is generated in the guest and written only to the temporary QEMU snapshot of the extra 1 MiB disk. This keeps the key out of the retained overlay and agency disk. Temporary files, paging and crash dumps can still hold sensitive data. This mechanism is for disposable tests only.
+
+The second boot must have a new kernel boot ID. It verifies the envelope before mounting the original volume and creates fresh loopback certificates. It skips account creation, device enrollment and disk formatting. Both clients must successfully rotate their original sessions. The active client must see the same session, scheduler, tasks, native state and replay events. A fresh issuer grant for the locally revoked installation must receive HTTP 401.
+
+After QEMU exits, add `--reboot` to the host audit below. Include `--retry-node` with the absolute Node executable to repeat requests on copies. A valid run now requires a fifth post-revocation refusal, identical history digests and the first stopped volume hash at remount. Process IDs may repeat across boots. Any missing marker, a stalled guest or a failed audit leaves the test open.
 
 ## Check from Windows
 

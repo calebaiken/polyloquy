@@ -4,11 +4,17 @@ This roadmap continues the accepted foundation. It does not replace working prov
 
 Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub milestones [A](https://github.com/calebaiken/polyloquy/milestone/1), [B](https://github.com/calebaiken/polyloquy/milestone/2), [C](https://github.com/calebaiken/polyloquy/milestone/3), [D](https://github.com/calebaiken/polyloquy/milestone/4) and [E](https://github.com/calebaiken/polyloquy/milestone/5) hold the persistent project record. [A1](https://github.com/calebaiken/polyloquy/issues/1) is delivered; [A2](https://github.com/calebaiken/polyloquy/issues/2) remains separate. The authoritative BYO-VPS clarification brings **E0 shared-state/runtime proof** forward now, followed by E1 security/pairing review and E2 native-client spike. [B inbox activation](https://github.com/calebaiken/polyloquy/issues/3) remains the next runtime-domain increment and can advance independently of client packaging.
 
+## Authenticated Debian reboot, 2026-12-17
+
+[Two boots of the same installation](ALPHA_PROGRESS.md#authenticated-debian-reboot-2026-12-17) verified continuity of the original PostgreSQL and agency databases. Both test clients refreshed their grants. The active device saw the same completed task, interrupted reply and replay history. The locally revoked device was refused again. [Repeat the exercise](../scripts/linux-rehearsal/STACK.md#reopen-the-same-agency-after-a-full-reboot) on new disks for a changed release.
+
+For [E3](https://github.com/calebaiken/polyloquy/issues/9), the next recovery check should restore the interrupted agency and matching issuer backup in an isolated environment. Verify rejection of all old grants, a new agency epoch and preserved bounded work before allowing new activity. Keep actual installed clients, real device authorization, private routing and operator-managed service startup as separate acceptance checks.
+
 ## Debian interruption and duplicate prevention, 2026-12-17
 
 [Two offline runs](ALPHA_PROGRESS.md#debian-restart-and-request-retries-2026-12-17) verified [653cbc1](https://github.com/calebaiken/polyloquy/commit/653cbc1a7bae54a44f676bac94597244a8588b92) with systemd, nginx, Keycloak and PostgreSQL. The guest restarted automatically during a streamed task. Reopening a stopped copy and retrying sends, activations and run requests produced no new model calls. [Repeat the checks](../scripts/linux-rehearsal/STACK.md#repeat-requests-after-shutdown) after a package change.
 
-For [E3](https://github.com/calebaiken/polyloquy/issues/9), the next recovery check should reopen the interrupted agency and issuer on a new boot, with independent restore evidence and refusal of the previously revoked installation. The disposable service exercise uses temporary secrets. Installed clients, trusted private networking and long-term operation remain separate gates.
+The later [authenticated reboot](#authenticated-debian-reboot-2026-12-17) extends this result to a second boot of the original installation.
 
 ## Bounded replay, 2026-12-17
 

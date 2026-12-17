@@ -6,11 +6,21 @@ test "$(ls /sys/class/net)" = lo
 test "$(id -u)" = 0
 test "$PWD" = /run/pqmedia
 test "$(findmnt -no FSTYPE /run)" = tmpfs
-test ! -e /etc/systemd/system/polyloquy.service
+resume=0
+if test -f stack-reboot.mjs && test -f /var/lib/pq-reboot.sealed; then
+    test -f guest-stack.sh
+    test ! -L /var/lib/pq-reboot.sealed
+    test "$(stat -c '%U:%G:%a' /var/lib/pq-reboot.sealed)" = root:root:600
+    resume=1
+else
+    test ! -e /etc/systemd/system/polyloquy.service
+    test ! -e /var/lib/pqlive
+    test ! -e /opt/pqlive
+fi
 test ! -e /var/lib/polyloquy/forum.sqlite
 test ! -e /var/lib/pqdr
-test ! -e /var/lib/pqlive
-test ! -e /opt/pqlive
+test ! -L /var/lib/pqlive
+test ! -L /opt/pqlive
 test ! -e /run/pqlive
 kc=/opt/pqkc/keycloak-26.8.2
 test -s "$kc/lib/quarkus/quarkus-application.dat"
@@ -41,8 +51,12 @@ CHECK
 echo "PQ-LIVE-PACKAGE $revision $hash"
 umask 022
 install -d /opt/pqlive/scripts/{support,linux-rehearsal}
-ln -s "$release/dist" /opt/pqlive/dist
-ln -s "$release/node_modules" /opt/pqlive/node_modules
+for link in dist node_modules; do
+    if test "$resume" = 0; then
+        ln -sT "$release/$link" "/opt/pqlive/$link"
+    fi
+    test "$(readlink "/opt/pqlive/$link")" = "$release/$link"
+done
 install -m 0644 keycloak-profile.mjs /opt/pqlive/scripts/
 install -m 0644 identity-forms.mjs /opt/pqlive/scripts/support/
 if test -f guest-stack.sh; then
@@ -89,6 +103,10 @@ check_port() {
     [[ $listeners = *"127.0.0.1:$1 "* ]]
 }
 check_port 15432
+if test "$resume" = 1; then
+    # Existing database and clients only. Never invoke the admin bootstrap on resume.
+    touch "$run/pqoriginal"
+else
 password=$(openssl rand -hex 32)
 admin=$(openssl rand -hex 32)
 pg psql -X -w -q -v ON_ERROR_STOP=1 -h /var/lib/pqlabpg -p 15432 postgres <<SQL
@@ -113,6 +131,7 @@ KC_DB_POOL_MAX_SIZE=3
 ENV
 printf 'KC_BOOTSTRAP_ADMIN_USERNAME=disposable\nKC_BOOTSTRAP_ADMIN_PASSWORD=%s\n' "$admin" >"$run/bootstrap.env"
 unset password admin
+fi
 issuer_instance=0
 start_issuer() {
     local db=$1 bootstrap=() begin=$SECONDS logfile
