@@ -12,6 +12,12 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows 0.1.24, 2026-12-17
+
+[Client fd11170](https://github.com/calebaiken/polyloquy/commit/fd111708c1c3dc17532c862129026f23c3635667) · [Windows package verification](../packaging/windows/README.md#0124-windows-package-verification)
+
+Build 25 packages the credential readback and brief cache lock fixes. The full source suite ran before the version-only manifest bump. The subsequent release build verified its locked packages offline and the portable ZIP against the committed client. The unsigned MSI passed package validation and independent payload readback. A hidden, signed-out standalone run checked four destinations and three bundled runtimes. The previous 0.1.20 installation remains untouched. No installed-client sign-in, upgrade, protected ticket, physical phone or Linux acceptance follows from this result. The next Windows check needs a clean account or test machine for the installed 0.1.23 to 0.1.24 upgrade, Start launch, protected entry and removal. Retain the prior negative results below.
+
 ### Windows credential readback, 2026-12-17
 
 [Reproduction and failure rules](NATIVE_AUTH.md#windows-sign-out-readback) · [Agency restart test](POSTGRES_IDENTITY_LAB.md#retrying-after-replacing-the-agency-process)
