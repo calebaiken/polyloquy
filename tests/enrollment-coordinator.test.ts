@@ -4,7 +4,8 @@ import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createServer} from 'node:http';
-import {mkdtempSync,writeFileSync} from 'node:fs';
+import {writeFileSync} from 'node:fs';
+import {enrollmentTemp} from './enrollment-temp.fixture.js';
 import {join,basename} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {SignJWT,exportJWK,generateKeyPair,type JWTPayload} from 'jose';
@@ -139,7 +140,7 @@ test('unresolved persisted create marker blocks a new ledger/coordinator without
  try{await assert.rejects(coordinator.issue(authorization,f.headers,f.input()),status(503));assert.equal(f.creates,0);assert.equal(ledger.hasOutstandingCreates(),true);}finally{coordinator.close();}
 });
 test('actual SQLite reopen keeps uncertain outstanding call blocked after late old-store settlement fails',async t=>{
- const folder=mkdtempSync(join(process.cwd(),'docs/local/enrollment-reopen-')),dbPath=join(folder,'agency.sqlite');
+ const folder=enrollmentTemp('enrollment-reopen-'),dbPath=join(folder,'agency.sqlite');
  const f=await fixture(t,dbPath),authorization=`Bearer ${await f.token()}`;let release=()=>{};
  f.createWith(target=>new Promise(resolve=>{release=()=>resolve(profileReadback(target,randomUUID()));}));
  const request=f.coordinator.issue(authorization,f.headers,f.input());

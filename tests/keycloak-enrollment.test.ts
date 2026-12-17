@@ -4,7 +4,8 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {rmSync} from 'node:fs';
+import {enrollmentTemp} from './enrollment-temp.fixture.js';
 import {resolve,join,dirname,basename} from 'node:path';
 import {Store} from '../server/storage.js';
 import {AgencySecurity,bootstrapOwner,enrollOperatorDevice,type Principal} from '../server/security.js';
@@ -16,7 +17,7 @@ const issuer='https://idp.invalid/realms/registration-component';
 const creatorToken='synthetic-creator-token-'+randomUUID(),rat='synthetic-registration-token-'+randomUUID(),resigned='synthetic-resigned-token-'+randomUUID();
 const json=(value:unknown,status=200,headers:Record<string,string>={})=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json',...headers}});
 async function fixture(t:TestContext,allowPendingRetirement=false){
- const parent=mkdtempSync(resolve('docs/local/keycloak-enrollment-fixture-')),vault=await RegistrationCredentialVault.open({directory:join(parent,'private'),issuer});
+ const parent=enrollmentTemp('keycloak-enrollment-fixture-'),vault=await RegistrationCredentialVault.open({directory:join(parent,'private'),issuer});
  const store=new Store(':memory:'),identity=bootstrapOwner(store,{issuer,subject:'synthetic-owner'}),device=enrollOperatorDevice(store,{clientId:'polyloquy-device-'+randomUUID(),label:'Fixture owner'});
  const security=new AgencySecurity(store,{issuer,audience:'polyloquy-api',introspectionClientId:'polyloquy-api',introspectionSecret:'synthetic-no-network-introspection-secret'});
  const principal:Principal={identity,deviceId:device.id,claims:{azp:device.clientId,sub:identity.subject,exp:Math.floor(Date.now()/1000)+300,acr:'2',auth_time:Math.floor(Date.now()/1000)},token:'not-a-signed-token',freshUntil:0},ledger=new EnrollmentLedger(store,security);

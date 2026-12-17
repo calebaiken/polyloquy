@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync,existsSync,symlinkSync,linkSync} from 'node:fs';
+import {mkdirSync,writeFileSync,rmSync,existsSync,symlinkSync,linkSync} from 'node:fs';
+import {enrollmentTemp} from './enrollment-temp.fixture.js';
 import {resolve,join,dirname,basename} from 'node:path';
 import {SignJWT,generateKeyPair,exportJWK,type JWTPayload} from 'jose';
 import Fastify from 'fastify';
@@ -16,7 +17,7 @@ import {openKeycloakEnrollmentAdapters} from '../server/keycloak-enrollment.js';
 import {RegistrationCredentialVault} from '../server/enrollment-vault.js';
 const secret='synthetic-factory-introspection-secret',serviceSecret='synthetic-factory-creator-secret-32',creatorToken='synthetic-factory-creator-token-'+randomUUID(),rat='synthetic-factory-registration-token-'+randomUUID();
 const oidc=(issuer:string,testLoopback=false)=>({issuer,audience:'polyloquy-api',introspectionClientId:'polyloquy-api',introspectionSecret:secret,testLoopback});
-function root(){const directory=mkdtempSync(resolve('docs/local/enrollment-factory-fixture-'));mkdirSync(join(directory,'application'));return {directory,path:join(directory,'application/agency.sqlite'),privateDirectory:join(directory,'workspace-private'),workspace:join(directory,'workspace')};}
+function root(){const directory=enrollmentTemp('enrollment-factory-fixture-');mkdirSync(join(directory,'application'));return {directory,path:join(directory,'application/agency.sqlite'),privateDirectory:join(directory,'workspace-private'),workspace:join(directory,'workspace')};}
 function remove(directory:string){assert.equal(dirname(directory),resolve('docs/local'));assert(basename(directory).startsWith('enrollment-factory-fixture-'));rmSync(directory,{recursive:true,force:true});}
 test('trusted async factory provisions through actual HTTP then exact pending claim persists one grant',async t=>{
  const f=root(),keys=await generateKeyPair('RS256'),jwk={...await exportJWK(keys.publicKey),alg:'RS256',use:'sig',kid:'factory-reference'};

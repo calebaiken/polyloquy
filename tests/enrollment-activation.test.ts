@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
+import {readFileSync,writeFileSync} from 'node:fs';
+import {enrollmentTemp} from './enrollment-temp.fixture.js';
 import {join,basename} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {AgencySecurity,enrollOperatorDevice,resetSecurityEpoch} from '../server/security.js';
@@ -133,7 +134,7 @@ test('capacity reservation transitions into the sixteenth active grant without a
  await assert.rejects(f.coordinator.issue(invite.owner,f.headers,{requestKey:randomUUID(),label:'Over capacity',platform:'windows',redirectUri:'http://127.0.0.1:49199/callback'}),status(409));assert.equal(f.creates,1);
 });
 test('actual SQLite reopen preserves one consumed grant and stores neither invitation nor access token',async t=>{
- const folder=mkdtempSync(join(process.cwd(),'docs/local/activation-reopen-')),dbPath=join(folder,'agency.sqlite'),f=await activationFixture(t,dbPath),invite=await f.invite();
+ const folder=enrollmentTemp('activation-reopen-'),dbPath=join(folder,'agency.sqlite'),f=await activationFixture(t,dbPath),invite=await f.invite();
  await f.claimer.claim(invite.authorization,f.headers,invite.claim);f.claimer.close();f.coordinator.close();f.stopStore();
  const reopened=new Store(dbPath),security=new AgencySecurity(reopened,f.security.options),ledger=new EnrollmentLedger(reopened,security);
  try{

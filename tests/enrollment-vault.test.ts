@@ -3,14 +3,15 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
-import {mkdtempSync,rmSync,mkdirSync,readFileSync,existsSync,unlinkSync} from 'node:fs';
+import {rmSync,mkdirSync,readFileSync,existsSync,unlinkSync} from 'node:fs';
+import {enrollmentTemp} from './enrollment-temp.fixture.js';
 import {spawn} from 'node:child_process';
 import {join,resolve,dirname,basename} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {RegistrationCredentialVault,privatePosixCustody,type PosixCustodyMetadata,type RegistrationTarget} from '../server/enrollment-vault.js';
 const issuer='https://idp.invalid/realms/vault-component',token='synthetic-registration-token-'+randomUUID();
 async function fixture(t:TestContext){
- const parent=mkdtempSync(resolve('docs/local/enrollment-vault-fixture-')),directory=join(parent,'private');
+ const parent=enrollmentTemp('enrollment-vault-fixture-'),directory=join(parent,'private');
  const opened:RegistrationCredentialVault[]=[];
  t.after(()=>{for(const vault of opened)vault.close();assert.equal(dirname(parent),resolve('docs/local'));assert(basename(parent).startsWith('enrollment-vault-fixture-'));rmSync(parent,{recursive:true,force:true});});
  const open=async(value=issuer)=>{const vault=await RegistrationCredentialVault.open({directory,issuer:value});opened.push(vault);return vault;};
