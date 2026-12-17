@@ -91,12 +91,16 @@ export async function withTestAgency(exercise) {
     const { port } = probe.address();
     await new Promise(resolve => probe.close(resolve));
     origin = 'http://' + host + ':' + port;
-    child = spawn(process.execPath, [...nodeArgs, 'dist/server/main.js'], {
+    const pending = spawn(process.execPath, [...nodeArgs, 'dist/server/main.js'], {
       windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
       env: { ...env, FORUM_AUTH_MODE: 'oidc', FORUM_DATA_DIR: directory, FORUM_PORT: String(port),
         FORUM_OIDC_ISSUER: issuer, FORUM_OIDC_AUDIENCE: 'polyloquy-api', FORUM_OIDC_CLIENT_ID: 'inspector',
         FORUM_OIDC_CLIENT_SECRET: secret, NODE_EXTRA_CA_CERTS: tls.cert },
     });
+    // A failed spawn emits error without starting a child. Leave cleanup disarmed
+    // until the OS confirms the launch so stop() cannot mask that failure.
+    await once(pending, 'spawn');
+    child = pending;
     exited = once(child, 'exit');
     const [ready] = await Promise.race([
       once(child.stdout, 'data', { signal: AbortSignal.timeout(15000) }),

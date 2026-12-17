@@ -22,13 +22,25 @@ test "$(cat /sys/class/dmi/id/product_serial)" = 'PQ-DISPOSABLE-1215'
 test "$(ls /sys/class/net)" = lo
 exec >/dev/ttyS0 2>&1
 echo PQ-BEGIN "$(cat /proc/sys/kernel/random/boot_id)"
-mkdir -p /run/pqmedia
-mount -o ro,nodev,nosuid,noexec /dev/vdb /run/pqmedia
-cd /run/pqmedia
-rc=0
-timeout 1400s bash run.sh || rc=$?
-cd /
-umount /run/pqmedia || rc=1
+# Explicit virtio PCI devices can precede the system drive. Require one
+# read-only ISO with our NoCloud label, regardless of enumeration order.
+rc=1
+media=()
+for node in /sys/block/vd?; do
+    test -r "$node/ro" && test "$(cat "$node/ro")" = 1 || continue
+    device="/dev/$(basename "$node")"
+    test "$(blkid -p -s TYPE -o value "$device")" = iso9660 || continue
+    test "$(blkid -p -s LABEL -o value "$device")" = CIDATA || continue
+    media+=("$device")
+done
+if test "${#media[@]}" = 1 && mkdir -p /run/pqmedia &&
+   mount -t iso9660 -o ro,nodev,nosuid,noexec "${media[0]}" /run/pqmedia; then
+    rc=0
+    (cd /run/pqmedia && timeout 1400s bash run.sh) || rc=$?
+    umount /run/pqmedia || rc=1
+else
+    echo PQ-MEDIA-REFUSED
+fi
 sync
 action=poweroff
 if test "$rc" = 0 && test -f /run/pq-reboot; then
@@ -113,8 +125,9 @@ def make(args):
     # Two emulated JVM starts and a full database restore can exceed the
     # short single-service rehearsal. A new NoCloud instance installs this
     # per-boot script on the clean build overlay. Product timeouts are unchanged.
-    instance = "iid-pq-live-keycloak" if args.kc_live else "iid-polyloquy-isolated-01"
-    hook = HOOK.replace("timeout 1400s", "timeout 6000s") if args.kc_live else HOOK
+    instance = ("iid-pq-agency-stack" if args.kc_stack else
+                "iid-pq-live-keycloak" if args.kc_live else "iid-polyloquy-isolated-01")
+    hook = HOOK.replace("timeout 1400s", "timeout 6000s") if args.kc_live or args.kc_stack else HOOK
     cloud = {"disable_root": True, "write_files": [{
         "path": "/var/lib/cloud/scripts/per-boot/95-polyloquy",
         "permissions": "0700", "content": hook,
@@ -136,10 +149,17 @@ def make(args):
         if args.stage_only:
             check = HERE.parent / "verify-restore-interruption.mjs"
             files[check.name] = check.read_bytes().replace(b"\r\n", b"\n")
-        elif args.kc_live:
+        elif args.kc_live or args.kc_stack:
             files["guest-exercise.sh"] = (HERE / "guest-keycloak-live.sh").read_bytes().replace(b"\r\n", b"\n")
-            for module in ("linux-rehearsal/guest-keycloak.mjs", "keycloak-profile.mjs",
-                           "support/identity-forms.mjs", "support/identity-restore.mjs", "support/loopback-proxy.mjs"):
+            modules = ["keycloak-profile.mjs", "support/identity-forms.mjs"]
+            if args.kc_stack:
+                files.update(pinned_packages(args.kc_stack, "nginx-packages.json", "nginx.sha256", ".deb"))
+                modules.extend(("linux-rehearsal/guest-stack.sh", "linux-rehearsal/guest-stack.mjs",
+                                "linux-rehearsal/stack-api.mjs", "linux-rehearsal/stack-config.py"))
+            else:
+                modules.extend(("linux-rehearsal/guest-keycloak.mjs", "support/identity-restore.mjs",
+                                "support/loopback-proxy.mjs"))
+            for module in modules:
                 files[Path(module).name] = (HERE.parent / module).read_bytes().replace(b"\r\n", b"\n")
         elif args.kc_stage:
             files.update(pinned_packages(args.kc_stage, "kc26-packages.json", "keycloak.sha256"))
@@ -189,5 +209,6 @@ if __name__ == "__main__":
     mode.add_argument("--pg-stage", type=Path, metavar="DEB_DIRECTORY")
     mode.add_argument("--kc-stage", type=Path, metavar="PACKAGE_DIRECTORY")
     mode.add_argument("--kc-live", action="store_true")
+    mode.add_argument("--kc-stack", type=Path, metavar="DEB_DIRECTORY")
     mode.add_argument("--identity-only", action="store_true")
     make(parser.parse_args())

@@ -1,0 +1,117 @@
+"""Verify the networkless integration run against a fresh read of its agency disk."""
+import argparse
+from contextlib import closing
+import json
+from pathlib import Path
+import re
+import runpy
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+
+HERE = Path(__file__).resolve().parent
+kc = runpy.run_path(str(HERE / "audit-keycloak.py"))
+db, require, digest = (kc[key] for key in ("db", "require", "digest"))
+
+
+def markers(log, revision, package, volume):
+    boot = kc["boot_id"](log)
+    require(re.fullmatch("[0-9a-f]{40}", revision) and re.fullmatch("[0-9a-f]{64}", package)
+            and re.fullmatch("[0-9a-f]{64}", volume), "Invalid input pin")
+    require(log.count("nginx.deb: OK") == 1 and log.index("nginx.deb: OK") < log.index("PQ-STACK-NGINX-VERIFIED")
+            and log.index("PQ-STACK-COLD ") < log.index("PQ-END 0"), "Missing guest checks")
+    rows = re.findall(r"^PQ-(?:STACK|LIVE)-[^\n]*", log, re.MULTILINE)
+    expected = [
+        "LIVE-PACKAGE " + revision + " " + package, "STACK-EMPTY", "STACK-NGINX-VERIFIED",
+        "LIVE-START pqoriginal", "LIVE-READY pqoriginal", "STACK-ENROLLED",
+        "STACK-LISTEN polyloquy 4317", "STACK-LISTEN pqproxy 8443", "STACK-PROXY-CHECKED",
+        "STACK-MFA-TWO", "STACK-PASSIVE", "STACK-WORK-COMPLETE", "STACK-LISTEN polyloquy 4317",
+        "STACK-RETRIED", "STACK-STREAM", "STACK-REVOKED", "STACK-ISSUER-OFFLINE", "STACK-FAIL-CLOSED",
+        "LIVE-START pqoriginal", "LIVE-READY pqoriginal", "STACK-RESULT", "STACK-SQL 0|1|2|2",
+        "STACK-COLD " + volume,
+    ]
+    pids, starts = [], []
+    receipt = None
+    for row, name in zip(rows, expected, strict=True):
+        if name.startswith(("STACK-LISTEN", "LIVE-READY")):
+            row, value = row.rsplit(" ", 1)
+            require(re.fullmatch(r"[1-9]\d*", value), "Invalid service measurement")
+            (pids if name.startswith("STACK") else starts).append(int(value))
+        elif name == "STACK-RESULT":
+            row, raw = row.split(" ", 1)
+            receipt = json.loads(raw)
+        require(row == "PQ-" + name, "Unexpected service lifecycle")
+    require(len(set(pids)) == 3, "Expected a new agency process")
+    return boot, starts, receipt
+
+
+def verify_database(path, record):
+    identity, grants, history, resets = db["inspect_database"](path)
+    task, response = db["check_work"](history)
+    active, revoked = record["active"], record["revoked"]
+    require(identity["id"] == record["agency"] and identity["epoch"] == record["epoch"] and resets == 0
+            and len(grants) == 2 and set(grants) == {active, revoked}, "Wrong agency or device pair")
+    require(grants[active]["state"] == "active" and grants[revoked]["state"] == "revoked"
+            and grants[revoked]["idpCleanup"] == "pending"
+            and len({grant["clientId"] for grant in grants.values()}) == 2
+            and len({grant["idpClientId"] for grant in grants.values()}) == 2
+            and all(g["epoch"] == identity["epoch"] for g in grants.values()), "Incorrect device state")
+    require(task["id"] == record["task"] and task["runId"] == record["run"]
+            and task["communicationId"] == record["sent"] and response["id"] == record["result"]
+            and task["roomId"] == record["room"] and task["threadId"] == record["thread"],
+            "Wrong API history")
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+        conn.execute("PRAGMA trusted_schema=OFF")
+        ids = [item[0] for item in conn.execute("SELECT id FROM events WHERE room_id=? ORDER BY id", (record["room"],))]
+        require(len(ids) > 1 and (ids[0], ids[-1], len(ids) - 1) ==
+                (record["cursor"], record["last"], record["delivered"]), "Wrong replay interval")
+
+        def events(kind):
+            return [(event_id, json.loads(data)) for event_id, data in conn.execute(
+                "SELECT id, data FROM events WHERE type=? ORDER BY id", (kind,))]
+
+        (revocation_id, change), = events("security.device_revoked")
+        require(change["deviceId"] == revoked and change["actorDeviceId"] == active, "Wrong revocation actor")
+        actions = events("security.command_result")
+        commands = [(e["deviceId"], e["route"], e["statusCode"]) for _, e in actions]
+        send = (revoked, "/api/rooms/:roomId/communications", 201)
+        activate = (active, "/api/rooms/:roomId/deliveries/:id/activate", 200)
+        require(commands == [
+            (revoked, "/api/rooms", 201), (revoked, "/api/rooms/:id/threads", 201),
+            (revoked, "/api/rooms/:id/agents", 201), send, activate, send, activate,
+            (active, "/api/devices/:id/revoke", 200)
+        ] and actions[-2][0] < revocation_id < actions[-1][0], "Unexpected command sequence or revocation")
+        # One unauthenticated probe, then the original and rotated revoked token,
+        # the active device during the outage, and the revoked token after recovery.
+        refused = events("security.auth_denied")
+        require(len(refused) == 5 and refused[0][0] < actions[0][0] and refused[1][0] > actions[-1][0]
+                and len({e["requestId"] for _, e in refused}) == 5
+                and all((e["method"], e["route"]) == ("GET", "/api/session") for _, e in refused),
+                "Missing or misplaced authentication refusals")
+    return len(ids) - 1
+
+
+def verify(args):
+    require(args.disk.stat().st_size == 64 * 1024 ** 2 and not args.disk.is_symlink(), "Wrong disk")
+    volume = digest(args.disk)
+    boot, starts, record = markers(kc["text"](args.serial), args.revision, args.package_sha256, volume)
+    require(boot != kc["check_stage"](args.stage), "Repeated boot")
+    with TemporaryDirectory() as folder:
+        # Only this stopped volume is read. Include WAL, lock and journal files.
+        subprocess.run([str(args.seven_zip.resolve(strict=True)), "e", "-text", "-o" + folder,
+                        str(args.disk.resolve()), "forum.sqlite*"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=True)
+        replayed = verify_database(Path(folder) / "forum.sqlite", record)
+    require(digest(args.disk) == volume, "Volume changed during readback")
+    return dict(revision=args.revision, packageSha256=args.package_sha256, volumeSha256=volume,
+                startupSeconds=starts, installations=2, invocations=1, replayedEvents=replayed,
+                localRevocations=1, providerCleanup="pending")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("stage", "serial", "disk", "seven_zip"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--package-sha256", required=True)
+    print(json.dumps(verify(parser.parse_args()), indent=2))

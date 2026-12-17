@@ -57,6 +57,29 @@ def inspect_database(path):
     return identity, grants, history, resets
 
 
+def check_work(history):
+    run, = history["runs"]
+    job, = history["jobs"]
+    usage, = history["usage"]
+    artifact, = history["artifacts"]
+    task, = history["agent_tasks"]
+    sent, result = history["communications"]
+    require(run["state"] == task["state"] == "completed" and run["invocations"] == job["attempts"] == 1,
+            "Unexpected invocation count or state")
+    require(all(row["runId"] == run["id"] for row in (task, job, usage, artifact)), "Unrelated task rows")
+    delivery, = (row for row in history["deliveries"] if row["id"] == task["deliveryId"])
+    require(delivery["communicationId"] == task["communicationId"] == sent["id"]
+            and delivery["agentId"] == task["agentId"] == result["sender"]["agentId"]
+            and delivery["taskId"] == task["id"] and delivery["readBy"] == "activation",
+            "Broken activation lineage")
+    require(usage["jobId"] == job["id"] and usage["modelId"] == "mock-alpha"
+            and task["responseCommunicationId"] == result["id"] and result["parentId"] == sent["id"]
+            and result["sender"]["messageId"] in task["resultMessageIds"]
+            and result["sender"]["messageId"] in {row["id"] for row in history["messages"]},
+            "Broken result lineage")
+    return task, result
+
+
 def verify(serial, previous, restored, archive, old_sha256, new_sha256):
     text = serial.read_text(encoding="utf-8", errors="replace").replace("\r", "")
     require(not re.search("PQ-(?:EXERCISE-)?FAILED|PQ-END [1-9]", text), "Failed stage in serial log")
@@ -104,25 +127,7 @@ def verify(serial, previous, restored, archive, old_sha256, new_sha256):
     fresh, = now.keys() - old.keys()
     require(now[fresh]["state"] == "active" and now[fresh]["epoch"] == b["epoch"],
             "No new installation under the restored epoch")
-    run, = history["runs"]
-    job, = history["jobs"]
-    usage, = history["usage"]
-    artifact, = history["artifacts"]
-    task, = history["agent_tasks"]
-    sent, result = history["communications"]
-    require(run["state"] == task["state"] == "completed" and run["invocations"] == job["attempts"] == 1,
-            "Unexpected invocation count or state")
-    require(all(row["runId"] == run["id"] for row in (task, job, usage, artifact)), "Unrelated task rows")
-    delivery, = (row for row in history["deliveries"] if row["id"] == task["deliveryId"])
-    require(delivery["communicationId"] == task["communicationId"] == sent["id"]
-            and delivery["agentId"] == task["agentId"] == result["sender"]["agentId"]
-            and delivery["taskId"] == task["id"] and delivery["readBy"] == "activation",
-            "Broken activation lineage")
-    require(usage["jobId"] == job["id"] and usage["modelId"] == "mock-alpha"
-            and task["responseCommunicationId"] == result["id"] and result["parentId"] == sent["id"]
-            and result["sender"]["messageId"] in task["resultMessageIds"]
-            and result["sender"]["messageId"] in {row["id"] for row in history["messages"]},
-            "Broken result lineage")
+    task, result = check_work(history)
     reads = [json.loads(line) for line in re.findall(r"PQ-READBACK (\{[^\n]+\})", text)]
     require([r["boot"] for r in reads] == [boots[0]] * 5 + [boots[1]] * 2
             and [r["restored"] for r in reads] == [False] * (len(reads)-1) + [True],

@@ -2,7 +2,7 @@
 
 This exercise boots a disposable Debian machine, stages two specific releases, and runs the shipped systemd unit with synthetic identities. It creates users and services, switches releases, deliberately kills a test process, reboots and restores a database inside that guest. Never execute the guest scripts on an existing server. Do not reuse the test disk, issuer, keys, grants or network setup for a private agency.
 
-The [cross-OS PostgreSQL rehearsal](IDENTITY.md) checks a synthetic Windows snapshot on Debian with Keycloak stopped. The [live issuer rehearsal](KEYCLOAK.md) starts a separate Keycloak instance on a fresh disk and checks MFA and session retirement after a restore.
+The [cross-OS PostgreSQL rehearsal](IDENTITY.md) checks a synthetic Windows snapshot on Debian with Keycloak stopped. The [live issuer rehearsal](KEYCLOAK.md) starts a separate Keycloak instance on a fresh disk and checks MFA and session retirement after a restore. The [combined service rehearsal](STACK.md) puts the shipped nginx listener and agency unit in front of a real issuer-backed workspace.
 
 ## Prepare the inputs
 

@@ -12,6 +12,24 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Combined Debian services, 2026-12-16
+
+The [offline combined rehearsal](../scripts/linux-rehearsal/STACK.md) passed with the previously packaged server at `1d5e437`, Debian 13.8, PostgreSQL 18.7, Keycloak 26.8.2, nginx 1.26.3 and the packaged systemd unit. The guest used one virtual CPU, 768 MiB of RAM and Windows hardware acceleration. All four services listened only on guest loopback. Two independent test registrations used the same synthetic owner and separate authorization code flows with PKCE and TOTP. These were HTTP clients driving login forms.
+
+| Check | Evidence |
+| --- | --- |
+| Transport | The packaged proxy configuration rejected an unauthenticated request, an untrusted origin and a mismatched host with 401, 403 and 421 respectively. |
+| Task and retry | A mention created an inbox item with no run. Explicit activation completed one bounded mock task. After a systemd restart with a different agency PID, repeated submission and activation returned the original work to both clients. |
+| Replay and revocation | The stream replayed 24 events from the supplied last event ID. Revoking its device closed the stream. The agency refused the original token and a newly refreshed token that Keycloak still considered active. |
+| Issuer outage | Keycloak started in 39 seconds. While it was stopped the active device received 401. After a 15-second restart with the same database the active session returned and the revoked session remained denied. |
+| Readback | PostgreSQL showed one OTP credential, two enabled public clients and no other connections after shutdown of the issuer. Windows verified the unmounted volume digest and two independent SQLite reads. The reads confirmed one run, one job attempt, one usage record, one artifact, the event interval, eight successful commands and five distinct session denials. |
+
+**Failures retained.** Adding a dedicated state disk changed device enumeration. The first guest failed to mount the media and was stopped before the test. The boot hook now locates the sole read-only NoCloud ISO. It selects the state volume separately by serial, topology, size, mount status and a full zero check. The second guest refused to reuse a stopped transient unit name. Each start now has its own unit and readiness log. A fresh third boot completed and powered down. The host audit rejected 11 altered copies or receipts, including extra work, changed retry status, a wrong revoker and duplicated or missing denials. The earlier service audit still rejected its ten negative controls.
+
+**Host checks.** Twelve Python checks and five Node checks passed. The restricted Windows run could not open the test credential store. The same Node checks passed in the normal Windows user context. A separate Windows HTTPS run with the locally compiled agency and a synthetic issuer observed one mock invocation, 27 replayed events, local revocation and 401 during issuer downtime. Event counts belong to each individual history.
+
+**Next evidence.** The live test deliberately left provider cleanup pending to isolate local enforcement. The recovery exercise below covers provider retirement separately. Exercise installed Windows login through the system browser and secure credential store, then test two actual installations against a trusted private route. Verify reconnection after disconnection, expiry and rotation, sleep, pending approvals, offline drafts and retries. Real iPhone installation, Linux client acceptance, private hosting, trusted certificates, operational secrets and an independently operated restore remain open. Do not reuse guest credentials, images or temporary certificates for deployment.
+
 ### Live Keycloak recovery, 2026-12-16
 
 **What passed.** In a fresh, offline Debian 13.8 guest, Keycloak 26.8.2 and PostgreSQL 18.7 recovered a synthetic MFA owner, a paired encrypted agency and an approved workspace write. The [opt-in procedure](../scripts/linux-rehearsal/KEYCLOAK.md) used the packaged server at `1d5e437`, OpenJDK 25.0.5, one virtual CPU and 768 MiB of guest RAM. The issuer had only a loopback HTTPS listener. Systemd supervised Keycloak. The driver exercised the compiled agency in process through its request handlers.

@@ -44,8 +44,13 @@ install -d /opt/pqlive/scripts/{support,linux-rehearsal}
 ln -s "$release/dist" /opt/pqlive/dist
 ln -s "$release/node_modules" /opt/pqlive/node_modules
 install -m 0644 keycloak-profile.mjs /opt/pqlive/scripts/
-install -m 0644 guest-keycloak.mjs /opt/pqlive/scripts/linux-rehearsal/
-install -m 0644 identity-forms.mjs identity-restore.mjs loopback-proxy.mjs /opt/pqlive/scripts/support/
+install -m 0644 identity-forms.mjs /opt/pqlive/scripts/support/
+if test -f guest-stack.sh; then
+    install -m 0644 guest-stack.mjs stack-api.mjs /opt/pqlive/scripts/linux-rehearsal/
+else
+    install -m 0644 guest-keycloak.mjs /opt/pqlive/scripts/linux-rehearsal/
+    install -m 0644 identity-restore.mjs loopback-proxy.mjs /opt/pqlive/scripts/support/
+fi
 cd /opt/pqlive
 umask 077
 run=/run/pqlive
@@ -108,29 +113,34 @@ KC_DB_POOL_MAX_SIZE=3
 ENV
 printf 'KC_BOOTSTRAP_ADMIN_USERNAME=disposable\nKC_BOOTSTRAP_ADMIN_PASSWORD=%s\n' "$admin" >"$run/bootstrap.env"
 unset password admin
+issuer_instance=0
 start_issuer() {
-    local db=$1 bootstrap=() begin=$SECONDS
+    local db=$1 bootstrap=() begin=$SECONDS logfile
     test -z "$unit"
     case "$db" in
-      pqoriginal) bootstrap=(-p "EnvironmentFile=$run/bootstrap.env") ;;
+      pqoriginal) if ! test -f "$run/pqoriginal"; then bootstrap=(-p "EnvironmentFile=$run/bootstrap.env"); fi ;;
       pqrecovery) test -e "$run/stopped" ;;
       *) exit 1 ;;
     esac
-    unit="pq-issuer-$db.service"
+    # A stopped transient unit can stay loaded. Never reuse its name or readiness log.
+    issuer_instance=$((issuer_instance + 1))
+    unit="pq-issuer-$db-$issuer_instance.service"
+    logfile="$run/$unit.log"
+    test ! -e "$logfile"
     echo "PQ-LIVE-START $db"
     systemd-run --quiet --unit="$unit" --service-type=exec --uid=pqkc --gid=pqkc \
       -p "EnvironmentFile=$run/provider.env" "${bootstrap[@]}" \
-      -p "StandardOutput=append:$run/$db.log" -p StandardError=inherit \
+      -p "StandardOutput=append:$logfile" -p StandardError=inherit \
       -p NoNewPrivileges=true -p UMask=0077 -p TimeoutStopSec=120 \
       -p "WorkingDirectory=$kc" \
       --setenv="KC_DB_URL=jdbc:postgresql://127.0.0.1:15432/$db?ApplicationName=pqlive&sslmode=disable" \
       "$kc/bin/kc.sh" start --optimized --http-enabled=false --http-host=127.0.0.1 --https-port=18181 \
       --hostname=https://127.0.0.1:18181 --https-certificate-file="$run/issuer.crt" \
       --https-certificate-key-file="$run/issuer.key" --cache=local
-    until grep -Fq 'Listening on: https://127.0.0.1:18181' "$run/$db.log"; do
+    until grep -Fq 'Listening on: https://127.0.0.1:18181' "$logfile"; do
         if ! systemctl is-active --quiet "$unit" || (( SECONDS - begin > 1700 )); then
             # Never copy provider messages, arguments or environment into the serial log.
-            grep -Eo '(org|java|io)\.[[:alnum:]_.]+(Error|Exception)' "$run/$db.log" | sort -u | head -8 || true
+            grep -Eo '(org|java|io)\.[[:alnum:]_.]+(Error|Exception)' "$logfile" | sort -u | head -8 || true
             echo "PQ-LIVE-ISSUER-FAILED $db"
             exit 1
         fi
@@ -142,6 +152,10 @@ start_issuer() {
     chmod 0444 "$run/$db"
 }
 
+if test -f /run/pqmedia/guest-stack.sh; then
+    source /run/pqmedia/guest-stack.sh
+    exit 0
+fi
 start_issuer pqoriginal
 runuser -u polyloquy -- env -i HOME=/var/lib/pqlive PATH=/usr/bin:/bin LC_ALL=C.UTF-8 \
     NODE_EXTRA_CA_CERTS="$run/issuer.crt" node --max-old-space-size=128 --v8-pool-size=1 \

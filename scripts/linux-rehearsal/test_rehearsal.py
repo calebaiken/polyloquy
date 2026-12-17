@@ -70,6 +70,7 @@ class RehearsalTest(unittest.TestCase):
 
     def test_identity_packages_cannot_be_substituted(self):
         for lock, index, ext in (("pg18-packages.json", "postgres.sha256", ".deb"),
+                                 ("nginx-packages.json", "nginx.sha256", ".deb"),
                                  ("kc26-packages.json", "keycloak.sha256", "")):
             with self.subTest(lock=lock), TemporaryDirectory() as root:
                 pins = json.loads((HERE / lock).read_text(encoding="utf-8"))
@@ -80,6 +81,65 @@ class RehearsalTest(unittest.TestCase):
                 target.write_bytes(bytes(pins[name]["size"]))
                 with self.assertRaisesRegex(ValueError, "Digest mismatch"):
                     seed["pinned_packages"](target.parent, lock, index, ext)
+
+    def test_stack_provisioning_keeps_secrets_out_of_operator_inputs(self):
+        provision = runpy.run_path(str(HERE / "stack-config.py"))["inputs"]
+        ids = [f"00000000-0000-4000-a000-{i:012d}" for i in range(6)]
+        devices = [dict(id=ids[i], clientId="polyloquy-device-" + ids[i+2]) for i in (2, 3)]
+        config = dict(owner=ids[0], realm="polyloquy-e1-" + ids[1], secret="s" * 32, devices=devices)
+        files, env = provision(config)
+        self.assertNotIn(config["secret"], json.dumps(files))
+        self.assertIn("FORUM_OIDC_CLIENT_SECRET=" + config["secret"] + "\n", env)
+        self.assertEqual(files["one"]["idpClientId"], ids[2])
+        self.assertEqual(files["two"]["clientId"], devices[1]["clientId"])
+        for key in ("secret", "owner", "realm"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                provision({**config, key: config[key] + "\nNODE_OPTIONS=unexpected"})
+        for key in ("id", "clientId"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                provision({**config, "devices": [devices[0], {**devices[1], key: devices[0][key]}]})
+
+    def test_stack_joins_issuer_outage_proxy_restart_and_volume_evidence(self):
+        verify = runpy.run_path(str(HERE / "audit-stack.py"))["markers"]
+        rev, package, volume = "a" * 40, "b" * 64, "c" * 64
+        log = f"""PQ-BEGIN 00000000-0000-4000-a000-000000000010
+PQ-LIVE-PACKAGE {rev} {package}
+PQ-STACK-EMPTY
+nginx.deb: OK
+PQ-STACK-NGINX-VERIFIED
+PQ-LIVE-START pqoriginal
+PQ-LIVE-READY pqoriginal 40
+PQ-STACK-ENROLLED
+PQ-STACK-LISTEN polyloquy 4317 110
+PQ-STACK-LISTEN pqproxy 8443 115
+PQ-STACK-PROXY-CHECKED
+PQ-STACK-MFA-TWO
+PQ-STACK-PASSIVE
+PQ-STACK-WORK-COMPLETE
+PQ-STACK-LISTEN polyloquy 4317 120
+PQ-STACK-RETRIED
+PQ-STACK-STREAM
+PQ-STACK-REVOKED
+PQ-STACK-ISSUER-OFFLINE
+PQ-STACK-FAIL-CLOSED
+PQ-LIVE-START pqoriginal
+PQ-LIVE-READY pqoriginal 15
+PQ-STACK-RESULT {{}}
+PQ-STACK-SQL 0|1|2|2
+PQ-STACK-COLD {volume}
+PQ-END 0
+reboot: Power down
+"""
+        self.assertEqual(verify(log, rev, package, volume)[1], [40, 15])
+        for old, new in (("120", "110"), ("8443", "4317"), ("nginx.deb: OK", ""),
+                         ("0|1|2|2", "1|1|2|2"), ("PQ-STACK-STREAM", ""),
+                         ("PQ-STACK-REVOKED", "PQ-STACK-STREAM"), ("PQ-STACK-FAIL-CLOSED", ""),
+                         ("PQ-STACK-MFA-TWO", ""), ("PQ-STACK-RETRIED", ""),
+                         ("PQ-LIVE-READY pqoriginal 15", ""), ("PQ-STACK-ISSUER-OFFLINE", ""),
+                         (volume, "d" * 64), (package, "e" * 64), (rev, "f" * 40),
+                         ("PQ-END 0", "EXT4-fs error\nPQ-END 0")):
+            with self.subTest(changed=old), self.assertRaises(ValueError):
+                verify(log.replace(old, new), rev, package, volume)
 
     def test_only_pinned_keycloak_files_enter_guest(self):
         pins = json.loads((HERE / "kc26-packages.json").read_text(encoding="utf-8"))

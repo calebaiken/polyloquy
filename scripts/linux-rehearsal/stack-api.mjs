@@ -1,0 +1,152 @@
+// Real HTTPS requests shared by the networkless issuer test and the local process check.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { request as https } from 'node:https';
+import { setTimeout as delay } from 'node:timers/promises';
+
+function check(value) { assert.ok(value); }
+
+export function stackClient(origin, ca) {
+  const url = new URL(origin);
+  assert.equal(url.origin, origin);
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.equal(url.protocol, 'https:');
+  const port = Number(url.port);
+  check(port >= 1024 && port <= 65535 && Buffer.isBuffer(ca) && ca.length > 0);
+  async function send(path, device, { body, headers = {}, stream = false, expect = 200 } = {}) {
+    const all = { ...headers };
+    if (device) {
+      all.authorization = 'Bearer ' + device.token;
+      if (path !== '/session') {
+        const session = device.session;
+        all['X-Polyloquy-Agency'] = session.id;
+        all['X-Polyloquy-Workspace'] = session.workspaceId;
+        all['X-Polyloquy-Epoch'] = session.epoch;
+      }
+    }
+    if (body) all['Content-Type'] = 'application/json';
+    const response = await new Promise((resolve, reject) => {
+      const req = https({ hostname: '127.0.0.1', port, ca, agent: false, rejectUnauthorized: true,
+        path: '/api' + path, headers: all, method: body ? 'POST' : 'GET',
+        signal: AbortSignal.timeout(stream ? 30000 : 15000) }, resolve);
+      req.once('error', reject);
+      req.end(body ? JSON.stringify(body) : undefined);
+    });
+    const status = response.statusCode;
+    assert.equal(status, expect);
+    if (stream) return response;
+    let bytes = '';
+    for await (const chunk of response.setEncoding('utf8')) {
+      bytes += chunk;
+      check(bytes.length < 1024 * 1024);
+    }
+    if (expect >= 400) return;
+    assert.equal(response.headers['cache-control'], 'no-store, no-transform');
+    return JSON.parse(bytes);
+  }
+
+  async function openReplay(room, device, prior, next) {
+    // A different query cursor makes dropping Last-Event-ID observable.
+    const stream = await send('/events?protocolVersion=1&roomId=' + room + '&after=0', device,
+      { headers: { 'Last-Event-ID': prior }, stream: true });
+    assert.equal(stream.headers['x-polyloquy-sync-version'], '1');
+    assert.equal(stream.headers['content-type'], 'text/event-stream');
+    let frames = '', closed = false, revoking = false;
+    const ended = new Promise(resolve => {
+      stream.on('error', () => {}); // A revoked stream may terminate without a final chunk.
+      stream.once('close', () => { closed = true; resolve(revoking); });
+    });
+    stream.setEncoding('utf8').on('data', part => {
+      frames += part;
+      if (frames.length > 1024 * 1024) stream.destroy();
+    });
+    const deadline = performance.now() + 8000;
+    while (!frames.includes(': connected\n\n')) {
+      check(!closed && performance.now() < deadline);
+      await delay(50);
+    }
+    const ids = Array.from(frames.matchAll(/^id: (\d+)$/gm), m => Number(m[1]));
+    assert.deepEqual(ids, next);
+    return async revoke => {
+      check(!closed);
+      revoking = true;
+      const start = performance.now();
+      const result = await revoke();
+      check(result.revoked && result.idpCleanup === 'pending');
+      check(await Promise.race([ended, delay(6000, false, { ref: false })]));
+      check(performance.now() - start < 6500 && !frames.includes('heartbeat'));
+    };
+  }
+
+  async function probe() {
+    await send('/session', null, { expect: 401 });
+    await send('/session', null, { headers: { origin: 'https://example.invalid' }, expect: 403 });
+    await send('/session', null, { headers: { host: '127.0.0.1:1' }, expect: 421 });
+  }
+
+  async function exercise(a, b, restart, mark) {
+    assert.notEqual(a.session.deviceId, b.session.deviceId);
+    for (const field of ['id', 'accountId', 'workspaceId', 'epoch']) {
+      check(a.session[field] && a.session[field] === b.session[field]);
+    }
+    const room = (await send('/rooms', a, { expect: 201, body: { name: 'Supervised laboratory' } })).id;
+    const path = '/rooms/' + room;
+    const thread = (await send(path + '/threads', a, { expect: 201, body: { title: 'Offline exercise' } })).id;
+    const agent = await send(path + '/agents', a, { expect: 201, body: { modelId: 'mock-alpha', label: 'Analyst' } });
+    const snapshot = '/state?protocolVersion=1&view=native-v1&roomId=' + room + '&threadId=' + thread;
+    const message = { requestKey: randomUUID(), threadId: thread, kind: 'work_request',
+      body: 'Bounded mock ' + randomUUID(), mentions: [{ kind: 'agent', agentId: agent.id }] };
+    const sent = await send(path + '/communications', a, { expect: 201, body: message });
+    const inbox = await send(path + '/communications?agentId=' + agent.id, b);
+    const [item] = inbox.items;
+    assert.equal(item.communication.id, sent.id);
+    assert.deepEqual((await send(snapshot, b)).runs, []);
+    mark('PASSIVE');
+    const activation = path + '/deliveries/' + item.deliveries[0].id + '/activate';
+    const body = { expectedAgentVersion: agent.version };
+    const task = await send(activation, b, { body });
+    const taskPath = path + '/tasks/' + task.id;
+    const deadline = performance.now() + 30000;
+    let completed;
+    do {
+      await delay(250);
+      completed = await send(taskPath, a);
+      check(performance.now() < deadline);
+    } while (completed.state === 'running');
+    assert.equal(completed.state, 'completed');
+    const before = await send(snapshot, a);
+    check(before.runs.length === 1 && before.runs[0].invocations === 1 &&
+      before.usage.length === 1 && before.jobs.length === 1 && before.artifacts.length === 1);
+    mark('WORK-COMPLETE');
+    await restart();
+    assert.equal((await send(path + '/communications', a, { expect: 201, body: message })).id, sent.id);
+    assert.deepEqual(await send(activation, b, { body }), completed);
+    async function confirm(device) {
+      const after = await send(snapshot, device);
+      for (const field of ['runs', 'jobs', 'messages', 'usage', 'artifacts', 'agents']) {
+        assert.deepEqual(after[field], before[field]);
+      }
+      assert.deepEqual(await send(taskPath, device), completed);
+    }
+    await confirm(a);
+    await confirm(b);
+    mark('RETRIED');
+    const page = await send('/events/replay?protocolVersion=1&roomId=' + room + '&after=0&limit=500', b);
+    check(!page.hasMore && page.events.length >= 2);
+    const ids = page.events.map(e => e.id);
+    const disconnect = await openReplay(room, a, ids[0], ids.slice(1));
+    mark('STREAM');
+    await disconnect(() => send('/devices/' + a.session.deviceId + '/revoke', b, { body: {} }));
+    await send('/session', a, { expect: 401 });
+    await confirm(b);
+    const devices = (await send('/devices', b)).items;
+    check(devices.length === 2 && devices.find(d => d.id === a.session.deviceId)?.state === 'revoked' &&
+      devices.find(d => d.id === b.session.deviceId)?.state === 'active');
+    // Only non-secret identifiers leave the driver. The host cross-checks the stopped database.
+    return { confirm, record: { agency: b.session.id, epoch: b.session.epoch,
+      revoked: a.session.deviceId, active: b.session.deviceId, room, thread, task: completed.id,
+      sent: sent.id, result: completed.responseCommunicationId, run: before.runs[0].id,
+      cursor: ids[0], last: ids.at(-1), delivered: ids.length - 1 } };
+  }
+  return { send, probe, exercise };
+}
