@@ -114,7 +114,10 @@ export async function createApp(options:AppOptions={}) {
       throw error;
     }
   };
-  const app=Fastify({logger:false,bodyLimit:2000000,requestTimeout:15000,forceCloseConnections:true});
+  // Audit rows outlive this process. Use one server-generated identity per
+  // request across all hooks, independent of any client-supplied header.
+  const app=Fastify({logger:false,bodyLimit:2000000,requestTimeout:15000,forceCloseConnections:true,
+    requestIdHeader:false,genReqId:()=>randomUUID()});
   partialApp=app;
   const streamOwners=new Map<()=>void,string>();
   const principals=new WeakMap<object,Principal>();

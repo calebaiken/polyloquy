@@ -106,4 +106,14 @@ The test principal has only the non-composite `realm-management/create-client` r
 
 Keycloak's [creation defaults](https://github.com/keycloak/keycloak/blob/26.8.2/services/src/main/java/org/keycloak/protocol/oidc/OIDCLoginProtocolFactory.java#L723-L727) set `backchannel.logout.revoke.offline.tokens` to false when the native client has no backchannel URL. Strict validation initially withheld the invitation. The isolated fixture explicitly sets `enforceNativeRevocationOnCreate`. When this is the only mismatch in the approved checks and no logout or administrative endpoint is configured, the adapter may submit the original exact profile once with the new client's own registration credential. It saves a replacement credential even after late cancellation. A new GET must pass the original validator before delivery. Claim performs a separate strict read. No correction occurs on an existing registration or as a retry after an ambiguous write.
 
-Lost responses, cancellation and replacement credential failures still require separate live fault injection and recovery testing. An outstanding provider retirement job is distinct from deletion of a disposable realm. Do not reuse this realm setup for a shared issuer or enable the adapter on a live service on the strength of these checks.
+## Lost responses and cancellation, 2026-12-17
+
+The [isolated registration fault rehearsal](POSTGRES_IDENTITY_LAB.md#interrupted-registration-across-agency-restarts) exercised three failures against the pinned issuer. Each provisioner returned 503. Retrying with the original request key after restart returned the same uncertain registration. Ticket delivery failed with 409 in every case and retirement removed the local ticket hash. None of these paths created a device grant.
+
+| Failure point | What survived | Recovery evidence |
+| --- | --- | --- |
+| Create committed, response lost | Reservation and custody intent only | The issuer retained a client with no captured registration credential. The app did not adopt it. |
+| Profile update committed, response lost | Credential observed before the update | The lab retained this credential without assuming it was still usable. No update or delete was retried. |
+| Update canceled while its completed response remained readable | Updated credential retained before cancellation took effect | After local retirement, a separate agency process verified the binding and used the existing internal cleanup operation. PostgreSQL independently confirmed removal of that one client. |
+
+Two unresolved provider registrations remained until fixture disposal. Treat them as requiring trusted operator investigation. A missing or uncertain response never justifies issuing a device grant or inferring provider absence. This exercise does not enable the registration adapter in ordinary startup. Crash recovery of an outstanding create, signing-key changes, disk failures during credential replacement and cleanup on a deployed issuer remain open.

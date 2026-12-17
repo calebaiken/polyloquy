@@ -175,3 +175,28 @@ Only the first installation receives an operator grant. The first Flutter profil
 This exercises the issuing service. Flutter widget tests cover confirmation, focus loss, resume and the visual timer. The lab automates the login forms and transfers the ticket through a pipe. Manual entry between two installed clients and real browser transitions remain separate checks.
 
 The independent verifier expects 12 audited owner commands, five enrollment HTTP outcomes in order (200, 200, 409, 200, 409), one consumed record without a ticket hash, the correct registration bindings, two local revocations, one mock invocation and one passive delivery. It compares command attempts with results and requires the client observations including cleanup and the peer's 401. Timestamps, provider responses and vault observations come from the test report. They cannot be reconstructed from agency SQLite alone. Verify shutdown as above. The invitation transfer and authentication forms are automated. Physical transfer, human browser use and separate machines remain unverified.
+
+### Interrupted registration across agency restarts
+
+Use a clean build of this revision with the stopped disposable Windows fixture and the two independently retained runtime digests described above. This mode starts its own PostgreSQL cluster and Keycloak realm. Keep the original private ACL and clean process environment. Keep both loopback ports free. The driver supplies new temporary test trust to each process. Never substitute a shared realm or a live agency.
+
+```powershell
+node --max-old-space-size=520 --v8-pool-size=1 node_modules/typescript/bin/tsc -p tsconfig.server.json
+if ($LASTEXITCODE) { throw 'Build failed' }
+node --test --test-concurrency=1 tests/native-enrollment-lab.test.mjs tests/native-identity-lab.test.mjs tests/registration-faults.test.mjs
+if ($LASTEXITCODE) { throw 'Registration checks failed' }
+if ($env:NODE_EXTRA_CA_CERTS -or $env:NODE_TLS_REJECT_UNAUTHORIZED -or $env:NODE_OPTIONS) { throw 'Use a clean lab shell' }
+$os = Get-CimInstance Win32_OperatingSystem -Property FreeVirtualMemory,FreePhysicalMemory
+if ($os.FreeVirtualMemory -lt 1572864 -or $os.FreePhysicalMemory -lt 1048576) { throw 'Insufficient headroom' }
+if ((Get-Item -LiteralPath $lab).PSDrive.Free -lt 420MB) { throw 'Insufficient space' }
+node --max-old-space-size=128 --v8-pool-size=1 scripts/verify-keycloak.mjs --postgres-https-registration-faults (Join-Path $lab 'bootstrap.json')
+if ($LASTEXITCODE) { throw 'Check the redacted report and service shutdown' }
+python -I -S -B scripts/verify-registration-faults.py $lab '<absolute path to this rehearsal report.json>'
+if ($LASTEXITCODE) { throw 'Registration recovery readback failed' }
+```
+
+Use the same build for readback. The independent checker requires all 22 recorded file hashes, the original fixture directory, stopped services and an unmodified trusted report. It opens both the agency and credential databases read-only. It never prints registration tokens. Keep the detailed report and its digest private.
+
+The first agency process drops successful responses after the issuer commits a create and a profile update. A third request cancels after buffering the update, so the adapter sees a late response. All three requests must return 503. Independent SQL checks confirm which provider clients exist. A separate administrative read checks the profile flags. The second agency process repeats the same requests, confirms uncertainty without new creates, refuses delivery, and retires all three reservations. Only the canceled update has a confirmed recovery credential. The test explicitly enables the existing internal orphan cleanup for that process and permits deletion only of that one unclaimed fixture registration. A separate SQL read must confirm absence. The final process creates a fresh invitation, receives its ticket once, rejects repeat delivery and retires it without enrolling a device.
+
+Compare the 16 command attempts, results and HTTP enrollment outcomes by request ID. The readback must reject a reused ID even if every response code matches. Provider observations and process IDs come from the driver. The independent checker cross-checks the local state and cannot independently reconstruct the network exchanges from SQLite. Review shutdown and confirm the two listeners are gone as above. The disposable realm is removed with any remaining fixture registrations. Do not interpret realm cleanup as recovery of a missing credential on a deployed service. These are controlled interruptions with ordinary process exits, using Fastify injection, real HTTPS provider calls and a synthetic owner. A crash during an outstanding create, production operator recovery, and installed clients remain separate work.

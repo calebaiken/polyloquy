@@ -63,9 +63,11 @@ export async function restrictRegistration(config) {
     'Registration policy readback mismatch');
 }
 
-export async function prepareEnrollment(config) {
+// Single-purpose disposable creator. Never place the returned object in a
+// report. Only the authorization probes below are safe to record.
+export async function prepareTestCreator(config) {
   requireLab(config);
-  const { issuer, admin, request, realm, ownerId, clientInternalId, root, check, enrollmentTrace } = config;
+  const { issuer, admin, request, realm, ownerId, clientInternalId, check } = config;
   await restrictRegistration(config);
   const clientId = 'polyloquy-enrollment-' + randomUUID();
   const prefix = 'realms/' + realm;
@@ -137,6 +139,16 @@ export async function prepareEnrollment(config) {
     body: JSON.stringify({ clientId: 'out-of-profile-' + randomUUID(), publicClient: true,
       redirectUris: [config.redirect], defaultClientScopes: ['email'], optionalClientScopes: [] }) });
   check(disallowed.status === 403, 'Unrelated client scope was not refused');
+  return { credentials: { issuer, clientId, secret },
+    evidence: { restrictedRole: role.name, denied, anonymous: anonymous.status, outOfProfile: disallowed.status } };
+}
+
+export async function prepareEnrollment(config) {
+  const { credentials, evidence } = await prepareTestCreator(config);
+  const { issuer, clientId, secret } = credentials;
+  const { root, check, enrollmentTrace } = config;
+  const registration = issuer + '/clients-registrations/default';
+  const tokenUrl = issuer + '/protocol/openid-connect/token';
   // Retain status codes only, including failures before the enrollment becomes ready.
   const observedFetch = async (url, init) => {
     const operation = url === tokenUrl && init.method === 'POST' ? 'token'
@@ -154,8 +166,7 @@ export async function prepareEnrollment(config) {
     factory: (security, context) => openKeycloakEnrollmentAdapters(security,
       { issuer, clientId, secret, credentialDirectory, fetch: observedFetch,
         enforceNativeRevocationOnCreate: true }, context),
-    evidence: { restrictedRole: role.name, denied, anonymous: anonymous.status, outOfProfile: disallowed.status,
-      provider: enrollmentTrace },
+    evidence: { ...evidence, provider: enrollmentTrace },
   };
 }
 

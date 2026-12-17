@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Registration interruption and request audit, 2026-12-17
+
+[Reproduce the isolated test](POSTGRES_IDENTITY_LAB.md#interrupted-registration-across-agency-restarts). Three Windows agency processes reopened the same local store and credential vault against a disposable Keycloak 26.8.2 and PostgreSQL 18.6 fixture. A lost creation response, lost profile update and late cancellation each blocked invitation delivery. Retrying issued no second create and granted no device access. A separate fresh invitation was delivered once and replay was refused. Only the cancellation left a confirmed credential for the internal cleanup check. SQL confirmed removal of that one registration. Two uncertain registrations remained until the test realm was removed.
+
+The first run recorded only nine distinct request IDs for 16 audited commands. A regression reproduced the reuse across application restarts. The server now assigns a random UUID per request, ignores supplied request IDs and preserves the same ID throughout that request. This leaves business retry keys unchanged. The second run recorded 16 distinct IDs. Independent readback rejected the first report and all 16 altered variants of the second report. The readback checks stopped databases and the source and build digests against trusted local evidence.
+
+On the isolated private source, 320 regression tests and 15 identity and registration checks passed. Type checking, server compilation and the web production build passed. Detailed local records are indexed in `docs/local/registration-faults-1217/verified-handoff.json`. The web redesign remains separate. The tests used controlled process exits and real loopback provider calls. Unexpected termination during registration, operational reconciliation, installed cross-device login and isolated Linux recovery remain open. Ordinary startup and permissions are unchanged.
+
 ### Windows 0.1.22, 2026-12-17
 
 [Client 8953f7f](https://github.com/calebaiken/polyloquy/commit/8953f7f13dc098b5512f943186cee0ecf40cf7dc) · [Build and verification](../packaging/windows/README.md#0122-windows-package-verification)

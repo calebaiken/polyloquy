@@ -15,11 +15,12 @@ const enroll = process.argv[2] === '--postgres-https-native-enrollment';
 const pair = enroll || process.argv[2] === '--postgres-https-native-pair';
 const nativeTls = pair || process.argv[2] === '--postgres-https-native';
 const recovery = process.argv[2] === '--postgres-https-recovery';
-const freshCluster = pair || recovery;
-const tls = nativeTls || recovery || process.argv[2] === '--postgres-https-retirement';
+const registrationFaults = process.argv[2] === '--postgres-https-registration-faults';
+const freshCluster = pair || recovery || registrationFaults;
+const tls = nativeTls || freshCluster || process.argv[2] === '--postgres-https-retirement';
 check((tls || ['--loopback-lab', '--postgres-lab', '--postgres-retirement-lab'].includes(process.argv[2])) && process.argv.length === 4, 'Explicit lab mode and bootstrap credential file required');
 const retirementMode = ['--postgres-retirement-lab', '--postgres-https-retirement'].includes(process.argv[2]);
-const postgresMode = process.argv[2] === '--postgres-lab' || retirementMode || nativeTls || recovery;
+const postgresMode = process.argv[2] === '--postgres-lab' || retirementMode || tls;
 const base = tls ? 'https://127.0.0.1:18181' : 'http://127.0.0.1:18181';
 const root = dirname(resolve(process.argv[3]));
 if (tls) {
@@ -46,6 +47,15 @@ const report = { startedAt: new Date().toISOString(), realm, version: keycloakVe
   transport: tls ? 'loopback HTTPS issuer, process-only test trust, local PostgreSQL' : 'loopback HTTP', database: postgresMode ? 'actual isolated PostgreSQL18.6, verified by SQL realm/pool readback; not production' : 'isolated H2 dev-file; PostgreSQL acceptance OPEN',
   sourceFiles: Object.fromEntries(['scripts/keycloak-profile.mjs', 'scripts/support/identity-forms.mjs', 'scripts/verify-keycloak.mjs', 'server/security.ts', 'server/app.ts', ...(postgresMode ? ['scripts/postgres-lab.mjs', 'scripts/start-keycloak-postgres-lab.ps1'] : []),...(retirementMode?['scripts/support/retirement-lab.mjs','scripts/keycloak-retirement-profile.mjs','scripts/verify-device-retirement.mjs','server/device-cleanup.ts','server/keycloak-device-admin.ts','server/storage.ts']:[])].map(file => [file, digest(file)])),
   checks: [], cleanup: 'not attempted', remaining: [...(postgresMode ? ['production PostgreSQL operations, TLS and backup/restore'] : ['PostgreSQL']), 'trusted HTTPS', 'system browser and native client', 'OS credential/cache storage', 'iPhone', 'isolated Linux operations'] };
+if (registrationFaults) {
+  report.evidenceClass = 'Disposable Keycloak registration faults, real HTTPS issuer, separate Fastify injection processes';
+  report.remaining = ['production issuer', 'operator resolution of missing credentials', 'installed clients', 'ungraceful termination'];
+  const modules = ['app', 'storage', 'security', 'enrollment', 'enrollment-http', 'enrollment-state',
+    'enrollment-vault', 'enrollment-profile', 'enrollment-coordinator', 'enrollment-claim', 'keycloak-enrollment'];
+  for (const file of ['scripts/support/registration-faults.mjs', 'scripts/support/registration-worker.mjs',
+    'scripts/support/identity-cluster.mjs', 'scripts/support/enrollment-lab.mjs',
+    ...modules.map(name => 'dist/server/' + name + '.js')]) report.sourceFiles[file] = digest(file);
+}
 if (nativeTls) {
   report.evidenceClass = 'Windows Flutter native session with automated Keycloak forms and real API, isolated credentials';
   report.transport = 'loopback HTTPS for issuer and nginx, process-only test trust, HTTP callback and local PostgreSQL';
@@ -115,6 +125,12 @@ try {
     const { verifyIdentityRestore } = await import('./support/identity-restore.mjs');
     await verifyIdentityRestore({ cluster, issuer, realm, ownerId, clientId, clientInternalId, apiSecret, apiClientId,
       redirect, check, caseOf, admin, renewAdmin, authorization, exchange, refreshed, request, formPost });
+  } else if (registrationFaults) {
+    await caseOf('Registration loss, cancellation, restart and orphan retirement', async () => {
+      const { verifyRegistrationFaults } = await import('./support/registration-faults.mjs');
+      return verifyRegistrationFaults({ cluster, admin, realm, issuer, ownerId, clientId, clientInternalId,
+        apiSecret, apiClientId, redirect, request, check, authorization, exchange, renewAdmin });
+    });
   } else if (pair) {
     await caseOf('Two Windows installations, MFA, disconnected completion, retry and peer revocation', async () => {
       const { verifyPair } = await import('./support/native-pair.mjs');
@@ -147,7 +163,7 @@ finally {
         await cluster.startIdentity(cluster.source);
         await renewAdmin();
       }
-      if (pair) await renewAdmin();
+      if (pair || registrationFaults) await renewAdmin();
       await removeRealm();
       if (postgres) report.postgresCleanup = await postgres.inspect(realm, 0);
       report.cleanup = 'PASS: created disposable realm deleted; absence confirmed' + (postgres ? ' through HTTP and PostgreSQL SQL readback' : '');
