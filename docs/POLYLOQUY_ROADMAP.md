@@ -6,6 +6,8 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 ## Shared client synchronization, 2026-12-17
 
+The native client now protects Inbox drafts and uncertain deliveries across restarts. [Two Windows registrations with separate drafts](ALPHA_PROGRESS.md#inbox-recovery-2026-12-17) exercised the same delivery and run after losing both receipts. The next device check should include a private draft on each device and confirm that only the delivered message appears on both.
+
 Two authenticated Windows Flutter test processes now compete to update one agent, recover from an interrupted event stream and use the same updated agent for one bounded task. [Verification and remaining gates](ALPHA_PROGRESS.md#concurrent-windows-clients-2026-12-17) include the distinction between synthetic sign-in, installed Windows checks and the required two-device run. Next, repeat these operations with a privately trusted HTTPS route, system-browser MFA and physical iPhone credentials. Keep the operational Linux and restore checks open.
 
 ## Private alpha checkpoint, 2026-12-16

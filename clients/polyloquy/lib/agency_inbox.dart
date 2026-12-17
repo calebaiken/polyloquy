@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'agency_api.dart';
 import 'agency_pairing.dart' show isAgencyUuid;
 
+part 'inbox_local_state.dart';
+
 const _invalid = AgencyException(
   'The agency mailbox response could not be verified.',
 );
@@ -166,6 +168,8 @@ class InboxPending {
 /// commands can write. Opening a page and room-event invalidations only read.
 class AgencyInbox extends ChangeNotifier {
   static const pageSize = 25;
+  final PersistInbox? persist;
+  AgencyInbox({this.persist});
   AgencyApi? _api;
   Object? _bindingIdentity;
   String _room = '', _thread = '', _direction = 'inbox';
@@ -198,6 +202,8 @@ class AgencyInbox extends ChangeNotifier {
   String get notice => _notice;
   List<InboxRow> get items => _items;
   List<Json> get agents => _agents;
+  bool _draftReady = true;
+  bool get draftReady => _draftReady;
   bool get connected => _connected && _api != null && isAgencyUuid(_room);
   bool get isOpen => _open;
   bool get busy => _reading || _writing != null;
@@ -236,6 +242,7 @@ class AgencyInbox extends ChangeNotifier {
 
   bool setDraft({String? body, String? kind, List<String>? agentIds}) {
     if (_disposed ||
+        !_draftReady ||
         _api == null ||
         !isAgencyUuid(_room) ||
         !isAgencyUuid(_thread)) {
@@ -270,12 +277,43 @@ class AgencyInbox extends ChangeNotifier {
       }
       _drafts[scope] = InboxDraft._(text, type, List.unmodifiable(ids));
     }
+    _saveLater(scope);
     _notify();
     return true;
   }
 
   void clearDraft() {
-    if (_drafts.remove((_room, _thread)) != null) _notify();
+    if (!_draftReady) return;
+    final scope = (_room, _thread);
+    if (_drafts.remove(scope) != null) {
+      _saveLater(scope);
+      _notify();
+    }
+  }
+
+  InboxLocalState? _local((String, String) scope) {
+    final draft = _drafts[scope], intent = _pending[scope];
+    if (draft == null && intent == null) return null;
+    return InboxLocalState._(scope.$1, scope.$2, draft, intent);
+  }
+
+  void _saveLater((String, String) scope) {
+    final save = persist, api = _api;
+    if (save != null && api != null) {
+      unawaited(save(api, scope, _local(scope)));
+    }
+  }
+
+  // The agency has retired a scope. Never revive its in-memory retry on a
+  // later snapshot, even if the same identifiers become visible again.
+  void forgetLocalState([(String, String)? scope]) {
+    if (scope == null) {
+      _drafts.clear();
+      _pending.clear();
+    } else {
+      _drafts.remove(scope);
+      _pending.remove(scope);
+    }
   }
 
   void _notify() {
@@ -299,10 +337,13 @@ class AgencyInbox extends ChangeNotifier {
     required List<Json> models,
     required bool connected,
     bool newestFirst = false,
+    InboxLocalState? restored,
+    bool draftReady = true,
     List<Json> messages = const [],
     List<Json> runs = const [],
   }) {
     if (_disposed) return;
+    _draftReady = draftReady;
     final changedApi = !identical(_api, api);
     final changedRoom = _room != roomId;
     final changedThread = _thread != threadId;
@@ -330,6 +371,16 @@ class AgencyInbox extends ChangeNotifier {
     _room = roomId;
     _thread = threadId;
     _connected = connected;
+    final scope = (roomId, threadId);
+    if (connected &&
+        restored != null &&
+        restored.roomId == roomId &&
+        restored.threadId == threadId &&
+        !_drafts.containsKey(scope) &&
+        !_pending.containsKey(scope)) {
+      if (restored._draft case final draft?) _drafts[scope] = draft;
+      if (restored._pending case final intent?) _pending[scope] = intent;
+    }
     final uniqueAgents = <String, Json>{};
     final seen = <String>{};
     for (final a in agents) {
@@ -960,6 +1011,7 @@ class AgencyInbox extends ChangeNotifier {
     InboxDraft? submittedDraft,
     InboxForwardSource? reviewed,
   }) async {
+    if (!_draftReady) return false;
     if (_pending.length >= 20) {
       _error = 'Resolve an earlier delivery before sending another message.';
       _notify();
@@ -980,7 +1032,7 @@ class AgencyInbox extends ChangeNotifier {
       reviewed,
     );
     _pending[(_room, _thread)] = intent;
-    return _send(intent, initialForward: reviewed != null);
+    return _send(intent, initial: true);
   }
 
   Future<bool> retrySend() async {
@@ -994,6 +1046,7 @@ class AgencyInbox extends ChangeNotifier {
       return false;
     }
     _pending.remove((_room, _thread));
+    _saveLater((_room, _thread));
     _forwardSource = null;
     _error = '';
     _notice = 'Local retry cleared. Check Outbox for any earlier delivery.';
@@ -1012,7 +1065,8 @@ class AgencyInbox extends ChangeNotifier {
         isAgencyUuid(receipt['rootId']);
   }
 
-  Future<bool> _send(InboxPending intent, {bool initialForward = false}) async {
+  Future<bool> _send(InboxPending intent, {bool initial = false}) async {
+    final initialForward = initial && intent.forwardSource != null;
     final scope = (_room, _thread);
     final generation = _generation;
     final api = _api!;
@@ -1032,6 +1086,22 @@ class AgencyInbox extends ChangeNotifier {
     _notice = _error = '';
     _notify();
     try {
+      final save = persist;
+      if (save != null) {
+        assertDeliveryCurrent();
+        if (!await save(api, scope, _local(scope))) {
+          if (initial && identical(_pending[scope], intent)) {
+            _pending.remove(scope);
+            _saveLater(scope);
+          }
+          if (generation == _generation) {
+            _error = 'Could not save the delivery securely. Nothing was sent. Check local storage and try again.';
+          }
+          return false;
+        }
+        // Navigation or suspension during the disk write cancels transport.
+        assertDeliveryCurrent();
+      }
       final r = original == null
           ? await api.request(
               '/api/rooms/${scope.$1}/communications',
@@ -1061,6 +1131,7 @@ class AgencyInbox extends ChangeNotifier {
             identical(_drafts[scope], intent._submittedDraft)) {
           _drafts.remove(scope);
         }
+        _saveLater(scope);
       }
       if (generation != _generation) return false;
       if (original != null && identical(forwardSource, original)) {
@@ -1074,11 +1145,15 @@ class AgencyInbox extends ChangeNotifier {
           original != null &&
           e is AgencyException &&
           const {400, 404, 409}.contains(e.status);
-      if (refused && !initialForward) intent._retryRefused = true;
+      if (refused && !initialForward && identical(_pending[scope], intent)) {
+        intent._retryRefused = true;
+        _saveLater(scope);
+      }
       if (initialForward &&
           (identical(e, _forwardChanged) || refused) &&
           identical(_pending[scope], intent)) {
         _pending.remove(scope);
+        _saveLater(scope);
       }
       if (generation == _generation) {
         if (identical(e, _forwardChanged) || refused) {

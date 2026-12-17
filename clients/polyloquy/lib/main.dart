@@ -79,8 +79,7 @@ class AgencyScreen extends StatefulWidget {
 class _AgencyScreenState extends State<AgencyScreen>
     with WidgetsBindingObserver {
   final model = AgencyModel();
-  final inbox = AgencyInbox();
-  int _inboxRevision = -1;
+  AgencyInbox get inbox => model.inbox;
   bool _foreground = true;
   final origin = TextEditingController(text: 'http://127.0.0.1:4317');
   final draft = TextEditingController();
@@ -113,21 +112,6 @@ class _AgencyScreenState extends State<AgencyScreen>
 
   void changed() {
     if (!mounted) return;
-    inbox.bind(
-      model.agencyApi,
-      roomId: model.roomId,
-      threadId: model.threadId,
-      agents: model.list('agents'),
-      models: model.list('models'),
-      newestFirst: model.snapshot['newestMailboxFirst'] == true,
-      messages: model.list('messages'),
-      runs: model.list('runs'),
-      connected: _foreground && model.connected,
-    );
-    if (_inboxRevision != model.snapshotRevision) {
-      _inboxRevision = model.snapshotRevision;
-      if (_foreground && tab == 3) inbox.invalidate();
-    }
     if (draft.text != model.draft) {
       draft.value = TextEditingValue(
         text: model.draft,
@@ -204,7 +188,6 @@ class _AgencyScreenState extends State<AgencyScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     model.removeListener(changed);
-    inbox.dispose();
     final pendingCache = model.waitForDiscussionCache();
     model.dispose();
     _authAction++;

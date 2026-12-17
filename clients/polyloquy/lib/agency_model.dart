@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 
 import 'agency_api.dart';
+import 'agency_inbox.dart';
 import 'agency_pairing.dart' show isAgencyUuid;
 import 'agency_run_plan.dart';
 import 'offline_discussions.dart';
@@ -156,8 +157,9 @@ class AgencyModel extends ChangeNotifier {
       !hasPendingSubmission &&
       (_pending.length >= 20 ||
           (_discussionCache != null &&
+              !_savedDiscussions.containsKey((roomId, threadId)) &&
               _savedDiscussions.values
-                      .where((entry) => entry.pending != null)
+                      .where((entry) => entry.hasUnconfirmedWrite)
                       .length >=
                   EncryptedDiscussionCache.maxDiscussions));
   List<Json> list(String key) => rows(snapshot, key);
@@ -261,8 +263,44 @@ class AgencyModel extends ChangeNotifier {
       draft.trim().isNotEmpty;
   bool get canSubmit => canStartDiscussion && mockAgents.containsKey(agentId);
 
+  AgencyInbox? _inbox;
+  int _inboxRevision = -1;
+  AgencyInbox get inbox {
+    if (_inbox == null) {
+      _inbox = AgencyInbox(persist: _saveInbox);
+      _bindInbox(_inbox!);
+    }
+    return _inbox!;
+  }
+
+  void _bindInbox(AgencyInbox mailbox) {
+    final live = connected && !_interactiveSuspended;
+    mailbox.bind(
+      _api,
+      roomId: roomId,
+      threadId: threadId,
+      agents: list('agents'),
+      models: list('models'),
+      newestFirst: snapshot['newestMailboxFirst'] == true,
+      messages: list('messages'),
+      runs: list('runs'),
+      connected: live,
+      draftReady:
+          _discussionCache == null || (_verifiedSelection && !_cacheReadFailed),
+      restored: live && _verifiedSelection
+          ? _savedDiscussions[(roomId, threadId)]?.inbox
+          : null,
+    );
+    if (_inboxRevision != snapshotRevision) {
+      _inboxRevision = snapshotRevision;
+      if (live && mailbox.isOpen) mailbox.invalidate();
+    }
+  }
+
   void _changed() {
-    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    if (_inbox case final mailbox?) _bindInbox(mailbox);
+    notifyListeners();
   }
 
   void _cancelEventRefresh() {
@@ -509,6 +547,7 @@ class AgencyModel extends ChangeNotifier {
 
   Future<void> _discardSavedDiscussions(AgencyApi api, DiscussionCache cache) {
     _savedDiscussions.clear();
+    _inbox?.forgetLocalState();
     _pending.clear();
     _drafts.clear();
     _selectedAgents.clear();
@@ -573,6 +612,37 @@ class AgencyModel extends ChangeNotifier {
     _saveDiscussionsInBackground();
   }
 
+  // Mail and discussion writes share one serial cache and the same retirement
+  // rules. Stage synchronously so a concurrent snapshot cannot undo an edit.
+  Future<bool> _saveInbox(
+    AgencyApi api,
+    (String, String) scope,
+    InboxLocalState? state,
+  ) async {
+    if (_disposed || !identical(api, _api)) return false;
+    final cache = _discussionCache;
+    if (cache == null) return true; // Memory-only development connection.
+    final entry = _savedDiscussions[scope];
+    if (entry == null || _cacheReadFailed) {
+      _cacheWarning(
+        api,
+        cache,
+        'Inbox changes are in memory only. Check saved discussions before sending.',
+      );
+      return false;
+    }
+    _savedDiscussions[scope] = entry.withInbox(state);
+    try {
+      await _saveDiscussions();
+      return !_disposed &&
+          _ownsCache(api, cache) &&
+          _savedDiscussions.containsKey(scope) &&
+          _savedDiscussions[scope]?.inbox?.requestKey == state?.requestKey;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _rememberVerifiedDiscussion(Json next) {
     if (!isAgencyUuid(roomId) || !isAgencyUuid(threadId)) return;
     final room = rows(next, 'rooms').where((row) => row['id'] == roomId).first;
@@ -611,11 +681,12 @@ class AgencyModel extends ChangeNotifier {
       messages: List.unmodifiable(messages.reversed),
       draft: _unsentDraft(draftScope),
       pending: _pending[draftScope],
+      inbox: cached?.inbox,
     );
     if (_savedDiscussions.length > EncryptedDiscussionCache.maxDiscussions) {
       // Never evict a request with an unknown outcome just by visiting a thread.
       final victim = _savedDiscussions.entries.firstWhere(
-        (e) => e.value.pending == null,
+        (e) => !e.value.hasUnconfirmedWrite,
       );
       _savedDiscussions.remove(victim.key);
     }
@@ -844,6 +915,7 @@ class AgencyModel extends ChangeNotifier {
               room == roomId && !threads.contains(thread);
           if (removed) {
             final key = jsonEncode([api.namespace, room, thread]);
+            _inbox?.forgetLocalState(scope);
             _pending.remove(key);
             _drafts.remove(key);
             _selectedAgents.remove(key);
@@ -1462,6 +1534,7 @@ class AgencyModel extends ChangeNotifier {
     _events?.cancel();
     _reconnect?.cancel();
     _cancelEventRefresh();
+    _inbox?.dispose();
     _api?.close();
     super.dispose();
   }

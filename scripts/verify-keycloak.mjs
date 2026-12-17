@@ -51,6 +51,8 @@ if (nativeTls) {
   report.remaining = ['installed system browser', 'deployment trust', 'production database', 'iPhone', 'isolated Linux'];
   const harness = pair ? ['scripts/support/native-pair.mjs', 'scripts/support/identity-cluster.mjs',
     'clients/polyloquy/integration_lab/windows_pair.dart', 'clients/polyloquy/lib/agency_devices.dart',
+    'clients/polyloquy/lib/agency_inbox.dart', 'clients/polyloquy/lib/inbox_local_state.dart',
+    'dist/server/communications.js',
     'clients/polyloquy/lib/agency_model.dart', 'dist/server/orchestration.js', 'dist/server/storage.js'] :
     ['scripts/stage-windows-identity.py', 'clients/polyloquy/integration_lab/live_identity_test.dart'];
   for (const file of [...harness, 'scripts/export-native-setup.mjs', 'packaging/linux/loopback-https.conf',

@@ -65,7 +65,11 @@ class _MailboxState extends State<_Mailbox> {
       inbox.mailboxAgentId == _agent;
   bool get _ready => _current && inbox.connected && inbox.isOpen && !inbox.busy;
   bool get _canEdit =>
-      _current && inbox.isOpen && _thread.isNotEmpty && inbox.pending == null;
+      _current &&
+      inbox.isOpen &&
+      inbox.draftReady &&
+      _thread.isNotEmpty &&
+      inbox.pending == null;
 
   @override
   void initState() {

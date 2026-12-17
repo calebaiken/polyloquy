@@ -52,7 +52,27 @@ def verify(root, report_path):
             return [json.loads(row[0]) for row in db.execute(
                 "SELECT data FROM events WHERE type=? ORDER BY id", ("security." + kind,))]
 
-        (run,), (request,), (job,), (usage,), (artifact,) = map(rows, ("runs", "requests", "jobs", "usage", "artifacts"))
+        (run,), (job,), (usage,), (artifact,) = map(rows, ("runs", "jobs", "usage", "artifacts"))
+        requests = rows("requests")
+        request, = [r for r in requests if r.get("runId") == run["id"]]
+        # The original two-installation check contained just the discussion run.
+        # Require both pieces of evidence for the extended Inbox exercise.
+        mail = "mailCodes" in details
+        require(mail == ("mailHistory" in details) and len(requests) == 1 + int(mail),
+                "Unexpected request count")
+        if mail:
+            (message,), (delivery,), (agent,) = map(rows, ("communications", "deliveries", "agents"))
+            sent, = [r for r in requests if r.get("communicationId") == message["id"]]
+            require(sent["id"].startswith("communication:" + run["roomId"] + ":") and
+                    message["kind"] == "work_request" and message["sender"] == {"kind": "human"} and
+                    message["roomId"] == delivery["roomId"] == run["roomId"] == agent["roomId"] and
+                    message["threadId"] == delivery["threadId"] == run["threadId"] and
+                    message["recipientAgentIds"] == [agent["id"]] and delivery["agentId"] == agent["id"] and
+                    delivery["communicationId"] == message["id"] and delivery["status"] == "delivered" and
+                    "taskId" not in delivery and not rows("agent_tasks"), "Unexpected delivery or activation")
+            content = [message["id"], delivery["id"], agent["id"], message["body"]]
+            require(sha(json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode()) == details["mailHistory"],
+                    "Inbox history mismatch")
         prompt, response = rows("messages")
         require(run["state"] == job["state"] == "completed" and
                 run["invocations"] == job["attempts"] == job["accountedAttempt"] == 1 and
@@ -76,12 +96,20 @@ def verify(root, report_path):
                     (peer["id"], "/api/threads/:id/runs", 201), (owner["id"], "/api/devices/:id/revoke", 200),
                     (owner["id"], "/api/session/logout", 200)]
         actual = [(r["deviceId"], r["route"], r["statusCode"]) for r in events("command_result")]
-        require(actual == expected and [code for _, _, code in actual[3:5]] == details["responseCodes"],
+        if mail:
+            route = "/api/rooms/:roomId/communications"
+            expected.insert(3, (peer["id"], route, 503))
+            expected.insert(6, (peer["id"], route, 201))
+            require([code for _, path, code in actual if path == route] == details["mailCodes"],
+                    "Inbox receipt mismatch")
+        run_codes = [code for _, path, code in actual if path == "/api/threads/:id/runs"]
+        require(actual == expected and run_codes == details["responseCodes"],
                 "Unexpected command, actor or receipt")
         require([(e["actorDeviceId"], e["deviceId"]) for e in events("device_revoked")] ==
                 [(owner["id"], peer["id"]), (owner["id"], owner["id"])], "Unexpected revocation order")
     return {"reportSha256": sha(report_bytes), "integrity": "ok", "commands": len(actual),
             "submissions": details["responseCodes"], "invocations": run["invocations"],
+            **({"passiveDeliveries": 1, "inboxReceipts": details["mailCodes"], "activations": 0} if mail else {}),
             "closedToFinishMs": elapsed, "finishToNextStartMs": launches[2]["started"] - finished,
             "historySha256": details["history"], "revoked": 2}
 

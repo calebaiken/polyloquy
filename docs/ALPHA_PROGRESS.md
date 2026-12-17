@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Inbox recovery, 2026-12-17
+
+[Native cache and downgrade notes](NATIVE_AUTH.md#saved-discussions) · [Identity rehearsal](POSTGRES_IDENTITY_LAB.md#two-windows-installations-with-keycloak)
+
+Two Windows Flutter test registrations used a disposable Keycloak realm with MFA, PostgreSQL and loopback HTTPS. After two deliberately lost receipts, explicit retries from a fresh process returned the original delivery and the original run. A separate read of the stopped database verified nine audited commands, two request records, one passive delivery, no task activation and one deterministic mock invocation. Work finished 2,279 ms after the last client exited and 14 ms before the next process started. Each registration kept its own drafts. Reconnecting the revoked peer returned 401. The surviving registration remained authorized. The disposable realm was removed, PostgreSQL stopped and no test listeners remained.
+
+The single full Flutter pass exhausted Windows memory. Three completed sequential groups covered all 25 files with 78, 46 and 69 passes. Strict analysis, five protocol checks and the final 17 cache tests passed. The Python verifier also accepted the prior seven-command rehearsal. Tests preceded the release version change. Keep the unsuccessful attempts, detailed evidence and source snapshot under `docs/local/native-mail-1217/` and the identity reports out of Git. The local web redesign is excluded. These profiles used automated forms on one host. Installed system-browser sign-in, deployment trust, physical iPhone, real-provider and operational Linux acceptance remain open.
+
 ### Two Windows registrations with a real issuer, 2026-12-17
 
 [Reproduction and scope](POSTGRES_IDENTITY_LAB.md#two-windows-installations-with-keycloak). Two Windows Flutter tester profiles authenticated to one compiled agency over loopback HTTPS, using separate Keycloak public clients, S256, password and TOTP. The login forms were automated. Each process initially refused the untrusted certificate and subsequently trusted only the disposable additions in-process. The agency used operator grants for the synthetic owner. The MSI, browser UI and invitation handoff are separate tests.

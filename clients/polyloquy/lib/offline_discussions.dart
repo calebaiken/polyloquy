@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:pointycastle/export.dart';
 
+import 'agency_inbox.dart' show InboxLocalState;
 import 'agency_pairing.dart';
 import 'agency_run_plan.dart';
 import 'credential_store.dart';
@@ -29,6 +30,8 @@ class OfflineDiscussion {
   final DateTime capturedAt;
   final List<OfflineMessage> messages;
   final PendingSubmission? pending;
+  final InboxLocalState? inbox;
+  bool get hasUnconfirmedWrite => pending != null || inbox?.hasPending == true;
   const OfflineDiscussion({
     required this.roomId,
     required this.threadId,
@@ -38,23 +41,36 @@ class OfflineDiscussion {
     required this.messages,
     required this.draft,
     this.pending,
+    this.inbox,
   });
 
   OfflineDiscussion withDraft(String draft) => withLocalState(draft, pending);
 
   OfflineDiscussion withLocalState(String draft, PendingSubmission? pending) =>
-      OfflineDiscussion(
-        roomId: roomId,
-        threadId: threadId,
-        roomName: roomName,
-        threadTitle: threadTitle,
-        capturedAt: capturedAt,
-        messages: messages,
-        draft: draft,
-        pending: pending,
-      );
+      _copy(draft, pending, inbox);
 
-  List<Object> _encode(Iterable<OfflineMessage> messages) => [
+  OfflineDiscussion withInbox(InboxLocalState? state) =>
+      _copy(draft, pending, state);
+
+  OfflineDiscussion forOfflineReading() => _copy(draft, null, null);
+
+  OfflineDiscussion _copy(
+    String draft,
+    PendingSubmission? pending,
+    InboxLocalState? inbox,
+  ) => OfflineDiscussion(
+    roomId: roomId,
+    threadId: threadId,
+    roomName: roomName,
+    threadTitle: threadTitle,
+    capturedAt: capturedAt,
+    messages: messages,
+    draft: draft,
+    pending: pending,
+    inbox: inbox,
+  );
+
+  List<Object?> _encode(Iterable<OfflineMessage> messages) => [
     roomId,
     threadId,
     roomName,
@@ -62,7 +78,8 @@ class OfflineDiscussion {
     capturedAt.millisecondsSinceEpoch,
     draft,
     messages.map((message) => message._encode()).toList(growable: false),
-    // Keep the original seven fields readable. Only a pending run adds field eight.
+    // Seven-field readings and eight-field run records retain their old shape.
+    // A mailbox extension uses field nine with a nullable run in field eight.
     if (pending case final request?)
       [
         1,
@@ -71,7 +88,10 @@ class OfflineDiscussion {
         request.plan.mode.name,
         for (final agent in request.plan.agents)
           [agent.id, agent.modelId, agent.label, agent.version],
-      ],
+      ]
+    else if (inbox != null)
+      null,
+    if (inbox case final state?) state.encode(),
   ];
 }
 
@@ -247,7 +267,8 @@ class EncryptedDiscussionCache implements DiscussionCache {
 
   OfflineDiscussion _decode(Object? raw) {
     if (raw is! List ||
-        (raw.length != 7 && raw.length != 8) ||
+        raw.length < 7 ||
+        raw.length > 9 ||
         !isAgencyUuid(raw[0]) ||
         !isAgencyUuid(raw[1]) ||
         raw[4] is! int ||
@@ -265,8 +286,11 @@ class EncryptedDiscussionCache implements DiscussionCache {
         isUtc: true,
       ),
       draft: _text(raw[5], maxDraftLength),
-      pending: raw.length == 8
+      pending: raw.length == 8 || (raw.length == 9 && raw[7] != null)
           ? _decodePending(raw[7], raw[0] as String, raw[1] as String)
+          : null,
+      inbox: raw.length == 9
+          ? InboxLocalState.decode(raw[0] as String, raw[1] as String, raw[8])
           : null,
       messages: List<OfflineMessage>.unmodifiable(
         (raw[6] as List).map((rawMessage) {
@@ -334,6 +358,14 @@ class EncryptedDiscussionCache implements DiscussionCache {
     // Never silently omit a pending request when space or freshness runs out.
     final keys = <String>{};
     for (final entry in entries) {
+      final inbox = entry.inbox;
+      if (inbox != null &&
+          (inbox.roomId != entry.roomId ||
+              inbox.threadId != entry.threadId ||
+              (inbox.hasPending &&
+                  (!recent.contains(entry) || !keys.add(inbox.requestKey!))))) {
+        throw const OfflineCacheFailure();
+      }
       final pending = entry.pending;
       if (pending != null &&
           (!recent.contains(entry) ||
@@ -357,7 +389,7 @@ class EncryptedDiscussionCache implements DiscussionCache {
       if (remaining < 0) throw const OfflineCacheFailure();
     }
 
-    final records = <List<Object>>[];
+    final records = <List<Object?>>[];
     for (final entry in recent) {
       final history = <OfflineMessage>[];
       for (final message in entry.messages.reversed.take(maxMessages)) {

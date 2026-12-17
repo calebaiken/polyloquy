@@ -6,9 +6,11 @@ In a signed-in session, open connection settings and choose **Manage installatio
 
 The client never owns a scheduler or provider key. It reads authoritative scoped snapshots, treats durable room events as invalidation signals, and submits work only after an explicit action. New submissions and run controls are restricted to verified mock models. The protected client saves the original target, prompt, command key and ordered mock plan before sending. Up to eight discussions can retain one unresolved request each. The separate development preview keeps up to twenty requests in memory. Navigation and reconnection never auto-submit drafts.
 
-**Open saved discussions** reads encrypted copies from a verified local pairing. Conversation drafts return after a fresh authorized read of the matching discussion. Local logout and verified loss of access retire saved data. Development and Inbox drafts stay in memory. [Offline storage and retirement](../../docs/NATIVE_AUTH.md#saved-discussions)
+**Open saved discussions** reads encrypted copies from a verified local pairing. Conversation and Inbox drafts return after a fresh authorized read of the matching discussion. Local logout and verified loss of access retire saved data. Development drafts stay in memory. [Offline storage and retirement](../../docs/NATIVE_AUTH.md#saved-discussions)
 
 While the app is offline, use the workspace and discussion pickers to return to a recent reading. Cached discussions show a stale-state message. Unvisited or evicted discussions require a connection. A fresh agency snapshot enables sending again. If a run submission remains uncertain, **Retry original request** uses the same request key and only clears the pending submission after the agency confirms the matching run.
+
+In **Inbox**, **Retry delivery** resends the original note or work request with its original recipient order and key. Reopening the discussion never performs a retry. Sending a work request leaves it in each recipient’s inbox. Starting work requires a separate activation. If protected storage fails, the client blocks the new delivery. Review unresolved requests before downgrading.
 
 ## Server compatibility
 

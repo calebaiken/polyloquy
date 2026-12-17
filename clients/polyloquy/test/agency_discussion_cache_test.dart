@@ -90,6 +90,12 @@ class _Agency {
       return;
     }
     response.headers.contentType = ContentType.json;
+    final mailbox = request.uri.path.endsWith('/communications');
+    if (mailbox && request.method == 'GET') {
+      response.write('{"items":[],"limit":25,"hasMore":false,"nextCursor":0}');
+      await response.close();
+      return;
+    }
     if (request.method == 'POST') {
       final body = jsonDecode(await utf8.decoder.bind(request).join()) as Json;
       posts.add(body);
@@ -101,6 +107,21 @@ class _Agency {
       } else if (uncertain) {
         response.statusCode = HttpStatus.serviceUnavailable;
         response.write('{"error":"Receipt unavailable"}');
+      } else if (mailbox) {
+        response.write(
+          jsonEncode({
+            'id': _run,
+            'roomId': _room,
+            'threadId': body['threadId'],
+            'body': body['body'],
+            'kind': body['kind'],
+            'recipientHuman': false,
+            'sender': {'kind': 'human'},
+            'recipientAgentIds': [
+              for (final m in body['mentions']) m['agentId'],
+            ],
+          }),
+        );
       } else {
         response.write(
           jsonEncode({
@@ -232,6 +253,154 @@ void main() {
     await target.selectThread(_thread);
     await target.waitForDiscussionCache();
   }
+
+  Future<bool> sendMail() async {
+    final box = model.inbox;
+    await box.open();
+    box.setDraft(
+      body: 'Check the result',
+      kind: 'work_request',
+      agentIds: [_agent],
+    );
+    return box.send(
+      body: box.draft.body,
+      kind: box.draft.kind,
+      agentIds: box.draft.agentIds,
+    );
+  }
+
+  test(
+    'an Inbox retry and a run retry survive the same cold start separately',
+    () async {
+      await selectDiscussion(model);
+      model.selectAgent(_agent);
+      model.setDraft('Original run');
+      agency.uncertain = true;
+      await model.submit();
+      expect(await sendMail(), isFalse);
+      final original = agency.posts.last;
+      expect(original['kind'], 'work_request');
+      expect(original['requestKey'], isNot(agency.posts.first['requestKey']));
+      model.inbox.setDraft(body: 'Separate note', kind: 'note');
+      model.setDraft('Later discussion draft');
+      await model.waitForDiscussionCache();
+      expect(cache.entries.single.pending, isNotNull);
+      expect(cache.entries.single.inbox!.requestKey, original['requestKey']);
+      model.dispose();
+      model = AgencyModel();
+      await model.connectSecure(_Authorization(agency.origin), cache: cache);
+      await model.selectRoom(_room);
+      await model.selectThread(_otherThread);
+      expect(model.inbox.draft.body, isEmpty);
+      expect(model.inbox.pending, isNull);
+      agency.threadResponse = 503;
+      await model.selectThread(_thread);
+      expect(model.inbox.setDraft(body: 'too early'), isFalse);
+      expect(model.inbox.pending, isNull);
+      agency.threadResponse = 200;
+      agency.uncertain = false;
+      await model.foreground();
+      await model.inbox.open();
+      expect(model.hasPendingSubmission, isTrue);
+      expect(model.draft, 'Later discussion draft');
+      expect(model.inbox.canRetryPending, isTrue);
+      expect(model.inbox.draft.body, 'Separate note');
+      expect(agency.posts, hasLength(2));
+      expect(await model.inbox.retrySend(), isTrue);
+      expect(agency.posts, hasLength(3));
+      expect(agency.posts.last, original);
+      await model.waitForDiscussionCache();
+      expect(model.inbox.pending, isNull);
+      expect(model.inbox.draft.body, 'Separate note');
+      final stored = cache.entries.singleWhere((e) => e.threadId == _thread);
+      expect(stored.inbox!.hasPending, isFalse);
+      expect(stored.pending!.body, agency.posts.first);
+      expect(stored.forOfflineReading().inbox, isNull);
+      expect(stored.forOfflineReading().pending, isNull);
+    },
+  );
+
+  test(
+    'confirmed delivery retires only the corresponding restored draft',
+    () async {
+      await selectDiscussion(model);
+      agency.uncertain = true;
+      expect(await sendMail(), isFalse);
+      await model.waitForDiscussionCache();
+      final original = agency.posts.single;
+      model.clearConnection();
+      agency.uncertain = false;
+      await selectDiscussion(model);
+      await model.inbox.open();
+      expect(model.inbox.draft.body, 'Check the result');
+      expect(await model.inbox.retrySend(), isTrue);
+      expect(agency.posts, [original, original]);
+      await model.waitForDiscussionCache();
+      expect(model.inbox.draft.body, isEmpty);
+      expect(cache.entries.single.inbox, isNull);
+      await selectDiscussion(model);
+      expect(model.inbox.pending, isNull);
+      expect(model.inbox.draft.agentIds, isEmpty);
+    },
+  );
+
+  test('a failed protected write never transmits a new delivery', () async {
+    await selectDiscussion(model);
+    cache.beforeWrite = (entries) async {
+      if (entries.any((e) => e.inbox?.hasPending == true)) {
+        throw const OfflineCacheFailure();
+      }
+    };
+    expect(await sendMail(), isFalse);
+    await model.waitForDiscussionCache();
+    expect(agency.posts, isEmpty);
+    expect(model.inbox.error, contains('Nothing was sent'));
+    expect(model.inbox.draft.kind, 'work_request');
+    expect(model.inbox.pending, isNull);
+    expect(cache.entries.single.inbox!.hasPending, isFalse);
+  });
+
+  test(
+    'a blocked Inbox write loses transport authority when the view changes',
+    () async {
+      await selectDiscussion(model);
+      final began = Completer<void>(), release = Completer<void>();
+      cache.beforeWrite = (entries) async {
+        if (entries.any((e) => e.inbox?.hasPending == true)) {
+          if (!began.isCompleted) began.complete();
+          await release.future;
+        }
+      };
+      final sent = sendMail();
+      await began.future;
+      expect(agency.posts, isEmpty);
+      model.inbox.closeMailbox();
+      release.complete();
+      expect(await sent, isFalse);
+      expect(agency.posts, isEmpty);
+      await model.waitForDiscussionCache();
+      expect(cache.entries.single.inbox!.hasPending, isTrue);
+    },
+  );
+
+  test(
+    'a denied scope removes both mailbox changes and the protected retry',
+    () async {
+      await selectDiscussion(model);
+      agency.uncertain = true;
+      await sendMail();
+      await model.waitForDiscussionCache();
+      agency.threadResponse = 403;
+      await model.refresh();
+      await model.waitForDiscussionCache();
+      expect(cache.entries, isEmpty);
+      agency.threadResponse = 200;
+      await selectDiscussion(model);
+      expect(model.inbox.draft.body, isEmpty);
+      expect(model.inbox.pending, isNull);
+      expect(agency.posts, hasLength(1));
+    },
+  );
 
   test(
     'stored drafts require a successful read of the exact discussion',

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:polyloquy/agency_inbox.dart';
 import 'package:polyloquy/agency_pairing.dart';
 import 'package:polyloquy/credential_store.dart';
 import 'package:polyloquy/agency_run_plan.dart';
@@ -104,6 +105,163 @@ void main() {
       (id: _thread(51), modelId: 'mock-alpha', label: 'Lead', version: 7),
     ]),
   );
+
+  InboxLocalState mail({int thread = 1, String? key, bool forward = false}) =>
+      InboxLocalState.decode(discussion().roomId, _thread(thread), [
+        1,
+        [
+          'Private memo',
+          'note',
+          [_thread(42)],
+        ],
+        [
+          key ?? 'e9' * 20,
+          'Earlier work',
+          'work_request',
+          [_thread(43), _thread(41)],
+          false,
+          if (forward)
+            [
+              _thread(60),
+              _thread(42),
+              'Sender',
+              _thread(61),
+              'a1',
+              'a2' * 32,
+              false,
+            ]
+          else
+            null,
+        ],
+      ]);
+
+  test('sealed Inbox preserves ordered addresses, exact key and forwarding provenance', () async {
+    final inbox = mail(forward: true);
+    await cache.write([discussion().withInbox(inbox).withDraft('Other draft')]);
+    final data = latin1.decode(await sealed().readAsBytes());
+    for (final value in [
+      'Private memo',
+      'Earlier work',
+      'Sender',
+      _thread(43),
+      inbox.requestKey!,
+    ]) {
+      expect(data, isNot(contains(value)));
+    }
+    final copy = (await cache.read()).single;
+    expect(copy.inbox!.encode(), inbox.encode());
+    expect(copy.pending, isNull);
+    expect(copy.forOfflineReading().inbox, isNull);
+    expect(copy.forOfflineReading().draft, 'Other draft');
+    final withRun = copy.withLocalState('Second draft', request());
+    await cache.write([withRun]);
+    final restored = (await cache.read()).single;
+    expect(restored.pending!.body, request().body);
+    expect(restored.inbox!.encode(), inbox.encode());
+  });
+
+  test(
+    'unconfirmed mail cannot be moved, aliased or silently dropped',
+    () async {
+      final original = discussion().withInbox(mail());
+      await cache.write([original]);
+      final bytes = await sealed().readAsBytes();
+      for (final attempt in [
+        [discussion(number: 2).withInbox(mail())],
+        [original, discussion(number: 2).withInbox(mail(thread: 2))],
+        [original.withLocalState('New', request(key: mail().requestKey))],
+        [
+          discussion(at: now.subtract(const Duration(days: 8)))
+              .withInbox(mail()),
+        ],
+        [for (var i = 2; i <= 9; i++) discussion(number: i), original],
+      ]) {
+        await expectLater(
+          cache.write(attempt),
+          throwsA(isA<OfflineCacheFailure>()),
+        );
+        expect(await sealed().readAsBytes(), bytes);
+      }
+    },
+  );
+
+  test('local mail rejects duplicate addresses, malformed keys and authority fields', () {
+    for (final record in [
+      [
+        1,
+        [
+          'hello',
+          'note',
+          [_thread(4), _thread(4)],
+        ],
+        null,
+      ],
+      [
+        1,
+        null,
+        [
+          'short',
+          'hello',
+          'note',
+          [_thread(3)],
+          false,
+          null,
+        ],
+      ],
+      [
+        1,
+        null,
+        [
+          'f1' * 20,
+          'hello',
+          'activate',
+          [_thread(3)],
+          false,
+          null,
+        ],
+      ],
+      [
+        1,
+        null,
+        [
+          'f1' * 20,
+          'hello',
+          'note',
+          [_thread(3)],
+          true,
+          null,
+        ],
+      ],
+      [
+        1,
+        null,
+        [
+          'f1' * 20,
+          'hello',
+          'note',
+          [_thread(3)],
+          false,
+          [_thread(2), _thread(3), 'x', _thread(1), 'x', 'bad', false],
+        ],
+      ],
+      [
+        1,
+        [
+          'hello',
+          'work_request',
+          [_thread(3)],
+        ],
+        null,
+        {'approved': true},
+      ],
+      [2, null, null],
+    ]) {
+      expect(
+        () => InboxLocalState.decode(discussion().roomId, _thread(1), record),
+        throwsFormatException,
+      );
+    }
+  });
 
   test('sealed retry retains exact roster, limits, prompt and key beside a different draft', () async {
     final pending = request();

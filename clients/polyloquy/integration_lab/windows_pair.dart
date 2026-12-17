@@ -56,6 +56,67 @@ Future<void> revokePeer(NativeSession session) async {
 
 const prompt = 'Check whether the same task survives a lost receipt.';
 
+const mailBody = 'Review the precision before starting any work.';
+
+Future<void> exerciseMail(AgencyModel model, String phase, String draft) async {
+  final box = model.inbox;
+  final agent = model.mockAgents.keys.single;
+  final privateNote = 'Inbox $draft';
+  await box.open(direction: 'outbox');
+  try {
+    if (phase == 'prepare') {
+      check(box.items.isEmpty && box.pending == null && box.draft.body.isEmpty);
+      check(box.setDraft(body: privateNote, agentIds: [agent]));
+      return;
+    }
+    if (phase == 'submit') {
+      check(box.items.isEmpty && box.pending == null && box.draft.body.isEmpty);
+      check(
+        box.setDraft(body: mailBody, kind: 'work_request', agentIds: [agent]),
+      );
+      check(
+        !await box.send(
+          body: box.draft.body,
+          kind: box.draft.kind,
+          agentIds: box.draft.agentIds,
+        ),
+      );
+      check(box.pending?.body == mailBody);
+      return;
+    }
+    final row = box.items.single;
+    check(
+      row.threadId == model.threadId &&
+          row.body == mailBody &&
+          row.kind == 'work_request' &&
+          row.deliveries.single.agentId == agent &&
+          row.deliveries.single.task == null,
+    );
+    if (phase == 'retry') {
+      check(
+        box.canRetryPending &&
+            box.pending?.body == mailBody &&
+            box.draft.kind == 'work_request' &&
+            box.draft.agentIds.single == agent,
+      );
+      check(await box.retrySend());
+      check(
+        box.pending == null &&
+            box.draft.body.isEmpty &&
+            box.items.single.id == row.id,
+      );
+    } else {
+      check(
+        box.pending == null &&
+            box.draft.body == privateNote &&
+            box.draft.agentIds.single == agent,
+      );
+    }
+  } finally {
+    box.closeMailbox();
+  }
+}
+
 Future<void> exercise(
   NativeSession session,
   WindowsCredentialStore vault,
@@ -84,6 +145,7 @@ Future<void> exercise(
             model.list('runs').isEmpty &&
             !model.hasPendingSubmission,
       );
+      await exerciseMail(model, phase, draft);
       if (phase == 'submit') {
         model.selectAgent(model.mockAgents.keys.single);
         model.setDraft(prompt);
@@ -105,6 +167,7 @@ Future<void> exercise(
       check(
         model.connected && !model.hasPendingSubmission && model.draft == draft,
       );
+      await exerciseMail(model, phase, draft);
       final messages = model.list('messages');
       final run = model.list('runs').single;
       check(
@@ -124,6 +187,9 @@ Future<void> exercise(
     check(
       model.discussionCacheWarning == null &&
           saved.draft == draft &&
+          (phase == 'retry'
+              ? saved.inbox == null
+              : saved.inbox?.hasPending == (phase == 'submit')) &&
           (phase == 'submit'
               ? saved.pending?.prompt == prompt
               : saved.pending == null),
@@ -131,7 +197,11 @@ Future<void> exercise(
     final file =
         (await (await vault.cacheDirectory()).list().toList()).single as File;
     final data = latin1.decode(await file.readAsBytes());
-    check(!data.contains(draft) && !data.contains(prompt));
+    check(
+      !data.contains(draft) &&
+          !data.contains(prompt) &&
+          !data.contains(mailBody),
+    );
   } finally {
     model.dispose();
   }
@@ -227,6 +297,7 @@ Future<void> run() async {
         previous.isNotEmpty &&
             saved.draft == draft &&
             saved.pending == null &&
+            saved.inbox == null &&
             !session.signedIn &&
             session.authenticatedDiscussionCache() == null,
       );

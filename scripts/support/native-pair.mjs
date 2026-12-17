@@ -99,7 +99,8 @@ function runner(config, fixture, devices) {
   return { launch, launches, clear };
 }
 
-function inspect(path, attempts, exitTime, reopenTime, check) {
+function inspect(path, observations, exitTime, reopenTime, check) {
+  const { attempts, deliveries } = observations;
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     db.exec('BEGIN');
@@ -109,7 +110,18 @@ function inspect(path, attempts, exitTime, reopenTime, check) {
       check(records.length === 1, 'Unexpected ' + table + ' count');
       return records[0];
     };
-    const run = one('runs'), request = one('requests'), job = one('jobs'), usage = one('usage'), artifact = one('artifacts');
+    const run = one('runs'), job = one('jobs'), usage = one('usage'), artifact = one('artifacts');
+    const records = rows('requests');
+    const request = records.find(r => r.runId === run.id);
+    const message = one('communications'), delivery = one('deliveries'), agent = one('agents');
+    const mailKey = 'communication:' + run.roomId + ':' + deliveries[0].body.requestKey;
+    check(records.length === 2 && request && records.some(r => r.id === mailKey && r.communicationId === message.id) &&
+      message.kind === 'work_request' && message.sender.kind === 'human' && message.threadId === run.threadId &&
+      message.body === deliveries[0].body.body && isDeepStrictEqual(message.recipientAgentIds, [agent.id]) &&
+      delivery.communicationId === message.id && delivery.agentId === agent.id && delivery.status === 'delivered' &&
+      !delivery.taskId && rows('agent_tasks').length === 0, 'Mail was duplicated, misaddressed or activated');
+    check(deliveries.every(a => a.status === 201 && a.id === message.id && isDeepStrictEqual(a.body, deliveries[0].body)),
+      'Retry changed the admitted delivery');
     const messages = rows('messages');
     const [prompt, answer] = messages;
     check(run.state === 'completed' && run.invocations === 1 && job.state === 'completed' &&
@@ -119,18 +131,19 @@ function inspect(path, attempts, exitTime, reopenTime, check) {
       usage.jobId === job.id && artifact.content === answer.content && answer.content.length > 0 &&
       !JSON.stringify(messages).includes(' draft ') && request.id === run.requestKey &&
       [request, job, usage, artifact, answer].every(row => row.runId === run.id), 'Broken transcript linkage');
-    check(attempts.every(a => a.status === 201 && a.run === run.id && isDeepStrictEqual(a.body, attempts[0].body)),
+    check(attempts.every(a => a.status === 201 && a.id === run.id && isDeepStrictEqual(a.body, attempts[0].body)),
       'Retry changed the admitted command or run');
     const completed = Date.parse(run.updatedAt);
     check(exitTime < completed && completed < reopenTime, 'Task did not finish between client processes');
     return { history: digest(JSON.stringify([run.id, ...messages.map(m => [m.id, m.content])])),
       exitToCompletionMs: completed - exitTime, completionToReopenMs: reopenTime - completed,
-      invocations: run.invocations, attempts: job.attempts, messages: messages.length, mockCostUsd: usage.costUsd };
+      invocations: run.invocations, attempts: job.attempts, messages: messages.length, mockCostUsd: usage.costUsd,
+      mailHistory: digest(JSON.stringify([message.id, delivery.id, agent.id, message.body])) };
   } finally { db.close(); }
 }
 
 async function exercise(config, fixture, devices, app, proxy, observations) {
-  const { attempts, responseCodes, authenticatedSessions } = observations;
+  const { attempts, deliveries, responseCodes, mailCodes, authenticatedSessions } = observations;
   const { check, redirect, postgres } = config;
   const { dbPath } = fixture;
   for (const device of devices) {
@@ -145,17 +158,17 @@ async function exercise(config, fixture, devices, app, proxy, observations) {
   };
   try {
     await launch('prepare', owner);
-    check(attempts.length === 0, 'Opening the project submitted work');
+    check(attempts.length === 0 && deliveries.length === 0, 'Opening the project submitted work');
     await launch('submit', peer);
     const exited = launches.at(-1).exited;
-    check(attempts.length === 1 && attempts[0].status === 201, 'First admission missing');
+    check(attempts.length === 1 && deliveries.length === 1 && attempts[0].status === 201, 'First admission missing');
     await until(bothSignedIn, 'two independent provider sessions');
-    await until(() => app.store.get('runs', attempts[0].run)?.state === 'completed', 'disconnected completion');
+    await until(() => app.store.get('runs', attempts[0].id)?.state === 'completed', 'disconnected completion');
     // Use the start of the first independent read as a conservative bound.
     const reopened = Date.now();
-    const counts = inspect(dbPath, attempts, exited, reopened, check);
+    const counts = inspect(dbPath, observations, exited, reopened, check);
     await launch('retry', peer, counts.history);
-    check(attempts.length === 2, 'Explicit retry missing');
+    check(attempts.length === 2 && deliveries.length === 2, 'Explicit retry missing');
     await launch('revoke', owner, counts.history);
     // Restore and the two device-directory reads all check the current binding.
     check(isDeepStrictEqual(authenticatedSessions, [200, 200, 200, 200, 200, 200]),
@@ -165,9 +178,11 @@ async function exercise(config, fixture, devices, app, proxy, observations) {
     check(peerRestore === 401, 'Peer was not denied by the agency');
     check(await bothSignedIn(), 'Expected local denial before provider retirement');
     await launch('logout', owner, counts.history);
-    check(attempts.length === 2 && isDeepStrictEqual(inspect(dbPath, attempts, exited, reopened, check), counts),
+    check(attempts.length === 2 && deliveries.length === 2 &&
+      isDeepStrictEqual(inspect(dbPath, observations, exited, reopened, check), counts),
       'History or accounting changed after retry');
-    check(isDeepStrictEqual(responseCodes, [503, 201]), 'Unexpected final submission status codes');
+    check(isDeepStrictEqual(responseCodes, [503, 201]) && isDeepStrictEqual(mailCodes, [503, 201]),
+      'Unexpected final submission status codes');
     check(authenticatedSessions.length === 8 && authenticatedSessions.at(-1) === 200,
       'Revoking installation did not retain authority');
     const retired = app.store.db.prepare('SELECT data FROM security_devices').all().map(r => JSON.parse(r.data));
@@ -175,7 +190,7 @@ async function exercise(config, fixture, devices, app, proxy, observations) {
       'Local device retirement did not persist');
     return { agency: basename(fixture.directory), kernelSha256: config.compiled.kernelSha256,
       nginxSha256: fixture.nginxSha256, launches, ...counts, providerSessions: [1, 1],
-      pkce: 'S256', otpLogins: 2, rejectedUntrustedTLS: true, responseCodes, authenticatedSessions,
+      pkce: 'S256', otpLogins: 2, rejectedUntrustedTLS: true, responseCodes, mailCodes, authenticatedSessions,
       separateDrafts: true, rotatedBoth: true, peerRestore, ownerStillAuthorized: true,
       vaultCleanup: true, localRevocations: 2, providerRetirement: 'pending until disposable realm removal' };
   } finally { await clear(); }
@@ -203,21 +218,25 @@ export async function verifyPair(config) {
     oidc: { issuer, audience: apiClientId, introspectionClientId: apiClientId, introspectionSecret: apiSecret } });
   let proxy;
   try {
-    const observations = { attempts: [], responseCodes: [], authenticatedSessions: [] };
-    const { attempts } = observations;
-    const submission = req => req.method === 'POST' && req.routeOptions.url === '/api/threads/:id/runs';
+    const observations = { attempts: [], deliveries: [], responseCodes: [], mailCodes: [], authenticatedSessions: [] };
+    const routes = new Map([
+      ['/api/threads/:id/runs', { sends: observations.attempts, codes: observations.responseCodes }],
+      ['/api/rooms/:roomId/communications', { sends: observations.deliveries, codes: observations.mailCodes }],
+    ]);
+    const submission = req => req.method === 'POST' ? routes.get(req.routeOptions.url) : undefined;
     app.app.addHook('onResponse', async (req, reply) => {
-      if (submission(req)) observations.responseCodes.push(reply.statusCode);
+      submission(req)?.codes.push(reply.statusCode);
       if (req.url === '/api/session' && req.headers.authorization) {
         observations.authenticatedSessions.push(reply.statusCode);
       }
     });
     app.registry.save({ ...app.registry.get('mock-alpha'), latencyMs: 4000 });
-    // Fault only the first HTTP receipt, after the normal handler has committed.
+    // Fault each command's first receipt only after its handler has committed.
     app.app.addHook('onSend', async (req, reply, payload) => {
-      if (submission(req)) {
-        attempts.push({ body: req.body, status: reply.statusCode, run: JSON.parse(payload).id });
-        if (attempts.length === 1 && reply.statusCode === 201) {
+      const operation = submission(req);
+      if (operation) {
+        operation.sends.push({ body: req.body, status: reply.statusCode, id: JSON.parse(payload).id });
+        if (operation.sends.length === 1 && reply.statusCode === 201) {
           reply.code(503);
           return '{"error":"Receipt unavailable"}';
         }
