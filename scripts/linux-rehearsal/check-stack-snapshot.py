@@ -12,7 +12,7 @@ audit = runpy.run_path(str(Path(__file__).with_name("audit-stack.py")))
 check, require, digest = (audit[key] for key in ("verify_database", "require", "digest"))
 
 
-def verify(source, record, fixture):
+def verify(source, record, fixture, node):
     require(fixture in ("synthetic", "keycloak"), "Expected a local fixture")
     original = digest(source)
     replayed = check(source, record, fixture=fixture)
@@ -47,8 +47,10 @@ def verify(source, record, fixture):
             else:
                 raise ValueError("Changed evidence accepted")
     require(digest(source) == original, "Source snapshot changed")
-    return {"replayedEvents": replayed, "negativeControls": len(changes), "snapshotUnchanged": True}
+    retries = audit["check_retries"](source, record, node)
+    return {"replayedEvents": replayed, "negativeControls": len(changes), "snapshotUnchanged": True,
+            "coldRetries": retries}
 
 
 if __name__ == "__main__":
-    print(json.dumps(verify(Path(sys.argv[1]), json.load(sys.stdin), sys.argv[2])))
+    print(json.dumps(verify(Path(sys.argv[1]), json.load(sys.stdin), sys.argv[2], Path(sys.argv[3]))))

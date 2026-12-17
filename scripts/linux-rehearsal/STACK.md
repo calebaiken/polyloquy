@@ -74,12 +74,20 @@ Disk enumeration can change when an extra device is attached. The boot hook requ
 
 ## Check from Windows
 
-Wait for clean guest shutdown and emulator exit. Use the verified 7-Zip executable, full Git revision and SHA-256 of the candidate release. Check the service lifecycle and read only the stopped test volume. Two SQLite readers must agree on the original and interrupted tasks. The event log must match the device roles, the replay interval, all 13 successful commands, crash accounting and revocation. Expect one anonymous probe and four separate session refusals after revocation, each with its own request ID. Windows nginx adds a readiness probe. The synthetic issuer omits rotation and reconnection.
+Wait for clean guest shutdown and emulator exit. Use the verified 7-Zip executable, full Git revision and SHA-256 of the candidate release. Run the host audit from an isolated checkout with the candidate server compiled under `dist` and its locked dependencies installed. Compare the compiled files to the verified package before accepting the retry result. The static disk check can also run without Node. Omitting `--retry-node` leaves `coldRetries` null.
+
+Two SQLite readers must agree on the original and interrupted tasks. The event log must match the device roles, the replay interval, all 13 successful commands, crash accounting and revocation. Expect one anonymous probe and four separate session refusals after revocation, each with its own request ID. Windows nginx adds a readiness probe. The synthetic issuer omits rotation and reconnection.
 
 ```powershell
 python -I -S -B "$tools/audit-stack.py" kcstage.log stack.log agency.raw $sevenZip `
-    --revision $candidateRevision --package-sha256 $newHash
+    --revision $candidateRevision --package-sha256 $newHash --retry-node (Get-Command node.exe).Source
 if ($LASTEXITCODE) { throw 'Combined service audit failed' }
 ```
+
+### Repeat requests after shutdown
+
+The compiled [retry check](check-stack-retries.mjs) runs on a disposable copy in a new Node process. It reloads both tasks and repeats the original send, delivery activation and run creation for each. The six exact retries must return the saved objects. Changing the body, agent version or run prompt under an existing key must produce six conflicts. The scheduler runs with a provider adapter that always fails. Both provider attempts and SQLite changes during these checks must remain zero.
+
+A second check changes the stored send, activation and run fingerprints on three separate copies. Each must now reject the unchanged request with a conflict. The input hashes must stay unchanged. The Windows `--audit` and Keycloak stack checks run the same test on a backup. These checks exercise server behavior on an offline copy. The earlier two-client HTTPS exercise covers authentication and transport.
 
 This test intentionally keeps the revoked device's Keycloak registration enabled to check the agency's independent refusal while the token remains active. Provider cleanup stays pending. The [recovery exercise](KEYCLOAK.md) separately tests provider logout and retirement. The two installations here are HTTP protocol drivers using temporary guest certificates. Installed browser login, trusted private routing, hardware testing and production secret custody each require separate evidence.

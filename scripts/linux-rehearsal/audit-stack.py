@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import shutil
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
@@ -149,6 +150,49 @@ def verify_database(path, record, *, fixture="guest"):
     return len(ids) - 1
 
 
+def check_retries(source, record, node):
+    """Exercise the compiled domain code after the independent database checks."""
+    require(node.is_absolute() and node.is_file(), "Supply the absolute Node executable")
+    original = digest(source)
+
+    def retry(mutation=None):
+        with TemporaryDirectory() as folder:
+            clone = Path(folder) / "forum.sqlite"
+            shutil.copyfile(source, clone)
+            if mutation:
+                with closing(sqlite3.connect(clone)) as db_copy:
+                    db_copy.execute("PRAGMA trusted_schema=OFF")
+                    statement, key = mutation
+                    require(db_copy.execute(statement, (record["interrupted"][key],)).rowcount == 1,
+                            "Retry control missed its target")
+                    db_copy.commit()
+            before = digest(clone)
+            checked = subprocess.run([str(node), "--max-old-space-size=96", "--v8-pool-size=1",
+                                      str(HERE / "check-stack-retries.mjs"), folder],
+                                     input=json.dumps(record), text=True, capture_output=True, timeout=20)
+            require(digest(clone) == before and digest(source) == original, "Retry check changed its input")
+            if mutation:
+                require(checked.returncode == 3, "Expected a retry fingerprint conflict")
+                return
+            require(checked.returncode == 0, "Stopped inbox retries failed")
+            return json.loads(checked.stdout)
+
+    outcome = retry()
+    require(outcome == {"sameResults": 6, "conflicts": 6, "providerAttempts": 0, "changedRows": 0},
+            "Unexpected retry result")
+    # Change only the persisted fingerprint. Counts and public IDs still agree.
+    controls = (
+        ("UPDATE requests SET data=json_set(data,'$.fingerprint','wrong') "
+         "WHERE json_extract(data,'$.communicationId')=?", "sent"),
+        ("UPDATE agent_tasks SET data=json_set(data,'$.activationFingerprint','wrong') WHERE id=?", "task"),
+        ("UPDATE requests SET data=json_set(data,'$.fingerprint','wrong') "
+         "WHERE json_extract(data,'$.runId')=?", "run"),
+    )
+    for change in controls:
+        retry(change)
+    return {**outcome, "fingerprintControls": len(controls)}
+
+
 def verify(args):
     require(args.disk.stat().st_size == 64 * 1024 ** 2 and not args.disk.is_symlink(), "Wrong disk")
     volume = digest(args.disk)
@@ -159,11 +203,13 @@ def verify(args):
         subprocess.run([str(args.seven_zip.resolve(strict=True)), "e", "-text", "-o" + folder,
                         str(args.disk.resolve()), "forum.sqlite*"], stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=True)
-        replayed = verify_database(Path(folder) / "forum.sqlite", record)
+        path = Path(folder) / "forum.sqlite"
+        replayed = verify_database(path, record)
+        retries = check_retries(path, record, args.retry_node) if args.retry_node else None
     require(digest(args.disk) == volume, "Volume changed during readback")
     return dict(revision=args.revision, packageSha256=args.package_sha256, volumeSha256=volume,
                 startupSeconds=starts, installations=2, invocations=2, completed=1, interrupted=1, replayedEvents=replayed,
-                localRevocations=1, providerCleanup="pending")
+                localRevocations=1, providerCleanup="pending", coldRetries=retries)
 
 
 if __name__ == "__main__":
@@ -172,4 +218,5 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--package-sha256", required=True)
+    parser.add_argument("--retry-node", type=Path, help="Also retry on a fresh copy with the compiled server")
     print(json.dumps(verify(parser.parse_args()), indent=2))

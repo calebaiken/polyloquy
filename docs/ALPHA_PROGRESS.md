@@ -12,6 +12,24 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Debian restart and request retries, 2026-12-17
+
+[Release 653cbc1](https://github.com/calebaiken/polyloquy/commit/653cbc1a7bae54a44f676bac94597244a8588b92) · [Procedure](../scripts/linux-rehearsal/STACK.md) · [Host audit](../scripts/linux-rehearsal/audit-stack.py) · [Retry check](../scripts/linux-rehearsal/check-stack-retries.mjs)
+
+Two builds produced SHA-256 `3f35dab1c4a0f2040c721e390ea65c4fcb564f71f520e6ed3d12464b2b5ae7c8`. The offline medium had SHA-256 `c2abdcafb9876cbc9ed3d04485431a7a54a2dcfcd9c92e6e5af67dff0a03f428`. Independent readback matched 76 distinct dependency archives across both releases, all 32 compiled server and shared files, and 11 web assets. The host retry check used the same 43 compiled files.
+
+Two separate Debian 13.8 boots ran without a network adapter, each on a fresh overlay of the stopped Keycloak staging image with its own blank agency disk. Both staged the release and installed 75 production packages offline. The services used PostgreSQL, Keycloak, nginx and the packaged systemd unit. Two protocol clients signed in with MFA. The proxy checked anonymous, origin and host refusals. Each run completed a mock inbox task, restarted normally and returned the same result on retry.
+
+During a second task the guest confirmed a durable partial reply before killing the server. Systemd restarted the service automatically once. Each disk held one completed task and one interrupted task, with one invocation and one usage entry per task. The last streamed text matched the saved 1,058-byte partial reply. Each run replayed 44 events. Local revocation interrupted a stream. The other device failed closed during issuer outage and recovered after the issuer returned. Both guest logs ended successfully and powered down. The first Windows process observer did not retain the emulator exit code. The repeat retained the original handle and observed exit 0.
+
+Two SQLite readers agreed on each stopped database. An independent comparison confirmed two boot IDs and 28 distinct agency, device and work identifiers. The first comparison expected the room field inside every usage payload. Checking the event envelope and the payload against the stored row resolved that discrepancy. Every backing image and both stopped volumes retained their hashes.
+
+On fresh copies, six exact retries returned their existing objects and six conflicting retries were rejected. No provider was called and SQLite recorded zero row changes during retries. Separate copies with an altered send, activation or run fingerprint each produced the expected conflict. The host suite passed 13 Python and six Node tests.
+
+Both Windows HTTPS exercises passed the same retry checks. The real Keycloak run verified two MFA grants, 46 replayed events, six additional evidence refusals, two issuer starts and zero test realms left in PostgreSQL. The second exercise used a synthetic issuer. No paid inference was involved.
+
+The test deliberately leaves provider cleanup pending to demonstrate that the agency can independently revoke a still-valid provider grant. This exercise uses temporary guest secrets and automated sign-ins. Full-machine restore of this interrupted state, system-browser login, installed Windows and physical iPhone pairing, trusted private networking and sustained operation remain open. Detailed receipts stay in the ignored `docs/local/guest-1217/` directory.
+
 ### Bounded replay and slow connections, 2026-12-17
 
 [Sync contract](SYNC_CONTRACT.md#implemented-local-json-catch-up) · [Event delivery](../server/event-delivery.ts) · [Dart HTTPS check](../scripts/verify-loopback-https.mjs)

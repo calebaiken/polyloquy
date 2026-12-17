@@ -50,7 +50,7 @@ async function inspect(source, record, root, env, audit) {
       await backup(db, target);
       const script = fileURLToPath(new URL('./check-stack-snapshot.py', import.meta.url));
       const output = execFileSync(process.platform === 'win32' ? 'python' : 'python3',
-        ['-I', '-S', '-B', script, target, audit], { windowsHide: true, timeout: 30000,
+        ['-I', '-S', '-B', script, target, audit, process.execPath], { windowsHide: true, timeout: 50000,
           env: { ...env, TMPDIR: root, TMP: root, TEMP: root }, input: JSON.stringify(record), encoding: 'utf8' });
       return JSON.parse(output);
     }
