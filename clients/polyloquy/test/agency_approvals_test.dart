@@ -111,6 +111,86 @@ void main() {
   );
 
   test(
+    'Activity opens only the requested discussion and preserves drafts',
+    () async {
+      final fixture = await _ApprovalAgency.start();
+      addTearDown(fixture.close);
+      final model = fixture.model;
+      fixture.approvals.add(_toolRequest(id: _otherApproval, run: _otherRun));
+      fixture.artifacts.add(
+        _artifactRow(_otherArtifact, _otherRun, 'Other output'),
+      );
+      model.setDraft('Unsent original');
+      final stale = model.activity.first;
+      expect(stale.id, _otherRun);
+      await model.refresh();
+      await model.openActivityRun(stale);
+      expect(model.threadId, _thread);
+      expect(model.selectedRunId, _run);
+
+      await model.openActivityRun(model.activity.first);
+      expect(model.threadId, _otherThread);
+      expect(model.selectedRunId, _otherRun);
+      expect(model.pendingApprovals.single['id'], _otherApproval);
+      expect(model.runArtifacts.single['content'], 'Other output');
+      expect(model.draft, isEmpty);
+      model.setDraft('Unsent other');
+      await model.openActivityRun(model.activity.last);
+      expect(model.draft, 'Unsent original');
+      expect(model.pendingApprovals.single['id'], _approval);
+      expect(model.runArtifacts, isEmpty);
+      expect(fixture.commands, isEmpty);
+      expect(fixture.decisions, isEmpty);
+    },
+  );
+
+  for (final interruption in [
+    'suspension',
+    'navigation',
+    'disconnect',
+    'reassigned run',
+  ]) {
+    test('Activity drops an in-flight review after $interruption', () async {
+      final fixture = await _ApprovalAgency.start();
+      addTearDown(fixture.close);
+      final model = fixture.model;
+      fixture.approvals.add(_toolRequest(id: _otherApproval, run: _otherRun));
+      final entered = Completer<void>();
+      final release = Completer<AuthorizationStamp>();
+      fixture.authorization.nextAuthorization = () {
+        entered.complete();
+        return release.future;
+      };
+      final opening = model.openActivityRun(model.activity.first);
+      await entered.future.timeout(const Duration(seconds: 5));
+      expect(model.pendingApprovals, isEmpty);
+      expect(model.selectedRunId, isEmpty);
+      Future<void>? later;
+      switch (interruption) {
+        case 'suspension':
+          model.suspendRunReview();
+        case 'navigation':
+          later = model.selectThread(_thread);
+        case 'disconnect':
+          model.clearConnection();
+        case 'reassigned run':
+          fixture.otherTarget = _thread;
+      }
+      release.complete(fixture.authorization.stamp());
+      await opening;
+      await later;
+      if (interruption == 'suspension') await model.foreground();
+      if (interruption == 'navigation') expect(model.threadId, _thread);
+      if (interruption == 'disconnect') expect(model.roomId, isEmpty);
+      expect(model.selectedRunId, isEmpty);
+      expect(model.pendingApprovals, isEmpty);
+      expect(model.runArtifacts, isEmpty);
+      expect(fixture.commands, isEmpty);
+      expect(fixture.decisions, isEmpty);
+    });
+  }
+
+  test(
     'peer decisions and lost replies require another explicit review',
     () async {
       final fixture = await _ApprovalAgency.start();
@@ -288,6 +368,7 @@ class _ApprovalAgency {
   final commands = <String>[];
   late HttpResponse stream;
   String state = 'waiting_approval';
+  String otherTarget = _otherThread;
   Completer<void> eventOpened = Completer<void>();
   late final StreamSubscription<HttpRequest> requests;
   Future<void> Function(HttpResponse, Json)? decisionResponse;
@@ -402,7 +483,7 @@ class _ApprovalAgency {
               {
                 'id': _otherRun,
                 'roomId': _room,
-                'threadId': _otherThread,
+                'threadId': otherTarget,
                 'state': 'waiting_approval',
               },
             ],

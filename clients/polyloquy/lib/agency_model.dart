@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 
+import 'agency_activity.dart';
 import 'agency_api.dart';
 import 'agency_inbox.dart';
 import 'agency_pairing.dart' show isAgencyUuid;
@@ -96,10 +97,14 @@ class AgencyModel extends ChangeNotifier {
   int get snapshotRevision => _snapshotRevision;
   Json _snapshot = {};
   Json get snapshot => _snapshot;
+  List<ActivityEntry>? _activity;
+  List<ActivityEntry> get activity =>
+      _activity ??= ActivityEntry.fromWorkspace(snapshot, roomId);
   Map<String, String>? _authors;
   Map<String, MockAgent>? _mockAgents;
   set snapshot(Json data) {
     _snapshot = data;
+    _activity = null;
     _authors = null;
     _mockAgents = null;
   }
@@ -854,9 +859,32 @@ class AgencyModel extends ChangeNotifier {
     await _selectScope(roomId, id);
   }
 
-  Future<void> _selectScope(String room, String thread) async {
+  /// Accept only the row presented by the current workspace. The summary
+  /// never becomes a source of approval details, even while offline.
+  Future<void> openActivityRun(ActivityEntry entry) async {
+    if (_disposed ||
+        !connected ||
+        busy ||
+        _interactiveSuspended ||
+        entry.run['roomId'] != roomId ||
+        !activity.contains(entry)) {
+      return;
+    }
+    if (entry.threadId == threadId) {
+      selectRun(entry.id);
+      return;
+    }
+    await _selectScope(roomId, entry.threadId, focusRun: entry.id);
+  }
+
+  Future<void> _selectScope(
+    String room,
+    String thread, {
+    String? focusRun,
+  }) async {
     final stopped = _stopReadStream();
     final generation = _generation;
+    final epoch = _interactionEpoch;
     _rememberSelection();
     final details = room == roomId
         ? _roomReading()
@@ -876,7 +904,30 @@ class AgencyModel extends ChangeNotifier {
     notice = '';
     _changed();
     await stopped;
-    if (generation == _generation) await refresh();
+    if (generation != _generation) return;
+    await refresh();
+    if (focusRun == null ||
+        generation != _generation ||
+        epoch != _interactionEpoch ||
+        !connected ||
+        _interactiveSuspended ||
+        _runReviewSnapshot == null ||
+        roomId != room ||
+        threadId != thread ||
+        _selectedRunId.isNotEmpty) {
+      return;
+    }
+
+    // A peer may have changed the directory during navigation. Do not
+    // follow a moved identity or save a pending intent for reconnect.
+    if (activity.any(
+      (item) => item.id == focusRun && item.threadId == thread,
+    )) {
+      selectRun(focusRun);
+    } else {
+      notice = 'This run is no longer available in the selected discussion.';
+      _changed();
+    }
   }
 
   Future<void> refresh() async {

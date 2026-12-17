@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MethodChannel, TextInputFormatter;
 
 import 'agent_inbox_view.dart';
+import 'agency_activity_view.dart';
 import 'agency_agent_profile.dart';
 import 'agency_api.dart';
 import 'agency_group_composer.dart';
@@ -13,7 +14,6 @@ import 'agency_inbox.dart';
 import 'agency_model.dart';
 import 'agency_name_button.dart';
 import 'agency_pairing.dart';
-import 'agency_run_review.dart';
 import 'device_management.dart';
 import 'native_credential_store.dart';
 import 'native_enrollment.dart';
@@ -758,90 +758,10 @@ class _AgencyScreenState extends State<AgencyScreen>
           ),
     ],
   );
-  Widget activity() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      if (model.list('runs').isEmpty)
-        card(const Text('No executions in this workspace.')),
-      ...model
-          .list('runs')
-          .reversed
-          .map(
-            (run) => card(
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${run['state']} · ${run['mode']}',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  Text(
-                    '${run['invocations']} invocation(s) · USD ${run['spentUsd']}',
-                  ),
-                  SelectableText('${run['id']}'),
-                  if (run['blocker'] != null) Text('${run['blocker']}'),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      if ([
-                        'queued',
-                        'running',
-                        'waiting_approval',
-                      ].contains(run['state']))
-                        OutlinedButton(
-                          onPressed: model.canControl(run)
-                              ? () =>
-                                    model.control(run['id'] as String, 'pause')
-                              : null,
-                          child: const Text('Pause'),
-                        ),
-                      if ([
-                        'paused',
-                        'interrupted',
-                        'waiting_approval',
-                      ].contains(run['state']))
-                        OutlinedButton(
-                          onPressed: model.canControl(run)
-                              ? () =>
-                                    model.control(run['id'] as String, 'resume')
-                              : null,
-                          child: const Text('Resume explicitly'),
-                        ),
-                      if (![
-                        'completed',
-                        'cancelled',
-                        'failed',
-                        'blocked',
-                      ].contains(run['state']))
-                        OutlinedButton(
-                          onPressed: model.canControl(run)
-                              ? () =>
-                                    model.control(run['id'] as String, 'cancel')
-                              : null,
-                          child: const Text('Cancel run'),
-                        ),
-                      if (run['threadId'] == model.threadId && model.connected)
-                        OutlinedButton(
-                          onPressed: _foreground
-                              ? () => model.selectRun(run['id'] as String)
-                              : null,
-                          child: const Text('Actions and artifacts'),
-                        ),
-                    ],
-                  ),
-                  if (model.selectedRunId == run['id'] && model.connected)
-                    AgencyRunReview(
-                      key: ValueKey(run['id']),
-                      model: model,
-                      foreground: _foreground,
-                    ),
-                ],
-              ),
-            ),
-          ),
-    ],
+  Widget activity() => AgencyActivityView(
+    key: ValueKey((model.agencyApi, model.roomId)),
+    model: model,
+    foreground: _foreground,
   );
   Widget connection() => card(
     Column(

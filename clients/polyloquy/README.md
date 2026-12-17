@@ -34,6 +34,12 @@ Every mode has zero automatic retries. Existing approval, concurrency and spendi
 
 Update the server before the client. Starting a discussion requires the server's `mockRunPreconditions` capability. A stale selection leaves the draft available for another review. A lost response instead keeps the original request key, ordered roster, mode and limits for explicit retry, even after restarting a protected 0.1.19 client. Reconnect and reopen the same discussion. Review the earlier request separately from any new draft. If the first attempt never reached the server, retry can start work.
 
+## Finding run details
+
+In **Activity**, search the selected workspace by discussion title, participant name at execution time, or run ID. **Waiting for approval** counts runs in that state. A run can contain several actions. The newest 25 matches appear first. **Show older runs** expands the results.
+
+Choose **Open discussion and review** to select the run’s discussion and fetch its current details. **Actions and artifacts** opens a run in the current discussion. Your drafts stay with their own discussions. Opening either view sends no decision. Inspect each requested action separately before deciding. If the connection drops during a switch, reconnect and open the review again.
+
 ## Using the native inbox
 
 On an updated server, the first 25 entries are the most recent. **Older messages** keeps the current history position even as new deliveries arrive. Choose **Latest messages** to return to the live page. Earlier servers retain the original first/next page controls.

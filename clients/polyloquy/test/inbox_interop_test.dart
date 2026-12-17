@@ -176,9 +176,17 @@ void main() {
         }
         expect(a.snapshot, b.snapshot);
         a.setDraft('Unsent in the small discussion');
-        await a.selectThread(large);
+        final entry = a.activity.single;
+        expect(entry.threadId, large);
+        expect(entry.id, run);
+        expect(
+          entry.title,
+          a.list('threads').singleWhere((t) => t['id'] == large)['title'],
+        );
+        await a.openActivityRun(entry);
         expect(a.connected, isTrue, reason: a.error);
-        a.selectRun(run);
+        expect(a.threadId, large);
+        expect(a.selectedRunId, run);
         expect(a.pendingApprovals.single['id'], data['pending']);
         expect(a.runArtifacts, hasLength(23));
         for (var i = 0; i < 23; i++) {
@@ -635,8 +643,21 @@ void main() {
         ]) {
           await model.connectSecure(session);
           await model.selectRoom(room);
-          await model.selectThread(thread);
-          model.selectRun(run);
+          if (model == peerModel) {
+            // The second installation starts from the workspace directory.
+            // Only a fresh scoped read may reveal the owner's review.
+            expect(model.threadId, isEmpty);
+            expect(model.pendingApprovals, isEmpty);
+            final entry = model.activity.single;
+            expect(entry.title, 'Exact review');
+            expect(entry.participants, 'Writer');
+            await model.openActivityRun(entry);
+            expect(model.threadId, thread);
+            expect(model.selectedRunId, run);
+          } else {
+            await model.selectThread(thread);
+            model.selectRun(run);
+          }
           await _poll(
             model,
             () =>

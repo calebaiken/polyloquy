@@ -4,7 +4,7 @@ The [opt-in Windows test](POSTGRES_IDENTITY_LAB.md#native-windows-sign-in-over-l
 
 The shared Flutter client connects to authenticated agency snapshots, requests and event streams. It supports explicit browser sign-in, deliberate session restore, local sign-out, and encrypted saved discussion readings and drafts for conversations and Inbox messages. Installed Windows and iPhone authentication, complete owner capabilities and Linux deployment still require their acceptance runs. The approved design and operating requirements are in `ALPHA_SECURITY_DESIGN.md` and `E1_APPROVAL.md`.
 
-In **Activity**, open **Actions and artifacts** on a run in the selected discussion. Review the exact arguments before approving or denying a pending tool action. The review closes if the app goes inactive or the live action changes. If a response is uncertain, the client refreshes the run. A remaining action needs a new review and decision. Text artifacts open in the same live run view.
+In **Activity**, open **Actions and artifacts** for the current discussion or **Open discussion and review** for another discussion in the workspace. The [Activity list](../clients/polyloquy/README.md#finding-run-details) uses workspace summaries. Only a fresh discussion read can supply a newly selected discussion’s actions and artifacts. Review the exact arguments before approving or denying a pending tool action. The review closes if the app goes inactive or the live action changes. If a response is uncertain, the client refreshes the run. A remaining action needs a new review and decision. Text artifacts open in the same live run view.
 
 ## Trusted initial setup
 
