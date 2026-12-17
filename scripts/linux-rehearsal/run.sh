@@ -34,9 +34,8 @@ npm_version=$(npm --version)
 echo "PQ-NODE $node_version $npm_version"
 test "$node_version" = v24.17.0
 test "$npm_version" = 11.13.0
-if ! test -d /var/lib/pqstage/cache; then
-    runuser -u pqstage -- tar --no-same-owner -C /var/lib/pqstage -xf packages.tar
-fi
+# A base image may carry only the previous release's npm content. Each
+# new stage consumes the verified lockfile union on this read-only medium.
 while read -r hash file; do
     rev=${file#polyloquy-linux-}
     rev=${rev%.tar.gz}
@@ -49,7 +48,7 @@ while read -r hash file; do
     runuser -u pqstage -- python3 -I -S -B "$media/verify.py" "$stage/$file"
     runuser -u pqstage -- mkdir "$stage/release"
     runuser -u pqstage -- tar --no-same-owner --no-same-permissions -xf "$stage/$file" -C "$stage/release"
-    runuser -u pqstage -- bash -ec 'cd "$1/release"; npm ci --offline --cache /var/lib/pqstage/cache --omit=dev --ignore-scripts --no-audit --no-fund --no-progress' -- "$stage"
+    runuser -u pqstage -- bash "$media/stage-dependencies.sh" "$stage" "$media/packages.tar"
     mkdir "$dest"
     cp -R "$stage/release/." "$dest/"
     chown -R --no-dereference root:root "$dest"

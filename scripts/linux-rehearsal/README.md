@@ -16,6 +16,15 @@ The host needs Python 3.12 or later, [QEMU](https://www.qemu.org/download/) with
 * Download the [Linux x64 Node archive](https://nodejs.org/dist/v24.17.0/) and the [pycdlib 1.23.0 universal wheel](https://pypi.org/project/pycdlib/1.23.0/). The media builder checks the pinned SHA-256 values before using either file.
 * Populate an npm cache by running `npm ci --omit=dev --ignore-scripts --no-audit --no-fund` in disposable extractions of both verified packages. Supply the cache directory containing `_cacache`. The media builder selects only the exact SHA-512-verified production tarballs from the two lockfiles. No npm configuration or host dependency tree goes into the guest.
 
+Each new staging directory receives a fresh cache from the current medium. This matters when the base disk already contains an earlier release. A shared cache left by that release can lack newer production packages. The staging account extracts only the locked tarballs bundled by `make-seed.py` and runs npm offline with installation scripts disabled. Existing releases stay in place. A pre-existing cache or `node_modules` inside the new staging directory stops the install.
+
+To exercise the dependency step without a VM, use the same Node and npm versions as the rehearsal and Bash, or Git Bash on Windows. The test generates two versions of a synthetic package and never needs a network or an agency. It checks a stale cache, a successful upgrade, rollback dependencies and refusal to overwrite an installed tree.
+
+```sh
+python -I -S -B scripts/linux-rehearsal/test_rehearsal.py
+python -I -S -B scripts/linux-rehearsal/test_stage_dependencies.py
+```
+
 ## Make the test media
 
 From the repository root, set the variables below to absolute input paths and independently retained digests. Use new output paths. Run these commands in PowerShell with the verified binaries on PATH.

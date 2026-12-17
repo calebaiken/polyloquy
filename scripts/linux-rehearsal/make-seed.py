@@ -140,6 +140,7 @@ def make(args):
             "user-data": ("#cloud-config\n" + json.dumps(cloud) + "\n").encode(),
             "network-config": b"version: 2\nethernets: {}\n",
             "run.sh": (HERE / "run.sh").read_bytes().replace(b"\r\n", b"\n"),
+            "stage-dependencies.sh": (HERE / "stage-dependencies.sh").read_bytes().replace(b"\r\n", b"\n"),
             "verify.py": VERIFY.read_bytes().replace(b"\r\n", b"\n"),
             "pins.txt": "".join(pins).encode(),
             "packages.tar": packages,

@@ -15,7 +15,7 @@ if ($LASTEXITCODE) { throw 'Windows client checks failed' }
 
 ## Prepare a fresh run
 
-Use the [offline service procedure](README.md#make-the-test-media) for the pinned Debian image, verified QEMU tools, release archive hashes and `Invoke-PolyloquyGuest` function. Follow [Keycloak staging](KEYCLOAK.md#build-with-no-credentials) through the clean shutdown of `kcstage.qcow2`. Keep this disk and all of its parents immutable. The release must already be installed in the staging tree. The guest compares every shipped payload file with its pinned archive. Run one guest at a time.
+Use the [offline service procedure](README.md#make-the-test-media) for the pinned Debian image, verified QEMU tools, release archive hashes and `Invoke-PolyloquyGuest` function. Follow [Keycloak staging](KEYCLOAK.md#build-with-no-credentials) through the clean shutdown of `kcstage.qcow2`. Keep this disk and all of its parents immutable. The boot script stages missing releases on the fresh overlay from the verified medium before starting the exercise. A previously installed release is reused only after the guest verifies its payload. Run one guest at a time.
 
 The extra [nginx input](nginx-packages.json) comes from the signed Debian 13.8 amd64 index. The lab extracts the executable with `dpkg-deb` and runs it under a dedicated unprivileged account. No vendor service or default network listener starts. Use the new directory in `$packages` for the pinned binary package. Verify a changed version against signed metadata before changing a pin.
 

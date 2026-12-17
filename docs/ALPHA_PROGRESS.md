@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Offline Linux upgrade inputs, 2026-12-17
+
+The Windows checkout at [6829775](https://github.com/calebaiken/polyloquy/commit/682977542a1170b61be8f6b0fe07f701d0e19efe) built the Linux release twice. Both archives had SHA-256 `379cc28baf31a4acd749b8721b538a7be2711406cb0ad4f4fee6e65c667cdeed`, 55 payload files and 75 locked production packages. Independent readback matched all 42 compiled outputs to the tested copy. A separate Windows nginx exercise ran the release-matched service with a synthetic issuer. It observed one invocation through restart and retry, 27 replayed events, one local revocation and HTTP 401 during issuer outage.
+
+The earlier Linux cache covered the previous release at `1d5e437` but lacked `semver` 7.8.6. The guest startup script used to skip the new medium's cache when a parent image carried a cache directory. The [updated offline installer](../scripts/linux-rehearsal/README.md#prepare-the-inputs) stages dependencies for each missing release from the current medium. With Git Bash and npm offline, the old set failed the new lock with `ENOTCACHED`. Both releases then installed from the combined set. All 150 installed package versions and integrity values matched their respective locks. Repeated installation was refused. Twelve existing host checks and the new two-version offline regression passed.
+
+The combined test ISO has SHA-256 `41f3a68272984579fc0d54f0c4080cace0f2def04d05dd1b740b8c43d3e3ab45`. Independent readback verified both archives, 76 distinct package contents and the requested guest scripts. See `docs/local/inspect-enrollment-1217/verified-handoff.json`. The Linux guest did not start during this step. Its 2,200 MiB disk threshold was unmet. The earlier Debian guest results still apply to their earlier revision. The new combined boot and operational recovery remain open.
+
 ### Read-only enrollment inspection, 2026-12-17
 
 The [stopped operator diagnostic](E1_ENROLLMENT_ADMINISTRATION.md#read-only-operator-inspection) uses the same durable condition as live invitation admission. It reports retained custody separately from outstanding creations. New and existing vault reads reject multiply linked credential files. No provider call, mutation, grant or automatic settlement was added. The [proposed recovery step](E1_ENROLLMENT_ADMINISTRATION.md#recovery-boundary-awaiting-approval) awaits approval.
