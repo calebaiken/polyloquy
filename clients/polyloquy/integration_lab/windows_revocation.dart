@@ -1,16 +1,19 @@
-// Windows-only rehearsal with real app sessions and a synthetic loopback issuer.
+// Windows-only rehearsal. The issuer is either a fixture or the isolated
+// Keycloak cluster. Both clients control their own session and cache.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:polyloquy/agency_api.dart';
 import 'package:polyloquy/agency_model.dart';
+import 'package:polyloquy/agency_pairing.dart';
 import 'package:polyloquy/credential_store.dart';
+import 'package:polyloquy/native_oidc.dart';
 import 'package:polyloquy/native_session.dart';
+import 'package:polyloquy/oidc_transport.dart';
 import 'package:polyloquy/offline_discussions.dart';
 import 'package:polyloquy/session_authorization.dart';
 
-import '../../../scripts/support/https-client.dart' show LoopbackGrant;
 import 'windows_pair.dart' show mailBody, prompt, requireBlocked, revokePeer;
 import 'windows_queue.dart' show check, hash, signal, until;
 
@@ -66,9 +69,21 @@ Future<void> exercise() async {
     root.uri.resolve('test.lock').toFilePath(),
   );
   final model = AgencyModel();
+  final keycloak = config['issuerCert'] != null;
   final session = NativeSession(
     vault,
-    driverFactory: (_) => _Issuer(config),
+    driverFactory: (binding) => keycloak
+        ? NativeOidcDriver(
+            binding,
+            testBrowser: NativeBrowserFlow(
+              timeout: const Duration(seconds: 60),
+              launch: (uri) async {
+                await signal({'authorization': uri.toString()});
+                return true;
+              },
+            ),
+          )
+        : _Issuer(config),
     onInvalidated: model.clearConnection,
   );
   Future<void> empty() async {
@@ -104,17 +119,51 @@ Future<void> exercise() async {
     await signal({'vacant': true});
     await expect('login');
     owned = true;
-    final binding = LoopbackGrant(config).pairing;
+    final binding = AgencyPairing.parse(jsonEncode(config['setup']));
     check(
       !binding.testLoopback &&
           binding.platform == 'windows' &&
+          binding.origin.host == '127.0.0.1' &&
+          binding.issuer.host == '127.0.0.1' &&
+          binding.origin.hasPort &&
+          binding.issuer.hasPort &&
           binding.origin.scheme == 'https' &&
           binding.issuer.scheme == 'https',
     );
+    if (keycloak) {
+      check(
+        !config.containsKey('access') &&
+            !config.containsKey('refresh') &&
+            binding.issuer.origin == 'https://127.0.0.1:18181' &&
+            RegExp(r'^/realms/polyloquy-e1-[a-f0-9-]{36}$')
+                .hasMatch(binding.issuer.path) &&
+            binding.redirectUri.toString() == 'http://127.0.0.1:18282/callback',
+      );
+      SecurityContext.defaultContext.setTrustedCertificatesBytes(
+        utf8.encode(config['issuerCert'] as String),
+      );
+    }
     SecurityContext.defaultContext.setTrustedCertificatesBytes(
       utf8.encode(config['cert'] as String),
     );
     await session.login(binding);
+    if (keycloak) {
+      // Correlate relay observations without exporting either native token
+      // through stdout. The server has already verified this signed grant.
+      final auth = (await session.authorize()).headers['authorization']!;
+      final body = auth.split('.')[1];
+      final claims = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(body))),
+      ) as Json;
+      check(
+        claims['azp'] == binding.clientId &&
+            claims['sub'] == binding.ownerSubject &&
+            claims['iss'] == binding.issuer.toString() &&
+            claims['acr'] == '2',
+      );
+      await signal({'fingerprint': hash(auth), 'expires': claims['exp']});
+      await expect('observe');
+    }
     final cache = session.authenticatedDiscussionCache()!;
     await model.connectSecure(session, cache: cache);
     final peer = config['peer'] == true;
@@ -134,6 +183,9 @@ Future<void> exercise() async {
     final draft = 'Unsent revision $id';
     final note = 'Unsent note $id';
     await signal({'room': model.roomId, 'thread': model.threadId});
+    // Allow the second login to wait for its next single-use TOTP window.
+    // The message observation deadline begins only when both clients are ready.
+    if (!peer) await expect('watch');
     if (peer) {
       await expect('mail');
       check(
@@ -202,6 +254,12 @@ Future<void> exercise() async {
       final file =
           (await (await vault.cacheDirectory()).list().toList()).single as File;
       final bytes = latin1.decode(await file.readAsBytes());
+      final authorization =
+          (await session.authorize()).headers['authorization']!;
+      final record = jsonDecode((await vault.read())!) as Json;
+      check(
+        record['phase'] == 'active' && (record['refresh'] as String).isNotEmpty,
+      );
       check(
         bytes.length > 28 &&
             ![
@@ -210,8 +268,8 @@ Future<void> exercise() async {
               prompt,
               mailBody,
               ...keys,
-              config['access'] as String,
-              config['refresh'] as String,
+              authorization.substring('Bearer '.length),
+              record['refresh'] as String,
             ].any(bytes.contains),
       );
       model.suspendRunReview();

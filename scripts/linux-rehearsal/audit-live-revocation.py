@@ -17,7 +17,39 @@ def digest(value):
     return hashlib.sha256(data).hexdigest()
 
 
-def verify(db, observed):
+def check_retirements(db, retired):
+    def rows(table):
+        return [json.loads(row[0]) for row in db.execute("SELECT data FROM " + table + " ORDER BY rowid")]
+
+    devices, jobs = rows("security_devices"), rows("security_cleanup")
+    require(len(devices) == len(jobs) == 2 and all(len({d[k] for d in devices}) == 2
+            for k in ("id", "clientId", "idpClientId")), "Device retirement cardinality")
+    identity = json.loads(db.execute(
+        "SELECT data FROM settings WHERE id='agency-security-v1'").fetchone()[0])["identity"]
+    expected = "complete" if retired else "pending"
+    phases = {d["id"]: [] for d in devices}
+    for kind, data in db.execute("SELECT type,data FROM events WHERE type LIKE 'security.idp_cleanup_%' ORDER BY id"):
+        event = json.loads(data)
+        phases[event["deviceId"]].append((kind, event.get("phase"), event.get("state"), event.get("attempts")))
+    sequence = [("security.idp_cleanup_queued", None, None, None)]
+    if retired:
+        sequence.extend([("security.idp_cleanup_progress", phase, "pending", attempt)
+                         for attempt, phase in enumerate(("disable", "retire", "verify_absence"), 1)])
+        sequence.append(("security.idp_cleanup_completed", "complete", "complete", 4))
+    for device in devices:
+        job, = [j for j in jobs if j["deviceId"] == device["id"]]
+        require(device["state"] == "revoked" and device["idpCleanup"] == job["state"] == expected and
+                job["issuer"] == identity["issuer"] and job["ownerSubject"] == identity["subject"] and
+                job["agencyId"] == identity["id"] and job["deviceEpoch"] == device["epoch"] and
+                job["clientId"] == device["clientId"] and job["idpClientId"] == device["idpClientId"] and
+                job["phase"] == ("complete" if retired else "verify_binding") and
+                job["totalAttempts"] == (4 if retired else 0) and
+                bool(job.get("bindingVerifiedAt")) == bool(job.get("completedAt")) == retired and
+                phases[device["id"]] == sequence, "Retirement state, binding or event mismatch")
+    return [d["id"] for d in devices]
+
+
+def verify(db, observed, retired):
     def rows(table):
         return [json.loads(row[0]) for row in db.execute("SELECT data FROM " + table + " ORDER BY rowid")]
 
@@ -25,15 +57,7 @@ def verify(db, observed):
         return [json.loads(row[0]) for row in db.execute(
             "SELECT data FROM events WHERE type=? ORDER BY id", ("security." + kind,))]
 
-    devices = rows("security_devices")
-    owner, peer = [r["id"] for r in devices]
-    cleanup = rows("security_cleanup")
-    require(len(cleanup) == 2 and all(len({d[k] for d in devices}) == 2
-            for k in ("id", "clientId", "idpClientId")) and
-            all(d["state"] == "revoked" and d["idpCleanup"] == "pending" and
-                any(j["deviceId"] == d["id"] and j["clientId"] == d["clientId"] and
-                    j["idpClientId"] == d["idpClientId"] and j["state"] == "pending"
-                    for j in cleanup) for d in devices), "Device retirement linkage")
+    owner, peer = check_retirements(db, retired)
     expected = [
         (owner, "/api/rooms", 201),
         (owner, "/api/rooms/:id/threads", 201),
@@ -92,16 +116,16 @@ def verify(db, observed):
     require(observed["owner"] == original + [marker], "Missing or extra owner events")
     return dict(commands=len(expected), pendingKeys=2, mockInvocations=1, passiveDeliveries=1,
                 activations=0, sharedEvents=len(original), ownerOnlyEvents=1, automaticWrites=0,
-                pendingRetirements=len(cleanup))
+                pendingRetirements=0 if retired else 2, completedRetirements=2 if retired else 0)
 
 
-def audit(path, observed):
+def audit(path, observed, retired=False):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
         require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)] and
                 not db.execute("PRAGMA foreign_key_check").fetchall(), "SQLite integrity failure")
-        result = verify(db, observed)
+        result = verify(db, observed, retired)
         # Prove the checker distinguishes a leaked marker, a missing owner
         # event, a duplicate, an altered request identity and stale history.
         changes = [
@@ -110,7 +134,7 @@ def audit(path, observed):
         ]
         for change in changes:
             try:
-                verify(db, {**observed, **change})
+                verify(db, {**observed, **change}, retired)
             except ValueError:
                 continue
             raise ValueError("Corrupt trace accepted")
@@ -119,7 +143,8 @@ def audit(path, observed):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(audit(Path(sys.argv[1]).resolve(strict=True), json.load(sys.stdin))))
+        require(sys.argv[2:] in ([], ["--retired"]), "Unexpected audit mode")
+        print(json.dumps(audit(Path(sys.argv[1]).resolve(strict=True), json.load(sys.stdin), bool(sys.argv[2:]))))
     except Exception as error:
         tb = error.__traceback__
         while tb.tb_next:

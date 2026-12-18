@@ -49,9 +49,10 @@ function observeConnections(resume) {
   return { observe, streams, responses, open, release: gate.resolve };
 }
 
-async function exercise({ root, source, env, enroll, start, stop, certificate, active }, nginx, sdk, resume) {
-  const engine = compile(root, sdk, 'windows_revocation');
-  const devices = [await enroll(source), await enroll(source)];
+export async function runConnectedClients({ root, source, env, enroll, start, stop, certificate, active, registrations },
+  nginx, engine, resume, identity) {
+  const devices = registrations ?? [await enroll(source), await enroll(source)];
+  assert.equal(Boolean(identity), Boolean(registrations));
   const backend = new URL(await start(source));
   const db = join(source, 'forum.sqlite');
   const ca = readFileSync(certificate('agency').cert);
@@ -64,14 +65,25 @@ async function exercise({ root, source, env, enroll, start, stop, certificate, a
     mkdirSync(folder, { mode: 0o700 });
     const device = devices[index];
     const setup = exportNativeSetup(db, { origin: proxy.origin, platform: 'windows', deviceId: device.id,
-      redirectUri: 'http://127.0.0.1:' + (18282 + index) + '/callback' });
-    const client = launch(engine, env, folder, { id, setup, resume, peer: index === 1, access: device.token,
-      cert: ca.toString('utf8'), refresh: randomBytes(32).toString('hex') });
+      redirectUri: identity?.redirect ?? 'http://127.0.0.1:' + (18282 + index) + '/callback' });
+    const auth = identity ? { issuerCert: identity.cert } :
+      { access: device.token, refresh: randomBytes(32).toString('hex') };
+    const client = launch(engine, env, folder, { id, setup, resume, peer: index === 1, ...auth,
+      cert: ca.toString('utf8') });
     const record = { client, folder, id, owned: false };
     readers.push(record);
     assert.equal((await client.receive()).vacant, true);
     record.owned = true;
     client.tell({ action: 'login' });
+    if (identity) {
+      await identity.authorize((await client.receive()).authorization, device.clientId);
+      const { fingerprint, expires } = await client.receive();
+      assert.match(fingerprint, /^[a-f0-9]{64}$/);
+      assert.ok(Number.isSafeInteger(expires) && expires * 1000 > Date.now() &&
+        !devices.some(d => d.fingerprint === fingerprint));
+      Object.assign(device, { fingerprint, expires });
+      client.tell({ action: 'observe' });
+    }
     return client;
   }
   async function revisit({ id, folder }, cleanup) {
@@ -98,8 +110,10 @@ async function exercise({ root, source, env, enroll, start, stop, certificate, a
     await until(() => trace.streams.every((list, i) => list.every(s =>
       s === [a, b][i] || s.clientClosed)), 'closed setup subscriptions');
     const subscriptions = trace.streams.map(list => list.length);
+    const beforeRevocation = await identity?.provider();
     assert.equal(bridge.writes, 3);
     bridge.armPost(1, '/rooms/' + scope.room + '/communications');
+    owner.tell({ action: 'watch' });
     peer.tell({ action: 'mail' });
     const observed = await peer.receive();
     const mail = bridge.receipt();
@@ -139,7 +153,8 @@ async function exercise({ root, source, env, enroll, start, stop, certificate, a
     const denied = trace.responses.filter(r => r.index === 1 && r.time >= b.aborted);
     assert.deepEqual(trace.streams.map(list => list.length), subscriptions);
     assert.deepEqual(denied.map(r => [r.method, r.route, r.status]), [['GET', '/api/state', 401]]);
-    assert.ok(devices.every(active) && trace.open(0)[0] === a && trace.streams[1].at(-1) === b);
+    assert.ok(devices.every(identity ? d => d.expires * 1000 > Date.now() : active) &&
+      trace.open(0)[0] === a && trace.streams[1].at(-1) === b);
     assert.equal(bridge.writes, 7);
     owner.tell({ action: 'logout' });
     await finish(0);
@@ -147,12 +162,23 @@ async function exercise({ root, source, env, enroll, start, stop, certificate, a
     await stop();
     const audit = fileURLToPath(new URL('./audit-live-revocation.py', import.meta.url));
     const evidence = { owner: a.ids, peer: b.ids, history: right.history, keys: right.keys };
-    const result = JSON.parse(execFileSync('python', ['-I', '-S', '-B', audit, db], {
+    const inspect = (options = []) => JSON.parse(execFileSync('python', ['-I', '-S', '-B', audit, db, ...options], {
       env: { ...env, TMPDIR: root, TMP: root, TEMP: root },
       input: JSON.stringify(evidence), encoding: 'utf8', windowsHide: true, timeout: 15000,
       stdio: ['pipe', 'pipe', 'inherit'],
     }));
-    return { ...result, issuer: 'synthetic', reconnect: resume ? 'foreground' : 'timer',
+    const result = inspect();
+    let issuerChecks;
+    if (identity) {
+      const beforeRetirement = await identity.provider();
+      const afterRetirement = await identity.retire(db, registrations);
+      const retired = inspect(['--retired']);
+      assert.deepEqual(retired, { ...result, pendingRetirements: 0, completedRetirements: 2 });
+      Object.assign(result, retired);
+      issuerChecks = { beforeRevocation, beforeRetirement, afterRetirement };
+    }
+    return { ...result, issuer: identity ? 'Keycloak' : 'synthetic', issuerChecks,
+      reconnect: resume ? 'foreground' : 'timer',
       simultaneousEngines: 2, coldChecks: 2, windowsVaultsCleared: 2,
       upstreamAbortMs: Math.ceil(b.aborted - before), purgeAcknowledgedMs: purgeMs,
       reconnectStatus: denied[0].status, bothGrantsUnexpired: true };
@@ -179,14 +205,46 @@ async function exercise({ root, source, env, enroll, start, stop, certificate, a
   }
 }
 
+export async function verifyConnectedKeycloak(config) {
+  const { keycloakInstallations } = await import('./check-stack-api.mjs');
+  const { nativeRequest, nativeCallback } = await import('../support/native-identity.mjs');
+  const { providerState, retireConnectedPair } = await import('../support/connected-retirement.mjs');
+  const { lab, nginx, nginxSha256 } = await keycloakInstallations(config);
+  const { compiled, forms, issuer, redirect, check, resume } = config;
+  const identity = {
+    redirect, cert: readFileSync(lab.cert, 'utf8'),
+    async authorize(raw, clientId) {
+      const url = nativeRequest(raw, { issuer, redirect, clientId }, check);
+      await nativeCallback(await forms.authorization({}, false, url), redirect, check);
+    },
+    provider: () => providerState(config, lab, true),
+    retire: (db, registrations) => retireConnectedPair(config, lab, db, registrations),
+  };
+  try {
+    const details = await withTestAgency(fixture => runConnectedClients(fixture, nginx, compiled, resume, identity), lab);
+    return { ...details, nginxSha256, kernelSha256: createHash('sha256').update(readFileSync(compiled.kernel)).digest('hex'),
+      pkce: 'S256', otpLogins: 2 };
+  } catch (error) {
+    const line = error.stack?.match(/(check-live-revocation|connected-retirement)\.mjs:(\d+):/);
+    if (line) config.report.failedAt = line[1] + ':' + line[2];
+    if (/^Flutter queue check at lines [0-9,]*$/.test(error.message)) check(false, error.message);
+    throw error;
+  }
+}
+
 if (import.meta.main) {
-  const [nginx, sdk, option, ...rest] = process.argv.slice(2);
-  assert.ok(!rest.length && (option === undefined || option === '--resume'));
+  const [nginx, sdk, ...options] = process.argv.slice(2);
+  assert.ok(new Set(options).size === options.length &&
+    options.every(o => o === '--resume' || o === '--split-kernel'));
   verifyProxy(nginx);
   assert.ok(isAbsolute(sdk));
   try {
-    const result = await withTestAgency(fixture => exercise(fixture, nginx, sdk, option === '--resume'));
-    console.log(JSON.stringify(result));
+    const split = options.includes('--split-kernel');
+    const result = await withTestAgency(fixture => {
+      const engine = compile(fixture.root, sdk, 'windows_revocation', split);
+      return runConnectedClients(fixture, nginx, engine, options.includes('--resume'));
+    });
+    console.log(JSON.stringify({ ...result, split }));
   } catch (error) {
     const where = error.stack?.match(/check-live-revocation\.mjs:(\d+):/)?.[1];
     const safe = /^(Flutter queue check at lines [0-9,]*|Timeout at [a-z ]+|Fixture credential cleanup failed)$/;

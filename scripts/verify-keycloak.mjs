@@ -21,7 +21,8 @@ const recovery = restoreWork || process.argv[2] === '--postgres-https-recovery';
 const abrupt = process.argv[2] === '--postgres-https-registration-crash';
 const registrationFaults = abrupt || process.argv[2] === '--postgres-https-registration-faults';
 const stack = process.argv[2] === '--postgres-https-stack';
-const freshCluster = pair || recovery || registrationFaults || stack;
+const connected = ['--postgres-https-native-live', '--postgres-https-native-live-timer'].includes(process.argv[2]);
+const freshCluster = pair || recovery || registrationFaults || stack || connected;
 const tls = nativeTls || freshCluster || process.argv[2] === '--postgres-https-retirement';
 check((tls || ['--loopback-lab', '--postgres-lab', '--postgres-retirement-lab'].includes(process.argv[2])) && process.argv.length === 4, 'Explicit lab mode and bootstrap credential file required');
 const retirementMode = ['--postgres-retirement-lab', '--postgres-https-retirement'].includes(process.argv[2]);
@@ -72,13 +73,23 @@ if (registrationFaults) {
     'scripts/support/identity-cluster.mjs', 'scripts/support/enrollment-lab.mjs',
     ...modules.map(name => 'dist/server/' + name + '.js')]) report.sourceFiles[file] = digest(file);
 }
-if (nativeTls) {
+if (nativeTls || connected) {
   report.evidenceClass = 'Windows Flutter native session with automated Keycloak forms and real API, isolated credentials';
   report.transport = 'loopback HTTPS for issuer and nginx, process-only test trust, HTTP callback and local PostgreSQL';
   report.remaining = ['installed system browser', 'deployment trust', 'production database', 'iPhone', 'isolated Linux'];
+  if (connected) report.connectedReconnect = process.argv[2] === '--postgres-https-native-live' ? 'foreground' : 'timer';
   if (restart) report.restartRequired = true;
   if (revokePending) report.pendingRevocationRequired = true;
-  const harness = pair ? ['scripts/support/native-pair.mjs', 'scripts/support/identity-cluster.mjs',
+  const harness = connected ? [
+    'scripts/support/identity-cluster.mjs', 'scripts/support/oidc-agency.mjs', 'scripts/support/connected-retirement.mjs',
+    ...['check-flutter-queue.mjs', 'check-stack-api.mjs', 'check-live-revocation.mjs',
+      'audit-live-revocation.py', 'check-queue.mjs'].map(name => 'scripts/linux-rehearsal/' + name),
+    ...['windows_pair', 'windows_queue', 'windows_revocation'].map(name => 'clients/polyloquy/integration_lab/' + name + '.dart'),
+    ...['agency_model', 'agency_inbox', 'agency_devices', 'agency_pairing', 'inbox_local_state',
+      'session_authorization'].map(name => 'clients/polyloquy/lib/' + name + '.dart'),
+    ...['main', 'operator', 'storage', 'event-delivery', 'communications', 'orchestration', 'providers/mock']
+      .map(name => 'dist/server/' + name + '.js'),
+  ] : pair ? ['scripts/support/native-pair.mjs', 'scripts/support/identity-cluster.mjs',
     'scripts/support/reopened-agency.mjs', 'scripts/support/windows-kernel.mjs',
     'clients/polyloquy/integration_lab/windows_pair.dart', 'clients/polyloquy/lib/agency_devices.dart',
     'clients/polyloquy/lib/owner_enrollment.dart',
@@ -130,7 +141,14 @@ try {
     await caseOf('fresh isolated PostgreSQL cluster and owned HTTPS issuer', async () => {
       const { recoveryCluster } = await import('./support/identity-cluster.mjs');
       cluster = recoveryCluster(root, credentials, report, check);
-      if (pair) {
+      if (connected) {
+        const cwd = process.cwd();
+        try {
+          process.chdir(sourceRoot);
+          const { compile } = await import('./linux-rehearsal/check-flutter-queue.mjs');
+          compiled = compile(cluster.folder, process.env.FLUTTER_ROOT, 'windows_revocation');
+        } finally { process.chdir(cwd); }
+      } else if (pair) {
         const { compilePair } = await import('./support/native-pair.mjs');
         compiled = compilePair(root, sourceRoot, check);
       }
@@ -152,6 +170,16 @@ try {
       await verifyIdentityRestore({ cluster, issuer, realm, ownerId, clientId, clientInternalId, apiSecret, apiClientId,
         redirect, check, caseOf, admin, renewAdmin, authorization, exchange, request, formPost, recoveryWork });
     } finally { process.chdir(cwd); }
+  } else if (connected) {
+    await caseOf('Two connected Windows clients, live revocation and provider retirement', async () => {
+      const cwd = process.cwd();
+      try {
+        process.chdir(sourceRoot);
+        const { verifyConnectedKeycloak } = await import('./linux-rehearsal/check-live-revocation.mjs');
+        return await verifyConnectedKeycloak({ cluster, issuer, realm, redirect, forms: driver, first: clientId,
+          report, check, compiled, postgres, resume: report.connectedReconnect === 'foreground' });
+      } finally { process.chdir(cwd); }
+    });
   } else if (stack) {
     await caseOf('Two MFA grants, interruption during streaming, retries, revocation and issuer recovery', async () => {
       // Resolve the compiled entry points from this exact checkout. The
@@ -205,7 +233,7 @@ finally {
         await cluster.startIdentity(cluster.source);
         await renewAdmin();
       }
-      if (pair || registrationFaults || stack) await renewAdmin();
+      if (pair || registrationFaults || stack || connected) await renewAdmin();
       await removeRealm();
       if (postgres) report.postgresCleanup = await postgres.inspect(realm, 0);
       report.cleanup = 'PASS: created disposable realm deleted; absence confirmed' + (postgres ? ' through HTTP and PostgreSQL SQL readback' : '');

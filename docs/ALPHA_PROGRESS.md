@@ -12,6 +12,18 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Connected Windows clients and provider retirement, 2026-12-18
+
+[Isolated Keycloak procedure](POSTGRES_IDENTITY_LAB.md#retire-two-connected-windows-registrations) · [Registration checks](../scripts/support/connected-retirement.mjs) · [Offline controls](../tests/connected-retirement.test.mjs)
+
+**Verified locally.** The updated client passed two foreground and two timer reconnects on Windows using signed synthetic grants. Both builds used separate Win32 and application compilation. Each run showed one HTTP 401 while both grants were unexpired, eight authorized commands, 18 shared events, one owner-only event, one accounted mock invocation, one passive delivery, zero activations and zero automatic writes. Each run cleared both test vaults, checked both again from fresh processes and rejected five altered traces. No test credential targets remained. The two retirement records stayed pending on this path.
+
+Ten focused tests passed. They exercised the real cleanup worker against an in-memory provider, checked pending and completed records independently in SQLite, and rejected swapped registrations, foreign identities, extra devices, inconsistent provider evidence and untrusted runtime inputs. The separate HTTPS replay regression checked 45 events, six identical retries and six conflicts after restart, with no new invocation or changed row on cold retry. Dart analysis passed. All 43 compiled agency files matched the pinned release.
+
+**Still open.** The stopped Keycloak runtime passed its inventory and private-directory checks. Windows reported 705 MiB available commit, 1,209 MiB physical and 1,036 MiB free disk at the launch check. The required commit was 1,536 MiB. Neither new profile started a real issuer. Test both paths with MFA and prove the two registrations disappear before realm teardown. Automated forms, two engines on one host and a mock model cannot establish installed browser, physical iPhone, live model or deployed Linux acceptance.
+
+The original single-pass compiler exhausted its bounded heaps through 576 MiB. Loading the application component alone or reversing the two components also failed to exercise the client. The [two-stage option](../scripts/linux-rehearsal/STACK.md#revoke-a-connected-windows-client) built a fresh kernel in 15.79 seconds with 95 MiB minimum commit headroom. Its two client runs used that exact kernel in separate invocations. The combined compile-and-run command was held by the memory guard. These observations apply only to the isolated test build.
+
 ### Connected peer revocation, 2026-12-18
 
 [Reproduction commands](../scripts/linux-rehearsal/STACK.md#revoke-a-connected-windows-client) · [Flutter client](../clients/polyloquy/integration_lab/windows_revocation.dart) · [Relay and controller](../scripts/linux-rehearsal/check-live-revocation.mjs) · [Independent SQLite audit](../scripts/linux-rehearsal/audit-live-revocation.py)

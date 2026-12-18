@@ -139,10 +139,9 @@ export async function withTestAgency(exercise, lab) {
     } else await startIssuer();
     const owner = operator(source, 'bootstrap-owner', { issuer, subject });
     if (lab) {
-      for (const { clientId, idpClientId } of lab.clients) {
-        operator(source, 'enroll-device', { clientId, idpClientId, label: 'Isolated installation' });
-      }
-      return await exercise({ root, source, env, start, stop, certificate });
+      const registrations = lab.clients.map(({ clientId, idpClientId }) =>
+        operator(source, 'enroll-device', { clientId, idpClientId, label: 'Isolated installation' }));
+      return await exercise({ root, source, env, start, stop, certificate, registrations });
     }
     return await exercise({ root, source, owner, env, enroll, start, stop, certificate, stopIssuer,
       issuerCert: tls.cert, introspections: () => introspections,

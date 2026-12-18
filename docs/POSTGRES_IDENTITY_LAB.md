@@ -239,6 +239,28 @@ if ($LASTEXITCODE) { throw 'Independent pending revocation readback failed' }
 
 Keep the client and database evidence distinct. The report records local vault observations. SQLite supplies the command, timing and accounting checks. The two registrations share a Windows host. Form automation, process-local trust and disposable realm removal leave installed browser use, normal provider retirement and physical-device testing open.
 
+### Retire two connected Windows registrations
+
+Use the [same stopped fixture, locked packages and private runtime pins](#run-from-the-repository-root). Check that ports 18181, 15432 and 18282 are available, with at least 1,536 MiB of free commit, 1,024 MiB of physical headroom and 420 MiB free disk before **each** run. Keep the installed application and its credentials outside the lab. Run one profile at a time. Review the first report and verify shutdown before starting the second.
+
+```powershell
+node --test --test-concurrency=1 tests/connected-retirement.test.mjs tests/native-identity-lab.test.mjs
+if ($LASTEXITCODE) { throw 'Connected client safeguards failed' }
+node --max-old-space-size=136 --v8-pool-size=1 scripts/verify-keycloak.mjs --postgres-https-native-live (Join-Path $lab 'bootstrap.json')
+if ($LASTEXITCODE) { throw 'Inspect the foreground report and check shutdown' }
+```
+
+Repeat with `--postgres-https-native-live-timer` for automatic reconnect. Each invocation compiles the native test client before starting the services. The operator registers two clients in the generated loopback realm. Each Flutter engine creates its own S256 challenge and exchanges its own callback code. The form driver supplies the synthetic owner's password and single-use OTP in sequence. The relay correlates requests using a digest of the authorization header. No native bearer or refresh token is sent through the controller's acknowledgement channel.
+
+Review the redacted report at the path printed on exit. Require all of the following.
+
+1. The requested `connectedReconnect` matches the observed `reconnect`. Require two successful OTP callbacks, two concurrent engines, the expected nginx and kernel digests, unexpired grants and a real 401. Verify the [stream, pending request and cold vault checks](../scripts/linux-rehearsal/STACK.md#revoke-a-connected-windows-client).
+2. In `issuerChecks`, both `beforeRevocation` and `beforeRetirement` must show two enabled registrations, one persisted session for each, and one realm. This separates immediate local refusal from subsequent provider cleanup.
+3. With the agency stopped, the Python reader validates both queued records. A temporary service principal is restricted to the two exact installation IDs. The worker verifies the bindings, disables and retires each client, then checks absence. A second read-only audit requires four attempts per installation, matching event history, two completed retirements and unchanged application accounting. Require `afterRetirement` to show zero registrations and zero sessions through the admin and PostgreSQL checks **while the realm still exists**.
+4. Only then count the separate realm teardown. Require a passing result, zero `postgresCleanup.realmRows`, passing cluster cleanup, `recoveryCluster.fastStop` equal to 0 and `recoveryCluster.finalStatus` equal to 3. A missing observation or a failed cleanup leaves the rehearsal open.
+
+These checks use operator enrollment, automated browser forms, temporary TLS trust, a mock model and two local Windows engines. They do not test ticket entry, installed UI, trusted network access or two physical devices.
+
 ### Interrupted registration across agency restarts
 
 Use a clean build of this revision with the stopped disposable Windows fixture and the two independently retained runtime digests described above. This mode starts its own PostgreSQL cluster and Keycloak realm. Keep the original private ACL and clean process environment. Keep both loopback ports free. The driver supplies new temporary test trust to each process. Never substitute a shared realm or a live agency.

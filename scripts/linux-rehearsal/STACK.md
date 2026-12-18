@@ -175,6 +175,8 @@ if ($LASTEXITCODE) { throw 'Foreground reconnect check failed' }
 
 Keep the aggregate JSON and exit status. Timings start when the controller tells the owner to revoke. They include scheduling, client work and transport. These observations do not establish a latency guarantee. The synthetic issuer leaves registration cleanup pending. Real MFA, issuer retirement, installed-client lifecycle and physical-device checks are separate.
 
+For a memory-constrained test build, append `--split-kernel` to either synthetic command. This compiles the locked Win32 package first, imports it for the application build and appends it after the application entry point. Both temporary components are rebuilt from source. The Dart old-generation limits are 416 MiB and 500 MiB respectively. They do not bound total system memory. Run on a host with adequate headroom. A standalone compile and separate runs of that kernel passed on Windows. The default single-pass path and the [real Keycloak procedure](../../docs/POSTGRES_IDENTITY_LAB.md#retire-two-connected-windows-registrations) retain their original resource requirements.
+
 ## Reopen the same agency after a full reboot
 
 Use the same checks and **new** overlay, agency disk and log from the fresh-run procedure above. Make this choice before building the medium or starting QEMU. This variant runs the first exercise, stops the services cleanly after the earlier process crash, then reboots Debian once and starts the stack again from the per-boot hook. It exercises continuity of the existing databases. Recovery from a backup must instead invalidate the old device grants.

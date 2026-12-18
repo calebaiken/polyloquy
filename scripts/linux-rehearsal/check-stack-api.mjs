@@ -112,7 +112,9 @@ async function exercise({ root, source, env, certificate, enroll, start, stop, a
   } finally { await close(); }
 }
 
-export async function verifyWindowsStack({ cluster, issuer, realm, redirect, forms, first, report }) {
+export async function keycloakInstallations({ cluster, issuer, realm, redirect, forms, first }) {
+  assert.match(realm, /^polyloquy-e1-[a-f0-9-]{36}$/);
+  assert.equal(issuer, 'https://127.0.0.1:18181/realms/' + realm);
   const nginx = process.env.POLYLOQUY_TEST_NGINX;
   assert.ok(process.platform === 'win32' && cluster.running && isAbsolute(nginx));
   const nginxSha256 = createHash('sha256').update(readFileSync(nginx)).digest('hex');
@@ -124,6 +126,12 @@ export async function verifyWindowsStack({ cluster, issuer, realm, redirect, for
   assert.ok(matches.length === 1 && matches[0].clientId === second && matches[0].enabled);
   const lab = { issuer, subject: forms.ownerId, secret: forms.apiSecret, cert: join(cluster.folder, 'issuer.crt'),
     clients: [{ clientId: first, idpClientId: forms.clientInternalId }, { clientId: second, idpClientId: matches[0].id }] };
+  return { lab, nginx, nginxSha256, second };
+}
+
+export async function verifyWindowsStack(config) {
+  const { cluster, issuer, first, forms, report } = config;
+  const { lab, nginx, nginxSha256, second } = await keycloakInstallations(config);
   const result = await withTestAgency(fixture => exercise(fixture, nginx, 'keycloak', {
     issuer, first, second, forms, report, outage: cluster.stopIdentity,
     reconnect: () => cluster.startIdentity(cluster.source),

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request as http } from 'node:http';
 import { isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -27,7 +27,9 @@ export async function faultBridge(backend, devices, observe = () => {}) {
   const server = createServer((req, res) => {
     const path = req.url;
     if (!path.startsWith('/api/')) return res.destroy();
-    const index = devices.findIndex(d => req.headers.authorization === 'Bearer ' + d.token);
+    const authorization = req.headers.authorization;
+    const index = !authorization ? -1 : devices.findIndex(d =>
+      d.fingerprint ? d.fingerprint === hash(authorization) : d.token && authorization === 'Bearer ' + d.token);
     const drop = armed && index === armed.index && req.method === 'POST' && path === armed.path;
     const retrying = repeat && index === repeat.index && req.method === 'POST' && path === repeat.path;
     if (req.method !== 'GET') writes++;
@@ -93,15 +95,34 @@ export async function faultBridge(backend, devices, observe = () => {}) {
   };
 }
 
-export function compile(root, sdk, entry = 'windows_queue') {
+export function compile(root, sdk, entry = 'windows_queue', split = false) {
   assert.ok(['windows_queue', 'windows_revocation'].includes(entry));
   const cache = join(sdk, 'bin/cache'), engine = join(cache, 'artifacts/engine');
   const win = join(engine, 'windows-x64'), kernel = join(root, 'queue.dill');
-  execFileSync(join(cache, 'dart-sdk/bin/dartaotruntime.exe'), [
-    join(win, 'frontend_server_aot.dart.snapshot'),
-    '--sdk-root', join(engine, 'common/flutter_patched_sdk') + '/', '--target=flutter', '--no-link-platform',
-    '--packages', '.dart_tool/package_config.json', '--output-dill', kernel, 'integration_lab/' + entry + '.dart',
-  ], { cwd: resolve('clients/polyloquy'), timeout: 120000, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
+  const source = resolve('clients/polyloquy');
+  const application = join(source, 'integration_lab', entry + '.dart');
+  function build(input, output, limit, imports = []) {
+    execFileSync(join(cache, 'dart-sdk/bin/dartaotruntime.exe'), [
+      ...(limit ? ['--old_gen_heap_size=' + limit, '--new_gen_semi_max_size=4', '--no-profiler'] : []),
+      join(win, 'frontend_server_aot.dart.snapshot'),
+      '--sdk-root', join(engine, 'common/flutter_patched_sdk') + '/', '--target=flutter', '--no-link-platform',
+      ...(limit ? ['--no-embed-source-text'] : []), ...imports,
+      '--packages', '.dart_tool/package_config.json', '--output-dill', output, input,
+    ], { cwd: source, timeout: 120000, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
+  }
+  if (split) {
+    assert.equal(entry, 'windows_revocation');
+    // Compile the locked Win32 bindings separately to reduce the compiler
+    // high-water mark. No prior application libraries enter this build.
+    const main = join(root, 'bindings.dart'), bindings = join(root, 'bindings.dill');
+    writeFileSync(main, "import 'package:win32/win32.dart';\nvoid main() => throw StateError(ERROR_NOT_FOUND.toString());\n",
+      { flag: 'wx' });
+    build(main, bindings, 416);
+    build(application, kernel, 500, ['--import-dill', bindings]);
+    // The engine executes the first component's main. The second supplies
+    // its imported libraries. A dependency-only launch must fail loudly.
+    appendFileSync(kernel, readFileSync(bindings));
+  } else build('integration_lab/' + entry + '.dart', kernel);
   return { tester: join(win, 'flutter_tester.exe'), kernel };
 }
 
