@@ -156,6 +156,25 @@ The [controller](check-flutter-queue.mjs) compiles the [engine entry point](../.
 
 This checks the Flutter engine and shared data model on Windows. It does not drive the installed UI, test a physical phone, exercise real browser authentication or store keys in the operating system. The temporary agency and test caches are removed by the existing fixture on exit.
 
+## Revoke a connected Windows client
+
+Use the same isolated release, SDK, nginx pin and offline package preparation as above. Run these commands separately under the test account. This exercise uses Windows Credential Manager. Each engine requires an empty, randomly named `Polyloquy.test.` target under an exclusive lock. The controller passes only synthetic grants through private pipes. It never opens the installed app's credential targets.
+
+```powershell
+node --max-old-space-size=96 --v8-pool-size=1 scripts/linux-rehearsal/check-live-revocation.mjs $nginx $flutterRoot
+if ($LASTEXITCODE) { throw 'Automatic reconnect check failed' }
+node --max-old-space-size=96 --v8-pool-size=1 scripts/linux-rehearsal/check-live-revocation.mjs $nginx $flutterRoot --resume
+if ($LASTEXITCODE) { throw 'Foreground reconnect check failed' }
+```
+
+1. The [controller](check-live-revocation.mjs) starts two [Flutter engines](../../clients/polyloquy/integration_lab/windows_revocation.dart) with different registered devices. Both select the same thread. The relay discards the agency's two successful responses after commit. The peer verifies that its encrypted file contains both unconfirmed request keys and both newer drafts.
+2. The peer suspends interactions and closes the mailbox, keeping the agency subscription. The owner uses the native device directory to revoke it. The relay must see the agency abort that stream before the downstream connection closes. The original owner stream must deliver a new discussion event with both grants still unexpired.
+3. By default, the peer waits for automatic reconnect. With `--resume`, the client calls its foreground handler as soon as the subscription ends. The relay holds the real agency HTTP 401 until both retry attempts have been refused locally and the owner has made a new change. Neither case injects a 401.
+4. The peer checks memory, credentials, cache key and files after the refusal. Both clients exit and separate fresh engines check the same targets for residual authority and offline readings. An emergency cleanup attempt only applies to test targets confirmed vacant before use. It cannot change a failed result into a pass.
+5. The [read-only SQLite audit](audit-live-revocation.py) compares the event sequences, transcript and request-key digests. It requires eight authorized commands, one accounted mock invocation, one passive delivery, zero activations, one owner-only event, a denied peer read and two queued retirement records. It also rejects five altered traces. The exact count of shared events can vary with streaming.
+
+Keep the aggregate JSON and exit status. Timings start when the controller tells the owner to revoke. They include scheduling, client work and transport. These observations do not establish a latency guarantee. The synthetic issuer leaves registration cleanup pending. Real MFA, issuer retirement, installed-client lifecycle and physical-device checks are separate.
+
 ## Reopen the same agency after a full reboot
 
 Use the same checks and **new** overlay, agency disk and log from the fresh-run procedure above. Make this choice before building the medium or starting QEMU. This variant runs the first exercise, stops the services cleanly after the earlier process crash, then reboots Debian once and starts the stack again from the per-boot hook. It exercises continuity of the existing databases. Recovery from a backup must instead invalidate the old device grants.

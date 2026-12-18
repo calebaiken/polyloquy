@@ -19,7 +19,7 @@ import { auditSnapshot, drain, verifyProxy } from './check-queue.mjs';
 const host = '127.0.0.1';
 const hash = obj => createHash('sha256').update(JSON.stringify(obj)).digest('hex');
 
-async function faultBridge(backend, devices) {
+export async function faultBridge(backend, devices, observe = () => {}) {
   assert.equal(backend.hostname, host);
   assert.equal(backend.protocol, 'http:');
   let armed, dropped, repeat, writes = 0;
@@ -41,6 +41,7 @@ async function faultBridge(backend, devices) {
     res.once('close', () => outgoing.destroy());
     outgoing.on('response', reply => {
       reply.on('error', () => res.destroy());
+      const hold = observe(index, req.method, path, reply, res);
       if (drop && reply.statusCode === 201) {
         const data = [];
         reply.on('data', chunk => data.push(chunk));
@@ -56,8 +57,13 @@ async function faultBridge(backend, devices) {
         streams[index].add(after);
         res.once('close', () => streams[index].delete(after));
       }
-      res.writeHead(reply.statusCode, reply.headers);
-      reply.pipe(res);
+      function forward() {
+        if (res.destroyed) return;
+        res.writeHead(reply.statusCode, reply.headers);
+        reply.pipe(res);
+      }
+      if (hold) hold.then(forward, () => res.destroy());
+      else forward();
     });
     req.pipe(outgoing);
   });
@@ -72,7 +78,11 @@ async function faultBridge(backend, devices) {
       assert.ok(repeat.digest === hash(dropped.message), 'Retry changed the original request');
       repeat = undefined;
     },
-    arm(index, path) { armed = { index, path: '/api' + path + '/communications' }; dropped = undefined; },
+    armPost(index, path) {
+      assert.ok(!armed);
+      armed = { index, path: '/api' + path };
+      dropped = undefined;
+    },
     receipt() { assert.ok(dropped && !armed); return dropped; },
     async close() {
       const closed = once(server, 'close');
@@ -83,18 +93,19 @@ async function faultBridge(backend, devices) {
   };
 }
 
-function compile(root, sdk) {
+export function compile(root, sdk, entry = 'windows_queue') {
+  assert.ok(['windows_queue', 'windows_revocation'].includes(entry));
   const cache = join(sdk, 'bin/cache'), engine = join(cache, 'artifacts/engine');
   const win = join(engine, 'windows-x64'), kernel = join(root, 'queue.dill');
   execFileSync(join(cache, 'dart-sdk/bin/dartaotruntime.exe'), [
     join(win, 'frontend_server_aot.dart.snapshot'),
     '--sdk-root', join(engine, 'common/flutter_patched_sdk') + '/', '--target=flutter', '--no-link-platform',
-    '--packages', '.dart_tool/package_config.json', '--output-dill', kernel, 'integration_lab/windows_queue.dart',
+    '--packages', '.dart_tool/package_config.json', '--output-dill', kernel, 'integration_lab/' + entry + '.dart',
   ], { cwd: resolve('clients/polyloquy'), timeout: 120000, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
   return { tester: join(win, 'flutter_tester.exe'), kernel };
 }
 
-function launch({ tester, kernel }, env, folder, config) {
+export function launch({ tester, kernel }, env, folder, config) {
   const child = spawn(tester, ['--disable-vm-service', '--disable-vm-service-publication',
     '--enable-software-rendering', kernel], { cwd: folder, env, windowsHide: true,
     stdio: ['pipe', 'pipe', 'ignore'], timeout: 85000 });
@@ -192,7 +203,7 @@ async function exercise(fixture, nginx, sdk) {
       const finished = turn === 4, beforeSend = bridge.writes;
       if (!finished) {
         await delay(4100);
-        bridge.arm(sender, scope.path);
+        bridge.armPost(sender, scope.path + '/communications');
       }
       readers.forEach((c, i) => c.tell(finished ? { finish: true } : { send: i === sender }));
       const observed = finished ? [] : await Promise.all(readers.map(c => c.receive()));

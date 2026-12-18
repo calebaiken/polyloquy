@@ -12,6 +12,25 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Connected peer revocation, 2026-12-18
+
+[Reproduction commands](../scripts/linux-rehearsal/STACK.md#revoke-a-connected-windows-client) · [Flutter client](../clients/polyloquy/integration_lab/windows_revocation.dart) · [Relay and controller](../scripts/linux-rehearsal/check-live-revocation.mjs) · [Independent SQLite audit](../scripts/linux-rehearsal/audit-live-revocation.py)
+
+Two Windows Flutter engines connected to one compiled agency through loopback nginx. All 43 server files matched the release from `653cbc1`. The client, protected session and disk cache used the code in `9f23422`. The test substituted signed grants from the isolated issuer for browser login. It left the installed app, its credentials and machine trust unchanged.
+
+The relay dropped two committed HTTP 201 responses. The sender retained both original request keys and two newer drafts in encrypted storage. Both engines observed the same delivery, completed mock run and two messages. With the sender still in memory and subscribed, the other installation revoked its registration. The relay observed an upstream abort before downstream closure. The original owner stream received the new discussion event. The peer saw no further event, and both grants were still unexpired.
+
+| Final path | Runs | Command to observed stream abort | Command to cleanup acknowledgement |
+| --- | ---: | --- | --- |
+| Automatic reconnect while interactions stayed suspended | 2 | 97 and 89 ms | 1,280 and 1,393 ms |
+| Foreground on stream loss with the real 401 held | 2 | 95 and 87 ms | 353 and 295 ms |
+
+Each run matched 18 common event IDs and one owner-only event against SQLite. Each had eight authorized commands, one mock invocation, one passive delivery, zero activations and zero automatic writes. The rejected read was the peer's only request after its stream broke. Both retry paths stayed disabled. Each pair of fresh processes found no session, cache key, saved discussion or usable authority. Five corrupted traces per run were rejected. The shared queue regression passed 32 tasks across ten engine starts, 40 idempotent retries and 11 negative controls.
+
+Earlier attempts exposed two different problems. One failure during emergency cleanup obscured the primary error. A single disposable target held an exact signed-out marker. Its type, target hash, timestamp and bytes were checked before removal. Twelve fresh processes then passed 24 empty-target removals. The original cleanup fault remains unexplained. Recovery now skips already empty targets and preserves the initial failure. A separate run exposed a test assertion counting setup traffic from a closed room subscription. The corrected check waits for that stream to close before submission and rejects any subscription replacement during the exercise. No test credentials or temporary agency directories remained after the final series.
+
+The local registration check leaves two issuer cleanup jobs pending. Available Windows commit was below the 1,536 MiB minimum for the Keycloak lab. Actual Keycloak retirement, system-browser MFA, OS suspension and installed Windows/iPhone behavior remain open. No application binary changed.
+
 ### Windows 0.1.25, 2026-12-18
 
 [Client 5b48110](https://github.com/calebaiken/polyloquy/commit/5b4811002911259610f480019db66c35ca9c396c) · [Release and verification procedure](../packaging/windows/README.md#0125-windows-package-verification) · [Read-only verifier](../packaging/windows/verify-package.py)

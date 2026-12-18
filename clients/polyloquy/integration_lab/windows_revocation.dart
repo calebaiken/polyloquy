@@ -1,0 +1,329 @@
+// Windows-only rehearsal with real app sessions and a synthetic loopback issuer.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:polyloquy/agency_api.dart';
+import 'package:polyloquy/agency_model.dart';
+import 'package:polyloquy/credential_store.dart';
+import 'package:polyloquy/native_session.dart';
+import 'package:polyloquy/offline_discussions.dart';
+import 'package:polyloquy/session_authorization.dart';
+
+import '../../../scripts/support/https-client.dart' show LoopbackGrant;
+import 'windows_pair.dart' show mailBody, prompt, requireBlocked, revokePeer;
+import 'windows_queue.dart' show check, hash, signal, until;
+
+// NativeSession verifies the binding over HTTPS. No renewal on denial.
+class _Issuer implements AuthDriver {
+  final Json config;
+  _Issuer(this.config);
+
+  @override
+  Future<AuthTokens> login() async {
+    final access = config['access'] as String;
+    final payload = access.split('.')[1];
+    final claims = jsonDecode(
+      utf8.decode(base64Url.decode(base64Url.normalize(payload))),
+    ) as Json;
+    return AuthTokens(access, config['refresh'] as String, claims);
+  }
+
+  @override
+  Future<AuthTokens> refresh(String refreshToken) =>
+      throw StateError('Unexpected refresh');
+
+  @override
+  Future<void> close() async {}
+}
+
+Future<void> exercise() async {
+  final input = StreamIterator(
+    stdin.transform(utf8.decoder).transform(const LineSplitter()),
+  );
+  Future<Json> read() async {
+    check(await input.moveNext() && input.current.length < 16384);
+    return jsonDecode(input.current) as Json;
+  }
+
+  Future<void> expect(String action) async {
+    check((await read())['action'] == action);
+  }
+
+  final config = await read();
+  final root = Directory.current;
+  final id = config['id'] as String;
+  check(
+    Platform.isWindows &&
+        RegExp(r'^[a-f0-9]{32}$').hasMatch(id) &&
+        root.resolveSymbolicLinksSync() == root.path &&
+        root.path.endsWith('\\live-$id') &&
+        RegExp(r'^polyloquy-oidc-lab-[a-zA-Z0-9]{6}$')
+            .hasMatch(root.parent.uri.pathSegments.reversed.elementAt(1)),
+  );
+  final vault = WindowsCredentialStore.forTest(
+    'Polyloquy.test.$id',
+    root.uri.resolve('test.lock').toFilePath(),
+  );
+  final model = AgencyModel();
+  final session = NativeSession(
+    vault,
+    driverFactory: (_) => _Issuer(config),
+    onInvalidated: model.clearConnection,
+  );
+  Future<void> empty() async {
+    check(
+      await vault.read() == null &&
+          await vault.readCacheKey() == null &&
+          await (await vault.cacheDirectory()).list(followLinks: false).isEmpty,
+    );
+  }
+
+  var owned = false;
+  try {
+    await vault.open();
+    if (config['cleanup'] == true) {
+      // Recovery after a failed rehearsal only. Do not attempt a second
+      // sign-out on an empty vault or write a fallback marker into it.
+      if (await vault.read() != null) await vault.remove();
+      if (await vault.readCacheKey() != null ||
+          !await (await vault.cacheDirectory()).list().isEmpty) {
+        await EncryptedDiscussionCache.clearStorage(vault);
+      }
+      await empty();
+      return;
+    }
+    await empty();
+    if (config['cold'] == true) {
+      check((await session.readSavedDiscussions()).isEmpty);
+      await requireBlocked(session.restore);
+      await requireBlocked(session.authorize);
+      await empty();
+      return;
+    }
+    await signal({'vacant': true});
+    await expect('login');
+    owned = true;
+    final binding = LoopbackGrant(config).pairing;
+    check(
+      !binding.testLoopback &&
+          binding.platform == 'windows' &&
+          binding.origin.scheme == 'https' &&
+          binding.issuer.scheme == 'https',
+    );
+    SecurityContext.defaultContext.setTrustedCertificatesBytes(
+      utf8.encode(config['cert'] as String),
+    );
+    await session.login(binding);
+    final cache = session.authenticatedDiscussionCache()!;
+    await model.connectSecure(session, cache: cache);
+    final peer = config['peer'] == true;
+    if (!peer) await model.createRoom('Live revocation');
+    await model.selectRoom(model.list('rooms').single['id'] as String);
+    if (!peer) {
+      await model.createThread('Two open clients');
+      await model.createAgent('Observer');
+    }
+    await model.selectThread(model.list('threads').single['id'] as String);
+    final agent = model.mockAgents.keys.single;
+    final box = model.inbox;
+    await box.open(direction: 'outbox');
+    await until(
+      () => model.connected && box.connected && !model.refreshing && !box.busy,
+    );
+    final draft = 'Unsent revision $id';
+    final note = 'Unsent note $id';
+    await signal({'room': model.roomId, 'thread': model.threadId});
+    if (peer) {
+      await expect('mail');
+      check(
+        box.setDraft(body: mailBody, kind: 'work_request', agentIds: [agent]),
+      );
+      check(
+        !await box.send(
+          body: mailBody,
+          kind: 'work_request',
+          agentIds: [agent],
+        ),
+      );
+      await until(
+        () => !box.busy && box.items.length == 1 && box.canRetryPending,
+      );
+      check(box.pending?.body == mailBody && box.setDraft(body: note));
+      await signal({'mail': box.items.single.id});
+      await expect('run');
+      model.selectAgent(agent);
+      model.setDraft(prompt);
+      check(model.canSubmit);
+      await model.submit();
+      check(model.hasPendingSubmission);
+    }
+    model.setDraft(draft);
+    await until(
+      () =>
+          model.connected &&
+          !model.refreshing &&
+          !box.busy &&
+          box.items.length == 1 &&
+          model.list('messages').length == 2 &&
+          model.list('runs').single['state'] == 'completed',
+    );
+    final run = model.list('runs').single;
+    check(
+      run['invocations'] == 1 &&
+          model.list('messages').first['content'] == prompt &&
+          box.items.single.body == mailBody &&
+          box.items.single.deliveries.single.task == null,
+    );
+    await model.waitForDiscussionCache();
+    final saved = (await cache.read()).single;
+    check(
+      saved.draft == draft &&
+          saved.messages.length == 2 &&
+          saved.hasUnconfirmedWrite == peer &&
+          model.discussionCacheWarning == null &&
+          await vault.read() != null &&
+          await vault.readCacheKey() != null,
+    );
+    final history = hash([
+      run['id'],
+      box.items.single.id,
+      for (final m in model.list('messages')) [m['id'], m['content']],
+    ]);
+    if (peer) {
+      check(
+        model.canRetryPending &&
+            box.canRetryPending &&
+            saved.pending?.prompt == prompt &&
+            saved.inbox!.hasPending &&
+            (saved.inbox!.encode()[1] as List).first == note,
+      );
+      final keys = [saved.pending!.requestKey, saved.inbox!.requestKey!];
+      final file =
+          (await (await vault.cacheDirectory()).list().toList()).single as File;
+      final bytes = latin1.decode(await file.readAsBytes());
+      check(
+        bytes.length > 28 &&
+            ![
+              draft,
+              note,
+              prompt,
+              mailBody,
+              ...keys,
+              config['access'] as String,
+              config['refresh'] as String,
+            ].any(bytes.contains),
+      );
+      model.suspendRunReview();
+      box.closeMailbox();
+      var enabled = false;
+      void monitor() {
+        if (model.canRetryPending || box.canRetryPending) enabled = true;
+      }
+
+      model.addListener(monitor);
+      box.addListener(monitor);
+      monitor();
+      await model.retryPending();
+      check(
+        !await box.retrySend() &&
+            model.hasPendingSubmission &&
+            box.pending != null,
+      );
+      await signal({'history': history, 'keys': hash(keys)});
+      // Either let the ordinary reconnect timer handle the refusal, or
+      // resume immediately and try both retries while the real 401 is held.
+      if (config['resume'] == true) {
+        await until(() => !model.connected);
+        final foreground = model.foreground();
+        await signal({'resuming': true});
+        await expect('denial');
+        check(
+          session.signedIn &&
+              model.refreshing &&
+              !model.connected &&
+              model.hasPendingSubmission &&
+              box.pending != null,
+        );
+        await model.retryPending();
+        check(!await box.retrySend() && !enabled);
+        await signal({'blocked': true});
+        await foreground;
+      }
+      await until(() => !session.signedIn);
+      await session.waitForIdle();
+      await model.waitForDiscussionCache();
+      await empty();
+      await requireBlocked(session.authorize);
+      await requireBlocked(cache.read);
+      check(
+        !session.busy &&
+            session.cleanupWarning == null &&
+            session.authenticatedDiscussionCache() == null &&
+            !model.connected &&
+            model.snapshot.isEmpty &&
+            model.agencyApi == null &&
+            model.draft.isEmpty &&
+            !model.hasPendingSubmission &&
+            box.pending == null &&
+            box.items.isEmpty &&
+            box.draft.body.isEmpty,
+      );
+      await signal({'purged': true});
+      await expect('resume');
+      await model.foreground();
+      await model.retryPending();
+      check(
+        !await box.retrySend() &&
+            !enabled &&
+            !model.connected &&
+            model.snapshot.isEmpty,
+      );
+      await empty();
+      model.removeListener(monitor);
+      box.removeListener(monitor);
+    } else {
+      await signal({'history': history});
+      await expect('revoke');
+      await revokePeer(session);
+      await signal({'revoked': true});
+      await expect('continue');
+      await model.createThread('Owner continuity');
+      await until(() => model.list('threads').length == 2 && !model.refreshing);
+      check(
+        session.signedIn &&
+            model.connected &&
+            model.draft == draft &&
+            model.list('threads').any((t) => t['title'] == 'Owner continuity'),
+      );
+      await signal({'continued': true});
+      await expect('logout');
+      check(await session.logout());
+      await empty();
+    }
+    owned = false;
+  } finally {
+    try {
+      if (owned) await session.logout(revoke: false);
+    } finally {
+      model.dispose();
+      await session.dispose();
+    }
+  }
+}
+
+Future<void> main() async {
+  try {
+    await exercise().timeout(const Duration(seconds: 70));
+    await signal({'done': true});
+    exit(0);
+  } catch (_, trace) {
+    final lines = RegExp(r'windows_(?:revocation|pair|queue)\.dart:(\d+)')
+        .allMatches('$trace')
+        .take(4)
+        .map((m) => m[1])
+        .toList();
+    await signal({'failed': lines});
+    exit(1);
+  }
+}
