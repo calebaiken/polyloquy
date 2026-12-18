@@ -12,6 +12,16 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Windows 0.1.25, 2026-12-18
+
+[Client 5b48110](https://github.com/calebaiken/polyloquy/commit/5b4811002911259610f480019db66c35ca9c396c) · [Release and verification procedure](../packaging/windows/README.md#0125-windows-package-verification) · [Read-only verifier](../packaging/windows/verify-package.py)
+
+The offline release build used a clean Git archive, the existing Flutter SDK and three junctions to locked Windows plugin packages. The first package resolution regenerated the plugin directory. Recreating the links there allowed the locked offline resolution to finish. The first WiX run rejected an invalid product ID. The corrected build now checks the GUID before extracting anything. A malformed-ID control confirmed early refusal.
+
+The executable reports 0.1.25+26. The unsigned x64 MSI passed package validation with 18 ICE91 and one ICE60 warning. A separate Windows Installer database and cabinet read verified both upgrade rules and every file's target path, size and hash. Eleven Python package, portable ZIP and identity staging tests passed with exit code zero. An earlier package test process exited abnormally during interpreter shutdown. The final tests avoid an unnecessary mock import.
+
+Standalone checks verified three local runtimes, four signed-out destinations and exit code zero. The existing installation was preserved. This leaves the installed lifecycle, browser flow and physical two-device checks open.
+
 ### Session cleanup after resume, 2026-12-18
 
 The first [suspended model check](../clients/polyloquy/test/agency_discussion_cache_test.dart) reproduced an early idle report. The refresh record and cache key were gone but the encrypted file still existed. This did not demonstrate plaintext disclosure or duplicate submission. [NativeSession](../clients/polyloquy/lib/native_session.dart) now publishes a single sign-out operation before notifying listeners. Idle observers, disposal and new sign-ins respect that operation. A repeated refusal joins the first cleanup.

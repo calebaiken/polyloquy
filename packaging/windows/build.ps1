@@ -19,6 +19,12 @@ function Resolve-PinnedFile([string]$Path, [string]$Digest) {
 }
 
 $release = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'release.json') | ConvertFrom-Json
+$product = ([xml](Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Polyloquy.wxs'))).Wix.Product
+if ($product.Version -cne $release.productVersion) { throw 'Application release and MSI versions differ.' }
+$productId = [guid]::Empty
+if (![guid]::TryParseExact($product.Id, 'D', [ref]$productId) -or $productId -eq [guid]::Empty) {
+    throw 'A valid MSI product GUID is required before extracting the payload.'
+}
 $bundleZip = Resolve-PinnedFile $ReleaseZip $release.zipSha256
 $toolZip = Resolve-PinnedFile $WixZip '6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31'
 $crt = (Get-Item -LiteralPath $RuntimeDirectory).FullName
@@ -54,8 +60,6 @@ try {
     $archive.Dispose()
 }
 $object = Join-Path $output 'Polyloquy.wixobj'
-$product = ([xml](Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'Polyloquy.wxs'))).Wix.Product
-if ($product.Version -cne $release.productVersion) { throw 'Application release and MSI versions differ.' }
 $exeVersion = (Get-Item -LiteralPath (Join-Path $bundle 'polyloquy.exe')).VersionInfo
 if ("$($exeVersion.FileMajorPart).$($exeVersion.FileMinorPart).$($exeVersion.FileBuildPart)" -cne $product.Version -or
     $exeVersion.FilePrivatePart -ne $release.buildNumber) { throw 'The installed executable version does not match the release.' }

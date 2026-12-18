@@ -1,10 +1,10 @@
 # Windows x64 alpha installer
 
-Windows 0.1.24 build 25 improves [local sign-out](../../docs/NATIVE_AUTH.md#windows-sign-out-readback). It retries an inconclusive credential read once and handles brief locks on encrypted cache files. Persistent failures still produce a warning.
+Windows 0.1.25 build 26 keeps sign-in unavailable until [local sign-out](../../docs/NATIVE_AUTH.md#refusal-while-resuming) finishes. A second refusal joins the first cleanup. Deletion failures still produce a warning.
 
 The client supports [Activity search and cross-discussion review](../../clients/polyloquy/README.md#finding-run-details). It includes [owner invitations](../../docs/NATIVE_AUTH.md#from-an-enrolled-owner-client) for an agency with the enrollment adapters enabled. A discussion selected during an existing refresh waits for the new discussion to load. The client protects Inbox drafts and unconfirmed deliveries across restarts. After a verified reconnect, **Retry delivery** uses the original request key. A delivered work request requires separate activation. Resolve outstanding submissions before downgrading because older clients cannot read an entry with Inbox data. The client rechecks delayed actions after authorization and before transmission. Leaving a discussion or losing the connection retires outstanding permission to send. A deliberate retry recovers interrupted mock submissions with their original request keys. It reads discussions up to 16 MiB in parts of at most 4 MiB. Update the agency and its HTTPS proxy first. The client verifies a complete discussion before showing its reports or pending actions. The client reserves space for an encrypted draft before filling the local cache with history. When the cache is full, older messages can be fetched again from the agency. The client supports panel, roundtable, debate and one-level delegation for two to eight selected mock profiles. Conversation history retains the original names and versions. Inbox opens on the latest 25 entries when supported. The [client guide](../../clients/polyloquy/README.md#starting-a-discussion) describes the call caps, version checks and retry behavior. Starting a discussion requires the server's `mockRunPreconditions` capability.
 
-Open `Polyloquy-Alpha-0.1.24-x64.msi` from a standard Windows account and choose **Polyloquy Alpha** in Start. The package installs to `%LOCALAPPDATA%\Polyloquy Alpha`. An existing unrelated folder or Start shortcut with that name must be moved before a first installation. Close the application before uninstalling **Polyloquy Alpha** in Windows Settings. Windows Installer also accepts `msiexec /x {D9ED076B-E1E6-4198-B4B8-4E7CED872B76}`.
+Open `Polyloquy-Alpha-0.1.25-x64.msi` from a standard Windows account and choose **Polyloquy Alpha** in Start. The package installs to `%LOCALAPPDATA%\Polyloquy Alpha`. An existing unrelated folder or Start shortcut with that name must be moved before a first installation. Close the application before uninstalling **Polyloquy Alpha** in Windows Settings. Windows Installer also accepts `msiexec /x {B4EC53B8-7C5B-4FE0-A257-939303421D8E}`.
 
 This private alpha MSI is unsigned. Compare its SHA-256 with the digest accompanying the release. The package contains the Flutter client only. Configure an agency separately using the approved enrollment process. Device access and session retirement remain server operations. Uninstall handles the installed binaries, shortcut and installer registration.
 
@@ -13,8 +13,8 @@ This private alpha MSI is unsigned. Compare its SHA-256 with the digest accompan
 Use a fresh archive of `clients/polyloquy` at the full `appRevision` from `release.json`, with Git line-ending conversion off. Resolve the locked dependencies and run `flutter build windows --release --no-pub` there. From this directory run the commands below with fresh output paths. The first command compares tracked sources to Git, checks all 14 copied files against their build inputs, validates the x64 images and reads back the ZIP. For a new build, review the printed digest before pinning it in `release.json`. An existing pin only accepts the original bytes.
 
 ```powershell
-python .\portable.py C:\builds\client fd111708c1c3dc17532c862129026f23c3635667 C:\inputs\Polyloquy-Windows-x64-0.1.24-fd11170.zip
-.\build.ps1 -ReleaseZip C:\inputs\Polyloquy-Windows-x64-0.1.24-fd11170.zip -WixZip C:\inputs\wix314-binaries.zip -RuntimeDirectory 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.52.37025\x64\Microsoft.VC145.CRT' -OutputDirectory C:\builds\polyloquy-msi
+python .\portable.py C:\builds\client 5b4811002911259610f480019db66c35ca9c396c C:\inputs\Polyloquy-Windows-x64-0.1.25-5b48110.zip
+.\build.ps1 -ReleaseZip C:\inputs\Polyloquy-Windows-x64-0.1.25-5b48110.zip -WixZip C:\inputs\wix314-binaries.zip -RuntimeDirectory 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.52.37025\x64\Microsoft.VC145.CRT' -OutputDirectory C:\builds\polyloquy-msi
 ```
 
 The builder pins the application ZIP, WiX 3.14.1 portable tool ZIP and three x64 release-runtime DLLs by SHA-256. The runtime DLLs must also pass Windows Authenticode verification as Microsoft binaries. The WiX archive digest matches the one Tauri uses for this release. WiX is a build dependency under the Microsoft Reciprocal License. [WiX release](https://github.com/wixtoolset/wix3/releases/tag/wix3141rtm) · [Tauri WiX pin](https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/msi/mod.rs)
@@ -23,11 +23,22 @@ The executable and Flutter plugins import `msvcp140.dll`, `vcruntime140.dll` and
 
 The build runs the Windows Installer validation suite. Inspect `validation.log` for the per-user directory reports (ICE91) and the private Flutter icon-font language report (ICE60). Other validation warnings fail the build. The manifest records the resulting MSI digest and the hashes of all 18 installed files. Windows Installer packages carry unique build metadata, so compare hashes against the manifest for the specific build.
 
+## Checking the package without installing
+
+Run this from the packaging directory on Windows with the 0.1.25 release artifacts. The final argument is the independently recorded MSI digest. A local rebuild can have a different digest. Verify its provenance before supplying a different value.
+
+```powershell
+python -I -S -B .\verify-package.py C:\builds\polyloquy-msi C:\inputs\Polyloquy-Windows-x64-0.1.25-5b48110.zip 337b1c2256b79206d40b0844461452143835e69bc408ba48adb92c760f730814
+if ($LASTEXITCODE) { throw 'Package readback failed' }
+```
+
+The verifier opens the Windows Installer database read-only. It checks the upgrade family, both version bounds, the per-user root and the destination of each file through the component and directory tables. It unpacks the embedded cabinet into a temporary directory, checks each length and hash and compares the application ZIP against the release pin and manifest. It does not install the package or run its application.
+
 ## Checking the installation
 
 ```powershell
 .\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-install-check
-.\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-upgrade-check -PriorMsi C:\inputs\Polyloquy-Alpha-0.1.23-x64.msi
+.\verify-install.ps1 -BuildDirectory C:\builds\polyloquy-msi -EvidenceDirectory C:\builds\polyloquy-upgrade-check -PriorMsi C:\inputs\Polyloquy-Alpha-0.1.24-x64.msi
 ```
 
 Add `-PackageLifecycleOnly` to check current-user registration, all 18 installed files, the Start shortcut target, upgrade data retention and uninstall. This produces `PASS_PACKAGE_LIFECYCLE` when all package checks succeed. The client stays closed and window checks remain `NOT_RUN`.
@@ -36,13 +47,19 @@ Use `-StartLaunchOnly` to include Start launch, a responsive main window, the lo
 
 For a separate operator exercise, add `-ObservationSeconds 300` to `-StartLaunchOnly`. The verifier writes the test process ID, window handle and deadline to `observation-ready.json` and waits for the window to close or the timer to expire (up to 900 seconds). It checks exit and uninstalls the test copy in either case. Record functional outcomes separately. A launch receipt establishes no sign-in or discussion result.
 
-Use a non-elevated account with no existing Polyloquy Alpha installation, matching folder, or shortcut. The verifier checks for existing registrations of versions 0.1.0 through 0.1.24 and any other product sharing the upgrade code. For the upgrade test, it installs its own copy of the verified 0.1.23 MSI after checking its SHA-256 against `5b80d432017dbd2f91cb508f4671a90a02b19748e7a64b768dd7a8beeaa878db`.
+Use a non-elevated account with no existing Polyloquy Alpha installation, matching folder, or shortcut. The verifier checks for existing registrations of versions 0.1.0 through 0.1.25 and any other product sharing the upgrade code. For the upgrade test, it installs its own copy of the verified 0.1.24 MSI after checking its SHA-256 against `4219aa1220bbb26b099b803fc8dbbf456aba2d07daa9372d80d7ee3641e71b22`.
 
-The default verification installs the candidate, checks its Windows Installer registration, opens the Start menu shortcut and inspects the responsive process and loaded runtime paths. It then closes the app and removes the test installation. Logs and a JSON result are written to the new evidence directory. A test-owned marker exercises retention of an unregistered file. For versions 0.1.5 through 0.1.24, the `enrollmentWindow` check requires a calibrated Windows password control in the installed application. It uses generated test characters to exercise entry, replacement and cancellation while leaving the public setup and enrollment ID empty. The separate inbox check opens the installed Inbox tab, looks for its empty-workspace instruction and returns to Conversation. Both checks run without credentials and must pass for a full 0.1.24 receipt. Installed browser sign-in, authenticated installation management and cross-device acceptance require separate tests.
+The default verification installs the candidate, checks its Windows Installer registration, opens the Start menu shortcut and inspects the responsive process and loaded runtime paths. It then closes the app and removes the test installation. Logs and a JSON result are written to the new evidence directory. A test-owned marker exercises retention of an unregistered file. For versions 0.1.5 through 0.1.25, the `enrollmentWindow` check requires a calibrated Windows password control in the installed application. It uses generated test characters to exercise entry, replacement and cancellation while leaving the public setup and enrollment ID empty. The separate inbox check opens the installed Inbox tab, looks for its empty-workspace instruction and returns to Conversation. Both checks run without credentials and must pass for a full 0.1.25 receipt. Installed browser sign-in, authenticated installation management and cross-device acceptance require separate tests.
 
 At the start of the ticket test the verifier writes `foreground-ready.json`. If Windows leaves the Flutter view without keyboard focus, click once inside the blank **Private agency setup** field before the deadline and leave the window in front. The verifier supplies all synthetic input. A timeout fails the ticket check and the verifier removes the test copy.
 
 For the next major upgrade, advance one of the first three MSI product version fields and generate a new product code. Preserve the upgrade code and stable component ownership. Exercise upgrade, rollback and data retention with both released packages.
+
+## 0.1.25 Windows package verification
+
+The unsigned 13,307,904-byte MSI from client `5b48110` has SHA-256 `337b1c2256b79206d40b0844461452143835e69bc408ba48adb92c760f730814`. The release folder is `windows-025` beside the checkout. Package validation reported only the expected icon font and per-user directory warnings. Independent readback matched both upgrade bounds, 18 installed paths and payloads and 15 application ZIP entries.
+
+A standalone signed-out process exercised Agents, Activity, Inbox and Conversation and loaded the three app-local runtimes. It exited normally. The separate installed 0.1.20 executable hash stayed unchanged. A clean account is still needed for fresh installation, upgrade from 0.1.24, Start launch, protected entry and removal. See the [alpha ledger](../../docs/ALPHA_PROGRESS.md#windows-0125-2026-12-18).
 
 ## 0.1.24 Windows package verification
 
