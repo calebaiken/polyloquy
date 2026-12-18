@@ -131,13 +131,14 @@ Future<void> exerciseMail(AgencyModel model, String phase, String draft) async {
           row.deliveries.single.agentId == agent &&
           row.deliveries.single.task == null,
     );
-    if (phase == 'retry') {
+    if (phase == 'retry' || phase == 'pending') {
       check(
         box.canRetryPending &&
             box.pending?.body == mailBody &&
             box.draft.kind == 'work_request' &&
             box.draft.agentIds.single == agent,
       );
+      if (phase == 'pending') return;
       check(await box.retrySend());
       check(
         box.pending == null &&
@@ -161,6 +162,7 @@ Future<void> exercise(
   WindowsCredentialStore vault,
   String phase,
   String draft,
+  bool revokePending,
 ) async {
   final model = AgencyModel();
   try {
@@ -196,15 +198,18 @@ Future<void> exercise(
     } else {
       check(
         model.draft == draft &&
-            model.hasPendingSubmission == (phase == 'retry'),
+            model.hasPendingSubmission ==
+                (phase == 'retry' || phase == 'pending'),
       );
       await model.foreground();
-      if (phase == 'retry') {
+      if (phase == 'retry' || phase == 'pending') {
         check(model.canRetryPending && model.pendingPrompt == prompt);
-        await model.retryPending();
+        if (phase == 'retry') await model.retryPending();
       }
       check(
-        model.connected && !model.hasPendingSubmission && model.draft == draft,
+        model.connected &&
+            model.hasPendingSubmission == (phase == 'pending') &&
+            model.draft == draft,
       );
       await exerciseMail(model, phase, draft);
       final messages = model.list('messages');
@@ -223,16 +228,24 @@ Future<void> exercise(
     }
     await model.waitForDiscussionCache();
     final saved = (await cache.read()).single;
+    final unresolved = phase == 'submit' || phase == 'pending';
     check(
       model.discussionCacheWarning == null &&
           saved.draft == draft &&
           (phase == 'retry'
               ? saved.inbox == null
-              : saved.inbox?.hasPending == (phase == 'submit')) &&
-          (phase == 'submit'
+              : saved.inbox?.hasPending == unresolved) &&
+          (unresolved
               ? saved.pending?.prompt == prompt
               : saved.pending == null),
     );
+    if (phase == 'pending') {
+      final keys = jsonEncode([
+        saved.pending!.requestKey,
+        saved.inbox!.requestKey!,
+      ]);
+      await emit('unconfirmed', sha256.convert(utf8.encode(keys)).toString());
+    }
     final file =
         (await (await vault.cacheDirectory()).list().toList()).single as File;
     final data = latin1.decode(await file.readAsBytes());
@@ -241,6 +254,14 @@ Future<void> exercise(
           !data.contains(prompt) &&
           !data.contains(mailBody),
     );
+    if (revokePending && phase == 'logout') {
+      await model.createThread('Owner continuity');
+      check(
+        model.connected &&
+            model.list('threads').length == 2 &&
+            model.list('threads').any((t) => t['title'] == 'Owner continuity'),
+      );
+    }
   } finally {
     model.dispose();
   }
@@ -295,6 +316,15 @@ class _CleanupFailure implements Exception {
   }
 }
 
+Future<void> requireBlocked<T>(Future<T> Function() operation) async {
+  try {
+    await operation();
+  } on AuthFailure {
+    return;
+  }
+  throw StateError('Revoked client retained access');
+}
+
 Future<void> run() async {
   final line = await stdin
       .transform(utf8.decoder)
@@ -311,10 +341,16 @@ Future<void> run() async {
         root.path.endsWith('\\pair-$id'),
   );
   final peer = config['peer'] == true;
+  final revokePending = config['revokePending'] == true;
   final label = peer ? 'peer' : 'owner';
   check(
     (peer
-            ? {'submit', 'retry', 'denied', 'cleanup'}
+            ? {
+                'submit',
+                if (revokePending) ...['pending', 'purged'] else 'retry',
+                'denied',
+                'cleanup',
+              }
             : {'prepare', 'revoke', 'logout', 'cleanup'})
         .contains(phase),
   );
@@ -373,6 +409,30 @@ Future<void> run() async {
         ..setTrustedCertificatesBytes(utf8.encode(config['cert'] as String));
     }
     check(await probe(pairing) == 401);
+    Future<void> requirePurged() async {
+      await session.waitForIdle();
+      final record = jsonDecode((await vault.read())!) as Json;
+      check(
+        record['phase'] == 'rotating' &&
+            !record.containsKey('refresh') &&
+            !session.signedIn &&
+            session.authenticatedDiscussionCache() == null &&
+            await vault.readCacheKey() == null &&
+            await (await vault.cacheDirectory()).list().isEmpty,
+      );
+      await requireBlocked(session.authorize);
+    }
+
+    if (phase == 'purged') {
+      // Verify the previous denial survived process exit without a logout.
+      await requirePurged();
+      check((await session.readSavedDiscussions()).isEmpty);
+      await requireBlocked(session.restore);
+      await requirePurged();
+      await session.logout(revoke: false);
+      await empty();
+      return;
+    }
     final draft = 'Private $label draft $id';
     if (first) {
       await empty();
@@ -412,11 +472,9 @@ Future<void> run() async {
         } on AuthFailure catch (error) {
           check(error.code == 'agency_status_401');
         }
-        check(
-          !session.signedIn &&
-              await vault.readCacheKey() == null &&
-              await (await vault.cacheDirectory()).list().isEmpty,
-        );
+        await requirePurged();
+        await requireBlocked(session.readSavedDiscussions);
+        if (revokePending) return;
         await session.logout(revoke: false);
         await empty();
         return;
@@ -426,7 +484,7 @@ Future<void> run() async {
       check(current.isNotEmpty && current != previous);
     }
     check(session.signedIn && session.pairing.namespace == pairing.namespace);
-    await exercise(session, vault, phase, draft);
+    await exercise(session, vault, phase, draft, revokePending);
     if (phase == 'prepare' && config['enroll'] == true) {
       await invite(session, config['deviceId'] as String);
     }

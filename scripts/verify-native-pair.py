@@ -22,10 +22,16 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def verify_restart(details, finished, launches, timestamps):
+def instant_ms(created):
+    instant = datetime.fromisoformat(created.replace("Z", "+00:00"))
+    require(instant.tzinfo is not None, "Audit timestamp has no time zone")
+    return round(instant.timestamp() * 1000)
+
+
+def verify_restart(details, finished, launches, timestamps, *, pending=False):
     restart = details["agencyRestart"]
     old, new = restart["originalPid"], restart["replacementPid"]
-    require(len(launches) == 6 and all(type(row[key]) is int and row[key] > 0
+    require(len(launches) == (7 if pending else 6) and all(type(row[key]) is int and row[key] > 0
                                       for row in launches for key in ("pid", "started", "exited")),
             "Invalid client process record")
     require(all(type(pid) is int and pid > 0 for pid in (old, new)) and old != new and
@@ -38,22 +44,44 @@ def verify_restart(details, finished, launches, timestamps):
             restart["unavailable"] == 502 and restart["unauthenticated"] == 401 and restart["exitCode"] == 0 and
             finished < offline < ready <= launches[2]["started"] and
             launches[-1]["exited"] <= restart["closedAt"], "Missing disconnected restart")
-    # Both replays and both retirement requests must be recorded by the
-    # replacement. Cross-check the ordering against SQLite's own clock.
-    phases = [0] * 6 + [1, 1, 2, 2, 3, 5]
+    # After the restart, either the peer replays both requests, or only
+    # the owner writes (revoke, create a discussion, sign out).
+    phases = [0] * 6 + [1, 1] + ([3, 6, 6] if pending else [2, 2, 3, 5])
     require(len(timestamps) == len(phases), "Restart requires both enrollment and mail")
     for created, phase in zip(timestamps, phases):
-        instant = datetime.fromisoformat(created.replace("Z", "+00:00"))
-        require(instant.tzinfo is not None, "Command timestamp has no time zone")
-        when = round(instant.timestamp() * 1000)
+        when = instant_ms(created)
         require(launches[phase]["started"] <= when <= launches[phase]["exited"],
                 "Command outside client lifetime")
     # The two probes bracket the handoff. They do not time the exact outage.
     return {"restartVerified": True, "probeIntervalMs": ready - offline,
-            "postRestartCommands": 4, "replacementExit": 0}
+            "postRestartCommands": 3 if pending else 4, "replacementExit": 0}
 
 
-def verify(root, report_path, *, require_restart=False):
+def verify_pending(db, details, launches, run, sent, threads):
+    original, followup = threads
+    require(original["id"] == run["threadId"] and original["roomId"] == run["roomId"] == followup["roomId"] and
+            original["title"] == "One request" and followup["title"] == "Owner continuity" and
+            launches[-1]["started"] <= instant_ms(followup["createdAt"]) <= launches[-1]["exited"],
+            "Owner did not create a discussion after denial")
+    keys = [run["requestKey"], sent["id"].removeprefix("communication:" + run["roomId"] + ":")]
+    require(all(keys) and len(set(keys)) == 2 and
+            details["pendingRevocation"]["keyDigest"] == sha(json.dumps(keys, separators=(",", ":")).encode()),
+            "Restored pending requests differ from persisted admissions")
+    # One anonymous TLS probe per engine, plus the revoked restore. The
+    # proxy also probes before the first engine and during the handoff.
+    denied = db.execute("SELECT created_at, data FROM events WHERE type='security.auth_denied' ORDER BY id")
+    times = []
+    for created, data in denied:
+        event = json.loads(data)
+        require(event["route"] == "/api/session" and event["method"] == "GET", "Unexpected denied operation")
+        times.append(instant_ms(created))
+    require(len(times) == 10 and times[0] <= launches[0]["started"] and
+            launches[1]["exited"] <= times[3] <= launches[2]["started"], "Missing proxy probes")
+    for at, phase in zip(times[1:3] + times[4:], [0, 1, 2, 3, 4, 4, 5, 6]):
+        require(launches[phase]["started"] <= at <= launches[phase]["exited"], "Denial outside client lifetime")
+
+
+def verify(root, report_path, *, require_restart=False, require_pending=False):
     report_bytes = report_path.read_bytes()
     report = json.loads(report_bytes)
     cluster = report["recoveryCluster"]
@@ -75,7 +103,13 @@ def verify(root, report_path, *, require_restart=False):
             details["providerRetirement"] == "pending until disposable realm removal",
             "Unexpected authentication, local cleanup or revocation evidence")
     launches = details["launches"]
-    require([p["phase"] for p in launches] == ["prepare", "submit", "retry", "revoke", "denied", "logout"]
+    pending = report.get("pendingRevocationRequired", False)
+    require(type(pending) is bool and pending == ("pendingRevocation" in details) and
+            (not pending or (report.get("restartRequired") is True and not require_restart)) and
+            (pending or not require_pending), "Pending revocation profile mismatch")
+    phases = (["prepare", "submit", "pending", "revoke", "denied", "purged", "logout"] if pending else
+              ["prepare", "submit", "retry", "revoke", "denied", "logout"])
+    require([p["phase"] for p in launches] == phases
             and all(p["started"] < p["exited"] for p in launches)
             and all(a["exited"] <= b["started"] for a, b in zip(launches, launches[1:])),
             "Client sequence changed")
@@ -134,8 +168,11 @@ def verify(root, report_path, *, require_restart=False):
         require(issuer_matches(report, rows("security_cleanup"), [owner, peer]), "Retirement binding mismatch")
         expected = [(owner["id"], "/api/rooms", 201), (owner["id"], "/api/rooms/:id/threads", 201),
                     (owner["id"], "/api/rooms/:id/agents", 201), (peer["id"], "/api/threads/:id/runs", 503),
-                    (peer["id"], "/api/threads/:id/runs", 201), (owner["id"], "/api/devices/:id/revoke", 200),
-                    (owner["id"], "/api/session/logout", 200)]
+                    (owner["id"], "/api/devices/:id/revoke", 200), (owner["id"], "/api/session/logout", 200)]
+        if pending:
+            expected.insert(-1, (owner["id"], "/api/rooms/:id/threads", 201))
+        else:
+            expected.insert(4, (peer["id"], "/api/threads/:id/runs", 201))
         results = events("command_result")
         def command_identity(event):
             return tuple(event[key] for key in ("requestId", "deviceId", "accountId", "route", "method"))
@@ -147,7 +184,8 @@ def verify(root, report_path, *, require_restart=False):
         if mail:
             route = "/api/rooms/:roomId/communications"
             expected.insert(3, (peer["id"], route, 503))
-            expected.insert(6, (peer["id"], route, 201))
+            if not pending:
+                expected.insert(6, (peer["id"], route, 201))
             require([code for _, path, code in actual if path == route] == details["mailCodes"],
                     "Inbox receipt mismatch")
         run_codes = [code for _, path, code in actual if path == "/api/threads/:id/runs"]
@@ -201,7 +239,10 @@ def verify(root, report_path, *, require_restart=False):
             require(mail and invited and "scripts/support/reopened-agency.mjs" in report["sourceFiles"],
                     "Restart evidence is incomplete")
             timestamps = db.execute("SELECT created_at FROM events WHERE type='security.command_result' ORDER BY id")
-            restart_proof = verify_restart(details, finished, launches, [row[0] for row in timestamps])
+            restart_proof = verify_restart(details, finished, launches, [row[0] for row in timestamps], pending=pending)
+            if pending:
+                verify_pending(db, details, launches, run, sent, rows("threads"))
+                restart_proof.update(pendingKeysMatched=2, replays=0, ownerWriteAfterDenial=True)
         require([(e["actorDeviceId"], e["deviceId"]) for e in events("device_revoked")] ==
                 [(owner["id"], peer["id"]), (owner["id"], owner["id"])], "Unexpected revocation order")
     return {"reportSha256": sha(report_bytes), "integrity": "ok", "commands": len(actual), **restart_proof,
@@ -224,8 +265,10 @@ def issuer_matches(report, jobs, devices):
 if __name__ == "__main__":
     try:
         strict = sys.argv[1:2] == ["--require-restart"]
-        root_path, receipt = map(Path, sys.argv[2:] if strict else sys.argv[1:])
-        print(json.dumps(verify(root_path.resolve(strict=True), receipt, require_restart=strict)))
+        pending = sys.argv[1:2] == ["--require-revoke-pending"]
+        root_path, receipt = map(Path, sys.argv[2:] if strict or pending else sys.argv[1:])
+        print(json.dumps(verify(root_path.resolve(strict=True), receipt, require_restart=strict,
+                                require_pending=pending)))
     except VerificationError as exc:
         sys.exit(str(exc))
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, sqlite3.Error):

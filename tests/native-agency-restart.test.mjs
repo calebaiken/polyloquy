@@ -57,6 +57,18 @@ test('retries must match both original admissions without forwarding request con
   assert.equal(result.deliveries[1].body, undefined);
 });
 
+test('revocation while pending requires explicit evidence of zero replays', () => {
+  const result = admissions();
+  const { sessions, retries } = responses();
+  for (const bad of [undefined, { length: 0 }, retries, [retries[0]], [retries[1]]]) {
+    assert.throws(() => collectRetries({ sessions, retries: bad }, result, true));
+    assert.deepEqual(result, admissions());
+  }
+  assert.throws(() => collectRetries({ sessions, retries: [] }, result));
+  collectRetries({ sessions, retries: [] }, result, true);
+  assert.deepEqual(result, { ...admissions(), authenticatedSessions: [200, ...sessions] });
+});
+
 test('missing, repeated or altered receipts cannot partially update observations', () => {
   for (const alter of [
     r => r.pop(), r => r.push(r[1]), r => r[1] = r[0],

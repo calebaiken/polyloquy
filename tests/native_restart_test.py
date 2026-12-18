@@ -1,6 +1,8 @@
 """Independent restart chronology checks. No live Keycloak or Windows required."""
 from copy import deepcopy
 from datetime import datetime, timezone
+import hashlib
+import sqlite3
 from pathlib import Path
 import runpy
 import unittest
@@ -26,6 +28,46 @@ class RestartAuditTests(unittest.TestCase):
 
     def evaluate(self, **changes):
         return check({"agencyRestart": {**self.restart, **changes}}, 500, self.launches, self.times)
+
+    def test_pending_profile_requires_owner_writes_after_denied_peer_restarts(self):
+        details = {"agencyRestart": {**self.restart, "closedAt": 1750}}
+        launches = self.launches + [{"started": 1600, "exited": 1700, "pid": 1605}]
+        commands = self.times[:8] + [iso(1040), iso(1620), iso(1650)]
+        self.assertEqual(check(details, 500, launches, commands, pending=True)["postRestartCommands"], 3)
+        for altered in (self.times, commands + [iso(1660)], commands[:9] + [iso(1450), iso(1650)],
+                        commands[:8] + [iso(820)] + commands[9:]):
+            with self.assertRaises(Rejected):
+                check(details, 500, launches, altered, pending=True)
+        with self.assertRaises(Rejected):
+            check(details, 500, launches, commands)
+
+    def test_request_digest_denial_and_owner_continuity_match_the_database(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE events(id INTEGER PRIMARY KEY, type, created_at, data)")
+        db.executemany("INSERT INTO events(type,created_at,data) VALUES('security.auth_denied',?,?)",
+                       [(iso(t), '{"route":"/api/session","method":"GET"}')
+                        for t in (50, 150, 350, 700, 850, 1050, 1220, 1260, 1450, 1650)])
+        launches = self.launches + [{"started": 1600, "exited": 1700, "pid": 1605}]
+        digest = hashlib.sha256(b'["run","mail"]').hexdigest()
+        details = {"pendingRevocation": {"keyDigest": digest}}
+        run = {"roomId": "room", "threadId": "first", "requestKey": "run"}
+        sent = {"id": "communication:room:mail"}
+        original = {"id": "first", "title": "One request", "roomId": "room"}
+        followup = {"id": "second", "title": "Owner continuity", "roomId": "room", "createdAt": iso(1620)}
+
+        def verify(peer=sent, owner=followup):
+            module["verify_pending"](db, details, launches, run, peer, [original, owner])
+
+        verify()
+        with self.assertRaises(Rejected):
+            verify(peer={"id": "communication:room:changed"})
+        for change in ({"roomId": "foreign"}, {"createdAt": iso(1450)}):
+            with self.assertRaises(Rejected):
+                verify(owner={**followup, **change})
+        db.execute("UPDATE events SET created_at=? WHERE id=8", (iso(1440),))
+        with self.assertRaises(Rejected):
+            verify()
 
     def test_disconnected_interval(self):
         self.assertEqual(self.evaluate(), {"restartVerified": True, "probeIntervalMs": 150,

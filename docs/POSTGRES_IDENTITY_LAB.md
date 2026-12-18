@@ -160,7 +160,7 @@ node node_modules/typescript/bin/tsc -p tsconfig.server.json
 if ($LASTEXITCODE) { throw 'Server build failed' }
 Push-Location clients/polyloquy
 try {
-    & "$env:FLUTTER_ROOT/bin/flutter.bat" pub get --offline --enforce-lockfile
+    & "$env:FLUTTER_ROOT/bin/cache/dart-sdk/bin/dart.exe" pub get --offline --enforce-lockfile
     if ($LASTEXITCODE) { throw 'Client setup failed' }
 } finally { Pop-Location }
 node --test tests/native-identity-lab.test.mjs
@@ -220,6 +220,24 @@ Both explicit retries must return 201 with the original IDs and identical reques
 If the final owner sign-out throws or the local emptiness check fails, the lab checks for a leftover session entry, offline key and files while it still holds the lease. Each observation is present, absent or unknown. A session entry may be a signed-out marker, and a key may be a replacement. Presence alone cannot establish that a credential is usable. An empty result after an error still fails the rehearsal. The separate cleanup launch and disposable realm teardown cannot turn that failure into a pass.
 
 The diagnostic stage reflects the session entry only. `idle` precedes removal, `remove` indicates that removal threw, `readback` indicates that the next read did not finish successfully, `residual` indicates a nonempty read after removal, and `cleared` indicates an empty read. Only these fixed labels and presence states are allowed in the report.
+
+### Revoking a peer with unresolved requests
+
+Run the same build, preflight and protocol tests as [the retry scenario](#retrying-after-replacing-the-agency-process). Use a fresh test realm on the stopped Windows fixture. Never run both profiles concurrently. The client uses the cached Dart SDK inside Flutter to resolve the lockfile offline. This avoids generating desktop plugin links for a headless test.
+
+```powershell
+node --max-old-space-size=136 --v8-pool-size=1 scripts/verify-keycloak.mjs --postgres-https-native-revoke-pending (Join-Path $lab 'bootstrap.json')
+if ($LASTEXITCODE) { throw 'Check the redacted report and confirm shutdown' }
+python -I -S -B scripts/verify-native-pair.py --require-revoke-pending $lab '<absolute path to this rehearsal report.json>'
+if ($LASTEXITCODE) { throw 'Independent pending revocation readback failed' }
+```
+
+1. The second installation loses both confirmations. After the agency restarts, a new Flutter process verifies that the inbox and discussion both offer retry. It reads the encrypted cache and reports only a digest of the two request keys. It exits without retrying.
+2. The owner revokes the closed peer. Before contacting the service, the offline reader can still show the saved transcript and draft. It must hide the pending commands and mailbox. Revocation cannot erase a disconnected device remotely.
+3. The peer renews its provider session, but the agency refuses it with HTTP 401. Before any sign-out, the test checks for a missing refresh credential, cache key and files. It checks that authorization and offline reads are blocked. A separate Flutter process then verifies an empty offline view and refused restoration before removing the remaining renewal marker.
+4. The owner creates a second discussion and signs out. Require 11 audited commands, no replays, one completed mock invocation, one passive delivery, no activation and both local revocations. The independent reader compares the digest to persisted admissions and checks denials and writes against the seven client lifetimes. The two strict verification options reject each other's reports.
+
+Keep the client and database evidence distinct. The report records local vault observations. SQLite supplies the command, timing and accounting checks. The two registrations share a Windows host. Form automation, process-local trust and disposable realm removal leave installed browser use, normal provider retirement and physical-device testing open.
 
 ### Interrupted registration across agency restarts
 

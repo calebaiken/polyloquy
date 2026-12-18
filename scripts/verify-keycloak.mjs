@@ -11,7 +11,8 @@ import { installationClient, apiClientId, keycloakVersion } from './keycloak-pro
 const check = (condition, message) => { if (!condition) { const error = Error(message); error.safeMessage = message; throw error; } };
 const sourceRoot = fileURLToPath(new URL('../', import.meta.url));
 const digest = file => createHash('sha256').update(readFileSync(join(sourceRoot, file))).digest('hex');
-const restart = process.argv[2] === '--postgres-https-native-restart';
+const revokePending = process.argv[2] === '--postgres-https-native-revoke-pending';
+const restart = revokePending || process.argv[2] === '--postgres-https-native-restart';
 const enroll = restart || process.argv[2] === '--postgres-https-native-enrollment';
 const pair = enroll || process.argv[2] === '--postgres-https-native-pair';
 const nativeTls = pair || process.argv[2] === '--postgres-https-native';
@@ -76,6 +77,7 @@ if (nativeTls) {
   report.transport = 'loopback HTTPS for issuer and nginx, process-only test trust, HTTP callback and local PostgreSQL';
   report.remaining = ['installed system browser', 'deployment trust', 'production database', 'iPhone', 'isolated Linux'];
   if (restart) report.restartRequired = true;
+  if (revokePending) report.pendingRevocationRequired = true;
   const harness = pair ? ['scripts/support/native-pair.mjs', 'scripts/support/identity-cluster.mjs',
     'scripts/support/reopened-agency.mjs', 'scripts/support/windows-kernel.mjs',
     'clients/polyloquy/integration_lab/windows_pair.dart', 'clients/polyloquy/lib/agency_devices.dart',
@@ -169,10 +171,13 @@ try {
         apiSecret, apiClientId, redirect, request, check, authorization, exchange, renewAdmin });
     });
   } else if (pair) {
-    await caseOf('Two Windows installations, MFA, disconnected completion, retry and peer revocation', async () => {
+    const scenario = revokePending
+      ? 'Two Windows installations, MFA, pending requests, offline revocation and owner continuity'
+      : 'Two Windows installations, MFA, disconnected completion, retry and peer revocation';
+    await caseOf(scenario, async () => {
       const { verifyPair } = await import('./support/native-pair.mjs');
       return verifyPair({ root, compiled, cluster, admin, realm, issuer, ownerId, clientId, clientInternalId,
-        enroll, restart, enrollmentTrace: report.enrollmentTrace, request,
+        enroll, restart, revokePending, enrollmentTrace: report.enrollmentTrace, request,
         apiSecret, apiClientId, redirect, postgres, check, authorize: url => authorization({}, false, url) });
     });
   } else if (nativeTls) {

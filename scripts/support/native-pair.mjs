@@ -76,7 +76,8 @@ function runner(config, fixture, devices) {
     }
     try {
       proc.stdin.end(JSON.stringify({ id, phase, deviceId: device.id, peer: device === devices[1],
-        setup: device.setup, issuerCert, cert: fixture.cert, enroll: config.enroll, invitation }) + '\n');
+        setup: device.setup, issuerCert, cert: fixture.cert, enroll: config.enroll,
+        revokePending: config.revokePending, invitation }) + '\n');
       if (first) {
         await expect('vacant');
         owned.add(device);
@@ -85,11 +86,12 @@ function runner(config, fixture, devices) {
       }
       const handoff = config.enroll && phase === 'prepare' ? await expect('invitation') : undefined;
       if (history) check(await expect('history') === history, phase + ' history differs from committed agency');
+      const unconfirmed = phase === 'pending' ? await expect('unconfirmed') : undefined;
       await expect('done');
       check(await closed === 0, phase + ' client shutdown failed');
       launches.push({ phase, pid: proc.pid, started, exited: Date.now() });
-      if (['denied', 'logout', 'cleanup'].includes(phase)) owned.delete(device);
-      return handoff;
+      if (['logout', 'cleanup', config.revokePending ? 'purged' : 'denied'].includes(phase)) owned.delete(device);
+      return handoff ?? unconfirmed;
     } finally {
       if (proc.exitCode === null && proc.signalCode === null) proc.kill();
       await closed;
@@ -153,7 +155,8 @@ function inspect(path, observations, exitTime, reopenTime, check) {
 
 async function exercise(config, fixture, devices, app, proxy, observations, enrollment, restart) {
   const { attempts, deliveries, responseCodes, mailCodes, authenticatedSessions } = observations;
-  const { check, redirect, postgres } = config;
+  const { check, redirect, postgres, revokePending } = config;
+  check(!revokePending || (restart && enrollment), 'Pending revocation requires enrollment and restart');
   const { dbPath } = fixture;
   for (const device of devices) {
     device.setup = exportNativeSetup(dbPath, { origin: proxy.origin, deviceId: device.id, platform: 'windows', redirectUri: redirect });
@@ -195,12 +198,20 @@ async function exercise(config, fixture, devices, app, proxy, observations, enro
     const reopened = Date.now();
     const counts = inspect(dbPath, observations, exited, reopened, check);
     const stopReplacement = restart ? await restart() : null;
-    let agencyRestart;
+    let agencyRestart, pendingRevocation;
     try {
-      await launch('retry', peer, counts.history);
+      if (revokePending) {
+        const keyDigest = await launch('pending', peer, counts.history);
+        check(keyDigest === digest(JSON.stringify([attempts[0].body.requestKey, deliveries[0].body.requestKey])),
+          'The restored pending requests differ from the admitted requests');
+        pendingRevocation = { keyDigest };
+      } else {
+        await launch('retry', peer, counts.history);
+      }
       await launch('revoke', owner, counts.history);
       await launch('denied', peer);
       check(await bothSignedIn(), 'Expected local denial before provider retirement');
+      if (revokePending) await launch('purged', peer);
       await launch('logout', owner, counts.history);
     } finally {
       if (stopReplacement) agencyRestart = await stopReplacement();
@@ -209,10 +220,11 @@ async function exercise(config, fixture, devices, app, proxy, observations, enro
     check(isDeepStrictEqual(authenticatedSessions, [200, 200, 200, 200, 200, 200, 401, 200]),
       'Unexpected session status or missing local denial');
     const peerRestore = authenticatedSessions[6];
-    check(attempts.length === 2 && deliveries.length === 2 &&
+    const expectedCodes = revokePending ? [503] : [503, 201];
+    check(attempts.length === expectedCodes.length && deliveries.length === expectedCodes.length &&
       isDeepStrictEqual(inspect(dbPath, observations, exited, reopened, check), counts),
-      'History or accounting changed after retry');
-    check(isDeepStrictEqual(responseCodes, [503, 201]) && isDeepStrictEqual(mailCodes, [503, 201]),
+      'History or accounting changed after reopening');
+    check(isDeepStrictEqual(responseCodes, expectedCodes) && isDeepStrictEqual(mailCodes, expectedCodes),
       'Unexpected final submission status codes');
     const readback = new DatabaseSync(dbPath, { readOnly: true });
     let retired;
@@ -223,6 +235,7 @@ async function exercise(config, fixture, devices, app, proxy, observations, enro
     return { agency: basename(fixture.directory), kernelSha256: config.compiled.kernelSha256,
       nginxSha256: fixture.nginxSha256, launches, ...counts, providerSessions: [1, 1],
       ...(agencyRestart ? { agencyRestart } : {}),
+      ...(pendingRevocation ? { pendingRevocation } : {}),
       ...(enrollment ? { enrollment: { ...enrollment.evidence, codes: observations.invitationCodes } } : {}),
       pkce: 'S256', otpLogins: 2, rejectedUntrustedTLS: true, responseCodes, mailCodes, authenticatedSessions,
       separateDrafts: true, rotatedBoth: true, peerRestore, ownerStillAuthorized: true,

@@ -80,8 +80,9 @@ if (import.meta.main) {
   finally { if (process.connected) process.disconnect(); }
 }
 
-export function collectRetries(summary, observations) {
-  requireLab(summary?.retries?.length === 2 && Array.isArray(summary.sessions));
+export function collectRetries(summary, observations, revokePending = false) {
+  requireLab(Array.isArray(summary?.retries) && summary.retries.length === (revokePending ? 0 : 2) &&
+    Array.isArray(summary.sessions));
   const seen = new Set();
   for (const { run, id, status, hash } of summary.retries) {
     requireLab(typeof run === 'boolean' && !seen.has(run));
@@ -130,7 +131,7 @@ export async function reopenAgency(config, fixture, proxy, backend, observations
     return async () => {
       const exitCode = await stop();
       requireLab(exitCode === 0 && messages.length === 2);
-      collectRetries(messages[1], observations);
+      collectRetries(messages[1], observations, config.revokePending);
       return { originalPid: process.pid, replacementPid: child.pid, offlineAt, readyAt,
         unavailable, unauthenticated, exitCode, closedAt: Date.now() };
     };

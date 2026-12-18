@@ -12,6 +12,27 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Offline revocation with two unresolved requests, 2026-12-17
+
+[Windows procedure](POSTGRES_IDENTITY_LAB.md#revoking-a-peer-with-unresolved-requests) · [Flutter client](../clients/polyloquy/integration_lab/windows_pair.dart) · [Independent verifier](../scripts/verify-native-pair.py) · [E2](https://github.com/calebaiken/polyloquy/issues/8)
+
+Two isolated rehearsals used a synthetic owner, two Windows Credential Manager targets per rehearsal, Keycloak MFA, one-time enrollment and a fresh PostgreSQL cluster per run. Both used the committed client at `b571708` and all 43 compiled service files from the verified `653cbc1` release. A separate process reopened the agency database after the mock finished with both clients closed. The two responses had been replaced with HTTP 503 after commit.
+
+| Observation | Revoked while pending | Explicit retry before revocation |
+| --- | ---: | ---: |
+| Windows Flutter process launches | 7 | 6 |
+| Last client exit to completed mock | 2,256 ms | 2,240 ms |
+| Completion to next client start | 3,443 ms | 3,328 ms |
+| Audited commands | 11 | 12 |
+| Replays after restart | 0 | 2 |
+| Model calls / passive deliveries / activations | 1 / 1 / 0 | 1 / 1 / 0 |
+
+The pending peer restored both retry options and the exact two request keys, then exited. The owner revoked it. The offline reader could still show saved text and the private draft before contacting the agency. It exposed neither pending commands nor inbox state. After the agency returned 401, the peer had no refresh credential, cache files or cache key. The next process verified the loss of access before clearing the renewal marker. The owner created another discussion after that check. In the comparison run each explicit retry received 201 and the original identity. In both runs the agency refused the revoked registration while both provider sessions still existed.
+
+The independent verifier read both databases in read-only mode, checked the command chronology and reproduced the earlier strict restart audit byte for byte. All 46 source hashes in each receipt matched the isolated files. Dart analysis, 15 Node checks, six Python tests and 15 negative receipt controls passed. Both realms were absent on HTTP and PostgreSQL readback, both clusters stopped, the three reserved ports were free and all test engines exited. Detailed reports and hashes stay local.
+
+This is a Windows engine test with automated forms and process-local trust. It establishes purge on a confirmed refusal. It cannot establish remote erasure during disconnection, OS sign-in through a real browser, two installed devices or an iPhone result. No production authentication or permission behavior changed.
+
 ### Flutter clients during queued work, 2026-12-17
 
 [Windows reproduction](../scripts/linux-rehearsal/STACK.md#verify-the-shared-flutter-client-on-windows) · [Flutter entry point](../clients/polyloquy/integration_lab/windows_queue.dart) · [Controller](../scripts/linux-rehearsal/check-flutter-queue.mjs) · [Sync contract](SYNC_CONTRACT.md#discussion-and-mailbox-recovery)

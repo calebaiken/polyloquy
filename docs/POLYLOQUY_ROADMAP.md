@@ -12,7 +12,9 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 [Two Windows Flutter engines](ALPHA_PROGRESS.md#flutter-clients-during-queued-work-2026-12-17) recovered four lost confirmations, 32 completed mock tasks, two newer inbox drafts and two offline discussion edits. Both reconnected after a live agency outage. The app opens a new subscription at the snapshot cursor. The test controller independently checked earlier event IDs against SQLite.
 
-Next for [E2](https://github.com/calebaiken/polyloquy/issues/8), verify loss of authority during an outage. Revoke one installation while it is disconnected with an unresolved delivery, then check that it cannot retry or recover protected material on return and that the other installation stays usable. Keep the clean Windows account upgrade, browser sign-in, physical iPhone tests and installed two-device acceptance open.
+[Offline revocation with two unresolved requests](ALPHA_PROGRESS.md#offline-revocation-with-two-unresolved-requests-2026-12-17) verified that a Windows peer lost access to its cache after the agency refused restoration. A fresh process could not recover either request. The owner could still create a discussion. [Repeat both Windows scenarios](POSTGRES_IDENTITY_LAB.md#revoking-a-peer-with-unresolved-requests) to compare revocation before and after explicit retries.
+
+Next for [E2](https://github.com/calebaiken/polyloquy/issues/8), exercise the same refusal with a suspended client that stays in memory. Check whether resume can expose stale retry controls, stream events or a draft from the revoked binding. Keep the clean Windows account upgrade, browser sign-in, physical iPhone tests and installed two-device acceptance open.
 
 ## Supervised recovery and device cleanup, 2026-12-17
 
