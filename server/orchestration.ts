@@ -152,10 +152,14 @@ export class Engine {
     }
     if(run.mode==='debate')this.job(run,run.participants.at(-1)!,'verdict',rounds,'Conclude the debate using cited evidence from the discussion. State agreement, unresolved disagreements, and verification needs.',previous);
   }
-  control(id: string, action: 'pause' | 'resume' | 'cancel'): Run {
+  control(id: string, action: 'pause' | 'resume' | 'cancel', expectedControlRevision?: string): Run {
     const abortAfterCommit: AbortController[] = [];
     this.store.tx(() => {
       const run = this.store.require<Run>('runs', id);
+      // Pre-upgrade runs use their unique run ID until the next persisted update.
+      if (expectedControlRevision !== undefined && expectedControlRevision !== (run.controlRevision ?? run.id)) {
+        throw new DomainError(409, 'Run changed. Refresh and review its current state before acting.');
+      }
       if (action === 'cancel') {
         if (terminal.has(run.state) && run.state !== 'interrupted') throw new DomainError(409, 'Run is already terminal');
         run.state = 'cancelled';

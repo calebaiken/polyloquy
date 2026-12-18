@@ -28,6 +28,10 @@ export interface AppOptions {
  enrollmentFactory?:(security:AgencySecurity,context:EnrollmentFactoryContext)=>OwnedEnrollmentAdapters|Promise<OwnedEnrollmentAdapters>;
 }
 const idParams=z.object({id:z.string().min(1).max(100)});
+const controlRequest = z.object({
+  action: z.enum(['pause', 'resume', 'cancel']),
+  expectedControlRevision: z.string().uuid().optional(),
+}).strict();
 const approvalDecision = z.object({
   decision: z.enum(['approve', 'deny']),
   digest: z.string().length(64).regex(/^[0-9a-f]+$/),
@@ -230,6 +234,7 @@ export async function createApp(options:AppOptions={}) {
       }),
       eventCursor: store.cursor(),
     };
+    for (const run of snapshot.runs) run.controlRevision ??= run.id;
     return start === undefined ? snapshot : nativePart(reply, snapshot, start, ifMatch);
   });
   app.post('/api/rooms',async(req,reply)=>{
@@ -242,7 +247,11 @@ export async function createApp(options:AppOptions={}) {
   app.post('/api/rooms/:id/agents',async(req,reply)=>{const {id}=idParams.parse(req.params);return reply.code(201).send(engine.agents.create(id,req.body));});
   app.patch('/api/rooms/:roomId/agents/:agentId',async req=>{const {roomId,agentId}=z.object({roomId:z.string().min(1).max(100),agentId:z.string().uuid()}).parse(req.params);return engine.agents.update(roomId,agentId,req.body);});
   app.get('/api/rooms/:roomId/agents/:agentId/history',async req=>{const {roomId,agentId}=z.object({roomId:z.string().min(1).max(100),agentId:z.string().uuid()}).parse(req.params);return engine.agents.history(roomId,agentId);});
-  app.post('/api/runs/:id/control',async req=>{const {id}=idParams.parse(req.params);const {action}=z.object({action:z.enum(['pause','resume','cancel'])}).strict().parse(req.body);return engine.control(id,action);});
+  app.post('/api/runs/:id/control', async req => {
+    const { id } = idParams.parse(req.params);
+    const { action, expectedControlRevision } = controlRequest.parse(req.body);
+    return engine.control(id, action, expectedControlRevision);
+  });
   const roomParams=z.object({roomId:z.string().min(1).max(100)});
   const itemParams=roomParams.extend({id:z.string().uuid()});
   app.post('/api/rooms/:roomId/communications',async(req,reply)=>{const {roomId}=roomParams.parse(req.params);return reply.code(201).send(communications.send(roomId,req.body));});
@@ -258,7 +267,11 @@ export async function createApp(options:AppOptions={}) {
   app.post('/api/rooms/:roomId/deliveries/:id/read',async req=>{const {roomId,id}=itemParams.parse(req.params);z.object({}).strict().parse(req.body);return communications.read(roomId,id);});
   app.post('/api/rooms/:roomId/deliveries/:id/activate',async req=>{const {roomId,id}=itemParams.parse(req.params);return communications.activate(roomId,id,req.body);});
   app.get('/api/rooms/:roomId/tasks/:id',async req=>{const {roomId,id}=itemParams.parse(req.params);return communications.task(roomId,id);});
-  app.post('/api/rooms/:roomId/tasks/:id/control',async req=>{const {roomId,id}=itemParams.parse(req.params);const {action}=z.object({action:z.enum(['pause','resume','cancel'])}).strict().parse(req.body);return communications.control(roomId,id,action);});
+  app.post('/api/rooms/:roomId/tasks/:id/control', async req => {
+    const { roomId, id } = itemParams.parse(req.params);
+    const { action, expectedControlRevision } = controlRequest.parse(req.body);
+    return communications.control(roomId, id, action, expectedControlRevision);
+  });
   app.get('/api/models',async()=>models());
   app.put('/api/models/:id',async req=>{const {id}=idParams.parse(req.params);if((req.body as {id?:string})?.id!==id)throw new DomainError(400,'Model id must match path');return registry.save(req.body);});
   app.get('/api/providers/:provider/discover',async req=>{

@@ -133,7 +133,13 @@ export function App() {
         {room && <InboxPanel key={`inbox-${room.id}-${threadId}`} roomId={room.id} threadId={threadId} agents={roomAgents} models={state.models} messages={state.messages} runs={state.runs} eventCursor={state.eventCursor} refresh={refresh} openThread={selectThread} />}
         </div><aside className="activity-column" aria-label="Thread activity">
         <RunInspector runs={threadRuns} jobs={state.jobs} usage={state.usage} approvals={state.approvals.filter(item => runIds.has(item.runId))} artifacts={state.artifacts.filter(item => runIds.has(item.runId))} busy={busy}
-          control={async (id, action) => { await attempt(async () => { await api(`/runs/${encodeURIComponent(id)}/control`, { action }); }, `Run ${action} requested.`); }}
+          control={async (id, action) => {
+            const run = state.runs.find(item => item.id === id);
+            if (!run) return;
+            await attempt(async () => {
+              await api(`/runs/${encodeURIComponent(id)}/control`, { action, expectedControlRevision: run.controlRevision });
+            }, `Run ${action} requested.`);
+          }}
           decide={async (id, decision, digest) => {
             const accepted = await attempt(async () => {
               await api(`/approvals/${encodeURIComponent(id)}`, { decision, digest });

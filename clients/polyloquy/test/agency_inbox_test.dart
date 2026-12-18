@@ -196,6 +196,50 @@ void main() {
     );
   }
 
+  test('task control binds the mailbox revision and requires fresh intent after conflict', () async {
+    final item = entry();
+    (item['deliveries'] as List).single['taskId'] = id(7);
+    final task = <String, dynamic>{
+      'id': id(7),
+      'roomId': room,
+      'threadId': thread,
+      'runId': id(8),
+      'deliveryId': delivery,
+      'communicationId': message,
+      'agentId': agent,
+      'state': 'paused',
+      'controlRevision': id(9),
+      'resultMessageIds': [],
+    };
+    item['tasks'] = [task];
+    api.getPage = (_) => page([item]);
+    await box.open(agentId: agent);
+    final old = box.items.single.deliveries.single.task!;
+    api.write = (_, _) => throw const AgencyException('Conflict', 409);
+    await box.control(old, 'resume');
+    expect(api.writes.single.$2, {
+      'action': 'resume',
+      'expectedControlRevision': id(9),
+    });
+    expect(box.error, contains('Task changed'));
+    expect(box.canControl(old, 'resume'), isFalse);
+    task['controlRevision'] = id(10);
+    await box.refresh();
+    await box.control(old, 'resume');
+    expect(api.writes, hasLength(1));
+    api.write = (_, _) => task;
+    await box.control(box.items.single.deliveries.single.task!, 'resume');
+    expect(api.writes.last.$2['expectedControlRevision'], id(10));
+    task['controlRevision'] = 'malformed';
+    await box.refresh();
+    expect(box.error, isNotEmpty);
+    expect(
+      box.canControl(box.items.single.deliveries.single.task!, 'resume'),
+      isFalse,
+    );
+    expect(api.writes, hasLength(2));
+  });
+
   test('passive reads, stale handles and version-bound activation', () async {
     api.getPage = (_) => page([entry()]);
     await box.open(agentId: agent);

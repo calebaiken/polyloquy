@@ -177,6 +177,18 @@ Keep the aggregate JSON and exit status. Timings start when the controller tells
 
 For a memory-constrained test build, append `--split-kernel` to either synthetic command. This compiles the locked Win32 package first, imports it for the application build and appends it after the application entry point. Both temporary components are rebuilt from source. The Dart old-generation limits are 416 MiB and 500 MiB respectively. They do not bound total system memory. Run on a host with adequate headroom. A standalone compile and separate runs of that kernel passed on Windows. The default single-pass path and the [real Keycloak procedure](../../docs/POSTGRES_IDENTITY_LAB.md#retire-two-connected-windows-registrations) retain their original resource requirements.
 
+## Race two Windows controls
+
+Use the [connected Windows prerequisites](#revoke-a-connected-windows-client), including a server build from the current source, the pinned nginx executable and the locked Flutter packages. From the repository root in PowerShell run
+
+```powershell
+node --max-old-space-size=80 --v8-pool-size=1 scripts/linux-rehearsal/check-control-race.mjs $nginx $flutterRoot --split-kernel
+```
+
+Two separate Windows Flutter engines use synthetic device grants over loopback HTTPS. The bridge holds a peer's inbox resume and then, in a separate round, a direct cancel. In each round the owner resumes and pauses the same pending run before the bridge forwards the original peer request. Both requests must return 409. The approval must remain pending until a fresh owner cancellation. Setup is spaced to respect the agency rate limit. A 429 fails the test.
+
+After both clients agree and the agency stops, the verifier reads SQLite in read-only mode. Require eight distinct control requests, two conflicts, matching run and task history for three pauses and the final cancellation, one mock invocation, one usage entry, a denied approval and zero artifacts. This exercises the client and server together. It does not test an installed app, a real issuer, iOS or a Linux guest.
+
 ## Reopen the same agency after a full reboot
 
 Use the same checks and **new** overlay, agency disk and log from the fresh-run procedure above. Make this choice before building the medium or starting QEMU. This variant runs the first exercise, stops the services cleanly after the earlier process crash, then reboots Debian once and starts the stack again from the per-boot hook. It exercises continuity of the existing databases. Recovery from a backup must instead invalidate the old device grants.

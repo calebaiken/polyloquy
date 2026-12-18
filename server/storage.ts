@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { mkdirSync, openSync, closeSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -149,7 +150,7 @@ export class Store {
       }
       runs.push({
         id: run.id, roomId: run.roomId, threadId: run.threadId,
-        mode: run.mode, state: run.state, blocker: run.blocker,
+        mode: run.mode, state: run.state, blocker: run.blocker, controlRevision: run.controlRevision,
         invocations: run.invocations, spentUsd: run.spentUsd,
         participants: run.participants.map(({ id, label, modelId, agentId, agentVersion }) =>
           ({ id, label, modelId, agentId, agentVersion })),
@@ -175,8 +176,16 @@ export class Store {
     return this.readRows<Run>(`SELECT data FROM runs
       WHERE json_extract(data,'$.state') IN ('queued','running','waiting_approval') ORDER BY rowid`);
   }
+  private previousControl?: StatementSync;
   putRun(run: Run) {
     this.tx(() => {
+      // Match the durable state, not a caller's copy or the wall clock. Usage
+      // updates must not invalidate a pause button on a still-running job.
+      this.previousControl ??= this.db.prepare(
+        "SELECT json_extract(data,'$.state') AS state,json_extract(data,'$.controlRevision') AS revision FROM runs WHERE id=?");
+      const prior = this.previousControl.get(run.id);
+      run.controlRevision = prior?.state === run.state && typeof prior.revision === 'string'
+        ? prior.revision : randomUUID();
       run.updatedAt = new Date().toISOString();
       this.put('runs', run);
       this.event('run.updated', run, {roomId: run.roomId, runId: run.id});

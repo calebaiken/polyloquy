@@ -49,10 +49,11 @@ List<String> _ids(dynamic value, int limit) {
 class InboxTask {
   final String id, runId, state;
   final List<String> resultMessageIds;
-  final String? responseCommunicationId;
+  final String? responseCommunicationId, controlRevision;
   InboxTask._(Json data)
     : id = _id(data['id']),
       runId = _id(data['runId']),
+      controlRevision = _optionalId(data, 'controlRevision'),
       state = data['state'] is String && _states.contains(data['state'])
           ? data['state'] as String
           : throw _invalid,
@@ -877,11 +878,16 @@ class AgencyInbox extends ChangeNotifier {
     final d = _taskDelivery(task)!;
     await _write(
       'tasks/${task.id}/control',
-      {'action': action},
+      {
+        'action': action,
+        if (task.controlRevision != null)
+          'expectedControlRevision': task.controlRevision,
+      },
       (r) =>
           _matchesTask(r, d) && r['id'] == task.id && r['runId'] == task.runId,
       'Task action confirmed.',
       target: d,
+      controlling: task,
     );
   }
 
@@ -899,6 +905,7 @@ class AgencyInbox extends ChangeNotifier {
     bool Function(Json) accepts,
     String success, {
     InboxDelivery? target,
+    InboxTask? controlling,
   }) async {
     final generation = _generation;
     final operation = Object();
@@ -926,10 +933,12 @@ class AgencyInbox extends ChangeNotifier {
       _again = true;
     } catch (e) {
       if (generation == _generation) {
-        _error = _safeError(
-          e,
-          'Could not confirm the action. Refresh the mailbox before trying again.',
-        );
+        _error = controlling != null && e is AgencyException && e.status == 409
+            ? 'Task changed. Refresh the mailbox and review its current state.'
+            : _safeError(
+                e,
+                'Could not confirm the action. Refresh the mailbox before trying again.',
+              );
         _again = false;
       }
     } finally {

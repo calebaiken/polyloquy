@@ -223,7 +223,36 @@ void main() {
     },
   );
 
-  for (final transition in ['reconnected', 'changed run']) {
+  test(
+    'control binds the reviewed revision and never retries a conflict',
+    () async {
+      final fixture = await _ApprovalAgency.start();
+      addTearDown(fixture.close);
+      final model = fixture.model;
+      fixture.controlConflict = true;
+      await model.control(_run, 'resume');
+      expect(fixture.controls, [
+        {'action': 'resume', 'expectedControlRevision': _approval},
+      ]);
+      expect(model.error, contains('Run changed'));
+      expect(model.connected, isTrue);
+      fixture.revision = _otherApproval;
+      await model.foreground();
+      expect(fixture.controls, hasLength(1));
+      fixture.controlConflict = false;
+      await model.control(_run, 'cancel');
+      expect(fixture.controls.last, {
+        'action': 'cancel',
+        'expectedControlRevision': _otherApproval,
+      });
+      fixture.revision = 'damaged';
+      await model.refresh();
+      await model.control(_run, 'cancel');
+      expect(fixture.controls, hasLength(2));
+    },
+  );
+
+  for (final transition in ['reconnected', 'changed run', 'new revision']) {
     test('delayed control stays retired after $transition', () async {
       final fixture = await _ApprovalAgency.start();
       addTearDown(fixture.close);
@@ -241,7 +270,11 @@ void main() {
         await fixture.stream.close();
         await fixture.eventOpened.future.timeout(const Duration(seconds: 6));
       } else {
-        fixture.state = 'completed';
+        if (transition == 'new revision') {
+          fixture.revision = _otherApproval;
+        } else {
+          fixture.state = 'completed';
+        }
         await model.refresh();
       }
       expect(model.connected, isTrue);
@@ -366,6 +399,9 @@ class _ApprovalAgency {
   final artifacts = <Json>[];
   final decisions = <Json>[];
   final commands = <String>[];
+  final controls = <Json>[];
+  String revision = _approval;
+  bool controlConflict = false;
   late HttpResponse stream;
   String state = 'waiting_approval';
   String otherTarget = _otherThread;
@@ -422,7 +458,11 @@ class _ApprovalAgency {
       final body = jsonDecode(await utf8.decoder.bind(request).join()) as Json;
       if (!request.uri.path.startsWith('/api/approvals/')) {
         commands.add(request.uri.path);
-        if (request.uri.path == '/api/threads/$_thread/runs') {
+        if (request.uri.path == '/api/runs/$_run/control') {
+          controls.add(body);
+          if (controlConflict) response.statusCode = 409;
+          response.write(controlConflict ? '{"error":"Run changed"}' : '{}');
+        } else if (request.uri.path == '/api/threads/$_thread/runs') {
           response.write(
             jsonEncode({
               'id': _run,
@@ -473,6 +513,7 @@ class _ApprovalAgency {
                 'roomId': _room,
                 'threadId': _thread,
                 'state': state,
+                'controlRevision': revision,
                 'models': [
                   {'id': 'mock', 'provider': 'mock'},
                 ],

@@ -91,6 +91,133 @@ test('durable typed delivery stays passive; explicit activation and uncertain-re
   } finally { await h.close(); }
 });
 
+test('two devices cannot resume or cancel through an obsolete run or inbox revision, even after restart', async t => {
+  const h = await harness();
+  try {
+    // Hold the scheduler while two HTTP clients deliberately interleave their controls.
+    const tick = t.mock.method(h.api.engine, 'tick', () => {});
+    const { room, thread, agents } = await setup(h.api);
+    const agent = agents[0]!;
+    await send(h.api, room.id, envelope(thread, [agent]));
+    const delivery = (await page(h.api, room.id, agent.id)).items[0]!.deliveries[0]!;
+    const task = await activate(h.api, room.id, delivery, agent);
+    const runPath = '/api/runs/' + task.runId + '/control';
+    const taskPath = '/api/rooms/' + room.id + '/tasks/' + task.id + '/control';
+    const origin = await h.api.app.listen({ host: '127.0.0.1', port: 0 });
+    const post = async (path: string, action: string, expectedControlRevision: unknown, status = 200) => {
+      const response = await fetch(origin + path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, expectedControlRevision }) });
+      const value = await response.json() as { state?: string; controlRevision?: string; error?: string };
+      assert.equal(response.status, status, value.error);
+      return value;
+    };
+    const state = async (query = '') => {
+      const response = await fetch(origin + '/api/state?roomId=' + room.id + query);
+      assert.equal(response.status, 200);
+      return (await response.json() as { runs: Run[] }).runs[0]!;
+    };
+    const desktop = await state('&protocolVersion=1&view=native-v1');
+    assert.ok(desktop.controlRevision);
+    assert.equal(desktop.controlRevision, task.controlRevision);
+    const paused = await post(runPath, 'pause', desktop.controlRevision);
+    assert.equal(paused.state, 'paused');
+    assert.ok(paused.controlRevision && paused.controlRevision !== desktop.controlRevision);
+    const mobile = (await page(h.api, room.id, agent.id, 'inbox', '&order=newest')).items[0]!.tasks[0]!;
+    assert.equal(mobile.controlRevision, paused.controlRevision);
+    const resumed = await post(taskPath, 'resume', mobile.controlRevision);
+    const newer = await post(runPath, 'pause', resumed.controlRevision);
+    assert.equal(newer.state, mobile.state);
+    assert.ok(newer.controlRevision && newer.controlRevision !== mobile.controlRevision);
+    assert.equal((await state('&protocolVersion=1&view=native-v1&threadId=' + thread.id)).controlRevision, newer.controlRevision);
+    assert.equal((await state()).controlRevision, newer.controlRevision);
+
+    const before = h.api.store.cursor();
+    const calls = tick.mock.callCount();
+    for (const path of [runPath, taskPath]) {
+      for (const invalid of [null, '', 1, [], {}]) await post(path, 'cancel', invalid, 400);
+      for (const action of ['resume', 'cancel']) {
+        const refused = await post(path, action, mobile.controlRevision, 409);
+        assert.match(refused.error!, /changed/i);
+      }
+    }
+    assert.equal(tick.mock.callCount(), calls);
+    assert.equal(h.api.store.cursor(), before);
+    assert.equal(h.api.store.require<Run>('runs', task.runId).state, 'paused');
+    assert.equal(h.api.store.list('usage').length, 0);
+
+    await h.reopen();
+    assert.equal(h.api.communications.task(room.id, task.id).controlRevision, newer.controlRevision);
+    const refused = await h.api.app.inject({ method: 'POST', url: taskPath,
+      payload: { action: 'resume', expectedControlRevision: mobile.controlRevision } });
+    assert.equal(refused.statusCode, 409);
+    assert.equal(h.api.store.require<Run>('runs', task.runId).invocations, 0);
+    const competing = await Promise.all([taskPath, runPath].map(url => h.api.app.inject({ method: 'POST', url,
+      payload: { action: 'resume', expectedControlRevision: newer.controlRevision } })));
+    assert.deepEqual(competing.map(r => r.statusCode).sort(), [200, 409]);
+    await until(() => h.api.communications.task(room.id, task.id).state === 'completed');
+    assert.equal(h.api.store.require<Run>('runs', task.runId).invocations, 1);
+    assert.equal(h.api.store.list('usage').length, 1);
+    assert.equal(h.api.store.list('agent_tasks').length, 1);
+    assert.equal(h.api.store.list('communications').length, 2);
+  } finally { await h.close(); }
+});
+
+test('legacy controls read without migration, revisions survive accounting and roll back with state', async t => {
+  const h = await harness();
+  try {
+    t.mock.method(h.api.engine, 'tick', () => {});
+    const { room, thread, agents } = await setup(h.api);
+    const agent = agents[0]!;
+    await send(h.api, room.id, envelope(thread, [agent]));
+    const delivery = (await page(h.api, room.id, agent.id)).items[0]!.deliveries[0]!;
+    const initial = await activate(h.api, room.id, delivery, agent);
+    const store = h.api.store;
+    const read = () => store.require<Run>('runs', initial.runId);
+    const run = read();
+    const oldTask = store.require<AgentTask>('agent_tasks', initial.id);
+    delete run.controlRevision;
+    delete oldTask.controlRevision;
+    store.tx(() => { store.put('runs', run); store.put('agent_tasks', oldTask); });
+    const cursor = store.cursor();
+    const snapshot = await h.api.app.inject('/api/state?roomId=' + room.id);
+    assert.equal(snapshot.json<{ runs: Run[] }>().runs[0]!.controlRevision, run.id);
+    const old = (await page(h.api, room.id, agent.id)).items[0]!.tasks[0]!;
+    assert.equal(old.controlRevision, run.id);
+    assert.equal(store.cursor(), cursor);
+    assert.equal(read().controlRevision, undefined);
+    const pause = await h.api.app.inject({ method: 'POST', url: '/api/rooms/' + room.id + '/tasks/' + old.id + '/control',
+      payload: { action: 'pause', expectedControlRevision: old.controlRevision } });
+    assert.equal(pause.statusCode, 200);
+    const paused = pause.json<AgentTask>();
+    assert.ok(paused.controlRevision && paused.controlRevision !== run.id);
+    const updated = read();
+    updated.reservedUsd = 0.01;
+    store.putRun(updated);
+    assert.equal(read().controlRevision, paused.controlRevision);
+    const before = store.cursor();
+    assert.throws(() => store.tx(() => {
+      const retry = read();
+      retry.state = 'queued';
+      store.putRun(retry);
+      assert.notEqual(read().controlRevision, paused.controlRevision);
+      throw new Error('rollback');
+    }), /rollback/);
+    assert.equal(store.cursor(), before);
+    assert.equal(read().controlRevision, paused.controlRevision);
+    assert.equal(h.api.communications.task(room.id, paused.id).controlRevision, paused.controlRevision);
+    // Simulate a lost task projection after the state changed away and back.
+    const stale = { ...paused, controlRevision: run.id };
+    store.put('agent_tasks', stale);
+    const repaired = (await page(h.api, room.id, agent.id)).items[0]!.tasks[0]!;
+    assert.equal(repaired.controlRevision, paused.controlRevision);
+    assert.equal(store.require<AgentTask>('agent_tasks', stale.id).controlRevision, paused.controlRevision);
+    assert.equal(store.list('usage').length, 0);
+    // Action-only v1 clients continue to work.
+    assert.equal((await h.api.app.inject({ method: 'POST', url: '/api/runs/' + run.id + '/control',
+      payload: { action: 'cancel' } })).statusCode, 200);
+  } finally { await h.close(); }
+});
+
 test('two live clients receive the same inbox events as durable replay through task completion', async () => {
   const h = await harness();
   const streams: EventSource[] = [];

@@ -41,6 +41,7 @@ export interface AgentDelivery {
 export interface AgentTask {
   id: string; roomId: string; threadId: string; communicationId: string;
   deliveryId: string; agentId: string; runId: string; state: RunState;
+  controlRevision?: string;
   resultMessageIds: string[]; responseCommunicationId?: string;
   activationFingerprint: string;
   createdAt: string; updatedAt: string;
@@ -62,6 +63,7 @@ export interface Run {
   id: string; roomId: string; threadId: string; promptMessageId: string;
   mode: Mode; participants: Participant[]; models: ModelConfig[]; limits: RunLimits; state: RunState;
   spentUsd: number; reservedUsd: number; invocations: number; blocker?: string;
+  controlRevision?: string;
   createdAt: string; updatedAt: string; requestKey: string;
   reviewerParticipantId?: string;
 }

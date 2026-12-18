@@ -19,7 +19,7 @@ import { auditSnapshot, drain, verifyProxy } from './check-queue.mjs';
 const host = '127.0.0.1';
 const hash = obj => createHash('sha256').update(JSON.stringify(obj)).digest('hex');
 
-export async function faultBridge(backend, devices, observe = () => {}) {
+export async function faultBridge(backend, devices, observe = () => {}, beforeWrite = () => {}) {
   assert.equal(backend.hostname, host);
   assert.equal(backend.protocol, 'http:');
   let armed, dropped, repeat, writes = 0;
@@ -67,7 +67,13 @@ export async function faultBridge(backend, devices, observe = () => {}) {
       if (hold) hold.then(forward, () => res.destroy());
       else forward();
     });
-    req.pipe(outgoing);
+    // Hold an already transmitted command before the agency sees it. Never
+    // change its body, inject a result or retry after a downstream close.
+    const wait = req.method === 'POST' && beforeWrite(index, path);
+    if (wait) wait.then(() => {
+      if (!res.destroyed && !outgoing.destroyed) req.pipe(outgoing);
+    }, () => res.destroy());
+    else req.pipe(outgoing);
   });
   server.listen(0, host);
   await once(server, 'listening');
@@ -96,7 +102,7 @@ export async function faultBridge(backend, devices, observe = () => {}) {
 }
 
 export function compile(root, sdk, entry = 'windows_queue', split = false) {
-  assert.ok(['windows_queue', 'windows_revocation'].includes(entry));
+  assert.ok(['windows_queue', 'windows_revocation', 'windows_controls'].includes(entry));
   const cache = join(sdk, 'bin/cache'), engine = join(cache, 'artifacts/engine');
   const win = join(engine, 'windows-x64'), kernel = join(root, 'queue.dill');
   const source = resolve('clients/polyloquy');
@@ -111,7 +117,7 @@ export function compile(root, sdk, entry = 'windows_queue', split = false) {
     ], { cwd: source, timeout: 120000, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] });
   }
   if (split) {
-    assert.equal(entry, 'windows_revocation');
+    assert.notEqual(entry, 'windows_queue');
     // Compile the locked Win32 bindings separately to reduce the compiler
     // high-water mark. No prior application libraries enter this build.
     const main = join(root, 'bindings.dart'), bindings = join(root, 'bindings.dill');

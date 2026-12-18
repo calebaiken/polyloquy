@@ -13,8 +13,13 @@ const sendSchema = z.object({
 }).strict().refine(value => (value.body !== undefined) !== (value.sourceMessageId !== undefined), 'Provide body or sourceMessageId, exclusively');
 const activateSchema = z.object({ expectedAgentVersion: z.number().int().min(1), limits: limitsSchema.optional() }).strict();
 const now = () => new Date().toISOString();
-const upToDate = (task: AgentTask, state: string) =>
-  task.state === state && (state !== 'completed' || !!task.responseCommunicationId);
+const upToDate = (task: AgentTask, state: string, revision: unknown) =>
+  task.state === state && task.controlRevision === (revision ?? undefined) &&
+  (state !== 'completed' || !!task.responseCommunicationId);
+
+function readableTask(task: AgentTask) {
+  return task.controlRevision === undefined ? { ...task, controlRevision: task.runId } : task;
+}
 
 /** Durable delivery is passive. Only an explicit local-owner API command activates work. */
 export class Communications {
@@ -131,7 +136,8 @@ export class Communications {
     if (items.length) {
       const byId = new Map(items.map(item => [item.communication.id, item]));
       const deliveries = this.store.db.prepare(`
-        SELECT d.data, t.data AS task, json_extract(r.data,'$.state') AS run_state
+        SELECT d.data, t.data AS task, json_extract(r.data,'$.state') AS run_state,
+          json_extract(r.data,'$.controlRevision') AS run_revision
         FROM deliveries d
         LEFT JOIN agent_tasks t ON t.id=json_extract(d.data,'$.taskId') AND t.room_id=d.room_id
         LEFT JOIN runs r ON r.id=t.run_id AND r.room_id=t.room_id
@@ -147,7 +153,8 @@ export class Communications {
           throw new DomainError(404, 'Task not in selected room');
         }
         // Re-read stale projections before repair. A previous repair can synchronously publish events.
-        item.tasks.push(upToDate(task, row.run_state) ? task : this.task(roomId, delivery.taskId));
+        item.tasks.push(upToDate(task, row.run_state, row.run_revision)
+          ? readableTask(task) : this.task(roomId, delivery.taskId));
       }
     }
     return { items, nextCursor: items.at(-1)?.cursor ?? after, hasMore: rows.length > limit, limit, ...(newest && { order }) };
@@ -181,7 +188,9 @@ export class Communications {
       const taskId = randomUUID();
       const run = this.engine.create(communication.threadId, { prompt: communication.body, mode: 'manual', participants: [{ agentId: agent.id }], requestKey: `inbox-task:${taskId}`, limits }, false);
       const timestamp = now();
-      const created: AgentTask = { id: taskId, roomId, threadId: communication.threadId, communicationId: communication.id, deliveryId: id, agentId: agent.id, runId: run.id, state: run.state, activationFingerprint, resultMessageIds: [], createdAt: timestamp, updatedAt: timestamp };
+      const created: AgentTask = { id: taskId, roomId, threadId: communication.threadId, communicationId: communication.id,
+        deliveryId: id, agentId: agent.id, runId: run.id, state: run.state, controlRevision: run.controlRevision,
+        activationFingerprint, resultMessageIds: [], createdAt: timestamp, updatedAt: timestamp };
       delivery.taskId = taskId; delivery.status = 'read'; delivery.readAt ??= timestamp; delivery.readBy = 'activation';
       this.store.put('deliveries', delivery); this.store.put('agent_tasks', created);
       this.store.event('delivery.updated', delivery, { roomId, runId: run.id });
@@ -194,20 +203,21 @@ export class Communications {
   task(roomId: string, id: string) {
     const task = this.store.get<AgentTask>('agent_tasks', id);
     if (!task || task.roomId !== roomId) throw new DomainError(404, 'Task not in selected room');
-    return this.reconcile(task);
+    return readableTask(this.reconcile(task));
   }
-  control(roomId: string, id: string, action: 'pause' | 'resume' | 'cancel') {
+  control(roomId: string, id: string, action: 'pause' | 'resume' | 'cancel', expectedControlRevision?: string) {
     const task = this.task(roomId, id);
-    this.engine.control(task.runId, action);
+    this.engine.control(task.runId, action, expectedControlRevision);
     // Control can synchronously publish the completed result. Repair only the
     // latest durable projection, never the copy from before the transition.
     return this.task(roomId, id);
   }
   private reconcile(task: AgentTask) {
     const run = this.store.require<Run>('runs', task.runId);
-    if (upToDate(task, run.state)) return task;
+    if (upToDate(task, run.state, run.controlRevision)) return task;
     const messages = this.store.list<Message>('messages', { runId: run.id }).filter(message => message.agentId === task.agentId);
     return this.store.tx(() => {
+      task.controlRevision = run.controlRevision;
       task.state = run.state; task.updatedAt = now(); task.resultMessageIds = messages.map(message => message.id);
       if (run.state === 'completed' && !task.responseCommunicationId) {
         const original = this.communication(task.roomId, task.communicationId);

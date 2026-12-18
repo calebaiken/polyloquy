@@ -1535,7 +1535,12 @@ class AgencyModel extends ChangeNotifier {
   }
 
   bool canControl(Json run) =>
-      connected && !_interactiveSuspended && !busy && _mockRun(run);
+      connected &&
+      !_interactiveSuspended &&
+      !busy &&
+      (!run.containsKey('controlRevision') ||
+          isAgencyUuid(run['controlRevision'])) &&
+      _mockRun(run);
 
   bool _mockRun(Json run) {
     final frozenModels = run['models'];
@@ -1572,13 +1577,18 @@ class AgencyModel extends ChangeNotifier {
       await api.request(
         '/api/runs/$runId/control',
         method: 'POST',
-        body: {'action': actionName},
+        body: {
+          'action': actionName,
+          if (run.containsKey('controlRevision'))
+            'expectedControlRevision': run['controlRevision'],
+        },
         assertRequestCurrent: () {
           assertCurrent();
           final current = currentRun();
           if (current == null ||
               !_mockRun(current) ||
               current['threadId'] != run['threadId'] ||
+              current['controlRevision'] != run['controlRevision'] ||
               current['state'] != run['state']) {
             throw const AgencyException(
               'Run changed. Review its current status.',

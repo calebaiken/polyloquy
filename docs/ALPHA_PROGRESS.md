@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Conditional run and task controls, 2026-12-18
+
+A delayed resume on the previous agency returned a newly paused run to the queue. The [control contract](SYNC_CONTRACT.md#writes-conflicts-and-offline-behavior) now binds a direct run action or inbox task action to the observed persistent revision. The new tests cover stale and malformed commands, old records, task projection repair, transaction rollback, restart and single dispatch.
+
+The [Windows race](../scripts/linux-rehearsal/STACK.md#race-two-windows-controls) passed with both a separately compiled client and the integrated split build. Each used two Flutter engines, synthetic grants, nginx HTTPS and an isolated agency. The first attempts hit HTTP 429 at the final owner cancellation. Spacing setup and removing duplicate reads fixed the fixture without changing agency limits. The stopped database confirmed two stale refusals among eight controls, one mock invocation and usage row, no artifact and denial only after deliberate cancellation. A focused Windows engine run passed 41 model, approval and inbox tests using separately compiled framework layers. Dart analysis, strict TypeScript and isolated server and web builds passed.
+
+These are source and local integration checks. Existing installers and the previous agency package predate this change. Action-only callers lack the revision check. Real issuer, installed two-device and Linux recovery acceptance remain open.
+
 ### Connected Windows clients and provider retirement, 2026-12-18
 
 [Isolated Keycloak procedure](POSTGRES_IDENTITY_LAB.md#retire-two-connected-windows-registrations) · [Registration checks](../scripts/support/connected-retirement.mjs) · [Offline controls](../tests/connected-retirement.test.mjs)
