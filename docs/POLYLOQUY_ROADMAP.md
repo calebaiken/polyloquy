@@ -10,7 +10,9 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 [Four more disconnected batches](ALPHA_PROGRESS.md#four-disconnected-batches-2026-12-17) completed 32 mock tasks with four simultaneous jobs at most. Both protocol clients matched the database after each return, including a planned agency restart. The 832 MiB guest reached only 29.40 MiB of available memory. [E3](https://github.com/calebaiken/polyloquy/issues/9) remains open for deployment sizing, operator key custody, trusted private routing and long-running service verification.
 
-Next, exercise the shared Flutter client's saved cursor, reconnect and retry paths against the same bounded workload in an isolated Windows run. Keep the clean Windows account installation and upgrade, physical iPhone tests and installed two-device acceptance separate.
+[Two Windows Flutter engines](ALPHA_PROGRESS.md#flutter-clients-during-queued-work-2026-12-17) recovered four lost confirmations, 32 completed mock tasks, two newer inbox drafts and two offline discussion edits. Both reconnected after a live agency outage. The app opens a new subscription at the snapshot cursor. The test controller independently checked earlier event IDs against SQLite.
+
+Next for [E2](https://github.com/calebaiken/polyloquy/issues/8), verify loss of authority during an outage. Revoke one installation while it is disconnected with an unresolved delivery, then check that it cannot retry or recover protected material on return and that the other installation stays usable. Keep the clean Windows account upgrade, browser sign-in, physical iPhone tests and installed two-device acceptance open.
 
 ## Supervised recovery and device cleanup, 2026-12-17
 

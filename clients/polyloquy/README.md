@@ -71,6 +71,8 @@ Separate review found and drove fixes for a stale agent target after navigation,
 
 The interoperability case launches its own independent Node/SQLite process in temporary storage, uses two Dart clients, closes both while authorized mock work finishes, reconnects to the same authoritative state, and verifies an explicit retry does not cause a second invocation. Those are command-line clients on one Windows machine, not installed Windows/iPhone applications or an authenticated cross-device cloud test.
 
+For a Windows check with two independent Flutter engines, follow [the shared queue exercise](../../scripts/linux-rehearsal/STACK.md#verify-the-shared-flutter-client-on-windows). It covers a lost inbox confirmation, manual retry, newer drafts, a service outage, encrypted cold reads and live event recovery against a compiled test agency. The test uses synthetic grants and temporary keys.
+
 ## Platform and security gates
 
 The repaired Windows C++ toolchain built the 0.1.3 installation-management client. Its unsigned MSI passed standard-user installation, Start menu launch, upgrade from 0.1.2 and uninstall. The installer guide records each subsequently verified version. Installed system-browser authentication against trusted private HTTPS, signed iPhone acceptance, full owner capabilities and isolated Linux deployment and recovery remain open. [Windows installer verification](../../packaging/windows/README.md)

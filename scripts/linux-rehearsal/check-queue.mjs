@@ -12,7 +12,7 @@ import { startTestProxy } from '../support/loopback-proxy.mjs';
 import { stackClient } from './stack-api.mjs';
 import { setup, submit, reconnect, retry } from './queue-client.mjs';
 
-async function drain(source, turn) {
+export async function drain(source, turn) {
   const db = new DatabaseSync(join(source, 'forum.sqlite'), { readOnly: true });
   try {
     const counts = db.prepare(`SELECT (SELECT max(id) FROM events) AS cursor, count(*) AS total,
@@ -58,22 +58,30 @@ async function exercise({ root, source, env, certificate, enroll, start, stop },
       rounds.push({ ...interval, reads });
       console.error('Verified HTTPS queue round', turn);
     }
-    const db = new DatabaseSync(join(source, 'forum.sqlite'), { readOnly: true });
-    const target = join(root, 'snapshot.sqlite');
-    try { await backup(db, target); } finally { db.close(); }
-    const script = fileURLToPath(new URL('./audit-queue.py', import.meta.url));
-    const result = execFileSync('python', ['-I', '-S', '-B', script, '--windows', target], {
-      env: { ...env, TMPDIR: root, TMP: root, TEMP: root }, windowsHide: true, encoding: 'utf8',
-      input: JSON.stringify({ record, rounds }), timeout: 40000,
-    });
-    return { issuer: 'synthetic', ...JSON.parse(result) };
+    return await auditSnapshot({ root, source, env }, record, rounds);
   } finally { await close(); }
+}
+
+export async function auditSnapshot({ root, source, env }, record, rounds, flutter = false) {
+  const db = new DatabaseSync(join(source, 'forum.sqlite'), { readOnly: true });
+  const target = join(root, 'snapshot.sqlite');
+  try { await backup(db, target); } finally { db.close(); }
+  const script = fileURLToPath(new URL('./audit-queue.py', import.meta.url));
+  const result = execFileSync('python', ['-I', '-S', '-B', script, flutter ? '--flutter' : '--windows', target], {
+    env: { ...env, TMPDIR: root, TMP: root, TEMP: root }, windowsHide: true, encoding: 'utf8',
+    input: JSON.stringify({ record, rounds }), timeout: 40000,
+  });
+  return { issuer: 'synthetic', ...JSON.parse(result) };
+}
+
+export function verifyProxy(nginx) {
+  assert.ok(process.platform === 'win32' && isAbsolute(nginx));
+  assert.equal(createHash('sha256').update(readFileSync(nginx)).digest('hex'),
+    '74889462ac1791524003f914dcc1a21c6aa257f32879417d556723a100ed0d01');
 }
 
 if (import.meta.main) {
   const [nginx] = process.argv.slice(2);
-  assert.ok(process.platform === 'win32' && isAbsolute(nginx));
-  assert.equal(createHash('sha256').update(readFileSync(nginx)).digest('hex'),
-    '74889462ac1791524003f914dcc1a21c6aa257f32879417d556723a100ed0d01');
+  verifyProxy(nginx);
   console.log(JSON.stringify(await withTestAgency(fixture => exercise(fixture, nginx))));
 }

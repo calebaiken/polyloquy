@@ -21,7 +21,7 @@ def fingerprint(items):
     return sha256(json.dumps(items, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
-def verify_projection(history, results, events, room, prior, interval, count):
+def verify_projection(history, results, events, room, prior, interval, count, flutter=False):
     head = interval["last"]
     # Both clients must reproduce the ordered subset, including discontinuous room IDs.
     page = [[i, kind] for i, kind, _, scope, _ in events if scope == room and prior < i <= head]
@@ -32,12 +32,15 @@ def verify_projection(history, results, events, room, prior, interval, count):
         [[u["id"], u["runId"], u["jobId"], u["inputTokens"], u["outputTokens"]] for u in history["usage"][:count]],
         [[c["id"], c["taskId"], c["sourceMessageId"], c["body"]] for c in results[:count]],
     ]
-    expected = dict(prior=prior, head=head, events=len(page), replay=fingerprint(page), projection=fingerprint(projection))
+    # AgencyApi.events exposes monotonic room event IDs to Flutter after checking
+    # the event type and scope. The JSON reader also exports the type.
+    replay = [i for i, _ in page] if flutter else page
+    expected = dict(prior=prior, head=head, events=len(page), replay=fingerprint(replay), projection=fingerprint(projection))
     require(interval["reads"] == [expected, expected], "Client history or replay differs from SQLite")
     return len(page)
 
 
-def commands(events, record, rounds):
+def commands(events, record, rounds, flutter=False):
     actions = []
     pending = {}
     for i, kind, data, *_ in events:
@@ -49,7 +52,8 @@ def commands(events, record, rounds):
             attempt = pending.pop(data["requestId"], None)
             require(attempt == {k: v for k, v in data.items() if k != "statusCode"}, "Unpaired command")
             actions.append((i, data))
-    require(not pending and len(actions) == 11 + 21 * len(rounds), "Missing or extra command")
+    per_round = 22 if flutter else 21
+    require(not pending and len(actions) == 11 + per_round * len(rounds), "Missing or extra command")
     a, b = record["a"], record["b"]
     expected = [(a, "/api/rooms", 201), (a, "/api/rooms/:id/threads", 201), (a, "/api/models/:id", 200)]
     expected.extend([(a, "/api/rooms/:id/agents", 201)] * 8)
@@ -63,6 +67,8 @@ def commands(events, record, rounds):
         require(actions[len(expected)-1][0] <= first < last < actions[len(expected)][0]
                 and not any(first < i <= last and kind.startswith("security.") for i, kind, *_ in events),
                 "Commands crossed the disconnect boundary")
+        if flutter:
+            expected.append((sender, send, 201))  # Explicit retry from the restored encrypted inbox
         expected.extend([(peer, send, 201)] + [(peer, activate, 200)] * 8 + [(peer, activate, 409)] * 2)
     require([(d["deviceId"], d["route"], d["statusCode"]) for _, d in actions] == expected,
             "Unexpected sender, activation, retry or refusal")
@@ -127,7 +133,7 @@ def scheduler(events, rounds):
     require(not pending and len(jobs) == 32 and set(jobs.values()) == {"completed"}, "Queue not drained")
 
 
-def check(history, events, record, rounds):
+def check(history, events, record, rounds, flutter=False):
     require(len(rounds) == 4 and len(history["rooms"]) == len(history["threads"]) == 1
             and history["rooms"][0]["id"] == record["room"] and history["threads"][0]["id"] == record["thread"]
             and not history["approvals"], "Wrong scope")
@@ -142,7 +148,7 @@ def check(history, events, record, rounds):
             sum(kind == "communication.created" for _, kind, *_ in events) == 40 and
             {d["id"] for _, kind, d, *_ in events if kind == "job.updated"} == {j["id"] for j in history["jobs"]},
             "Unaccounted events")
-    commands(events, record, rounds)
+    commands(events, record, rounds, flutter)
     scheduler(events, rounds)
     requests = [r for r in history["communications"] if r["kind"] == "work_request"]
     results = [r for r in history["communications"] if r["kind"] == "result"]
@@ -152,13 +158,13 @@ def check(history, events, record, rounds):
     for k, interval in enumerate(rounds):
         batch(history, results, events, agents, history["agent_tasks"][8*k:8*k+8],
               requests[2*k], requests[2*k+1], interval)
-        delivered.append(verify_projection(history, results, events, record["room"], prior, interval, 8*k+8))
+        delivered.append(verify_projection(history, results, events, record["room"], prior, interval, 8*k+8, flutter))
         prior = interval["last"]
-    return dict(batches=4, agents=8, maxActive=4, completed=32, charges=32, retries=36, conflicts=8,
+    return dict(batches=4, agents=8, maxActive=4, completed=32, charges=32, retries=40 if flutter else 36, conflicts=8,
                 replayPerClient=delivered, mockCostMicros=sum(round(u["costUsd"] * 1e6) for u in history["usage"]))
 
 
-def inspect(path, record, rounds):
+def inspect(path, record, rounds, *, flutter=False):
     agency, grants, history, resets = db["inspect_database"](path)
     require(not resets and agency["id"] == record["agency"] and agency["epoch"] == record["epoch"]
             and len(grants) == 2 and set(grants) == {record["a"], record["b"]}
@@ -168,7 +174,7 @@ def inspect(path, record, rounds):
         conn.execute("PRAGMA trusted_schema=OFF")
         events = [(i, kind, json.loads(payload), room, run) for i, kind, payload, room, run in conn.execute(
             "SELECT id,type,data,room_id,run_id FROM events ORDER BY id")]
-    result = check(history, events, record, rounds)
+    result = check(history, events, record, rounds, flutter)
     # Each negative control changes one field in the decoded copy. No input files are modified.
     controls = [
         (rounds[2]["reads"][1], "replay", "0" * 64),
@@ -189,7 +195,7 @@ def inspect(path, record, rounds):
         require(original != value, "Ineffective control")
         target[field] = value
         try:
-            check(history, events, record, rounds)
+            check(history, events, record, rounds, flutter)
         except ValueError:
             pass
         else:
@@ -259,8 +265,8 @@ def verify(stage, serial, disk, seven_zip, revision, package):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--windows"] and len(sys.argv) == 3:
-        print(json.dumps(inspect(Path(sys.argv[2]), **json.load(sys.stdin))))
+    if len(sys.argv) == 3 and sys.argv[1] in ("--windows", "--flutter"):
+        print(json.dumps(inspect(Path(sys.argv[2]), flutter=sys.argv[1] == "--flutter", **json.load(sys.stdin))))
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         for name in ("stage", "serial", "disk", "seven_zip"):

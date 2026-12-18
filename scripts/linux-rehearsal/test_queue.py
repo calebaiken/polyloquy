@@ -43,6 +43,58 @@ def activity():
 
 
 class QueueTests(unittest.TestCase):
+    def test_flutter_replay_covers_exact_room_ids_after_cursor(self):
+        history = {key: [] for key in ("runs", "messages", "usage")}
+        events = [(i, "job.updated", {}, "other" if i % 3 == 0 else "r", None) for i in range(1, 51)]
+        ids = [i for i in range(6, 51) if i % 3]
+        digest = audit["fingerprint"]
+        expected = dict(prior=5, head=50, events=len(ids), replay=digest(ids), projection=digest([[], [], [], []]))
+        interval = dict(last=50, reads=[expected.copy(), expected.copy()])
+        args = history, [], events, "r", 5, interval, 0
+        verify = audit["verify_projection"]
+        self.assertEqual(verify(*args, flutter=True), len(ids))
+        with self.assertRaises(ValueError):
+            verify(*args)  # JSON replay also requires the event types.
+        for wrong in ([5] + ids[1:], [6] + ids[1:], ids[:-1], ids[::-1], [ids[1]] + ids[1:]):
+            interval["reads"][1]["replay"] = digest(wrong)
+            with self.assertRaises(ValueError):
+                verify(*args, flutter=True)
+
+    def test_flutter_retry_requires_original_sender_after_drain(self):
+        room = "/api/rooms"
+        send = room + "/:roomId/communications"
+        activate = room + "/:roomId/deliveries/:id/activate"
+        setup = [(room, 201), (room + "/:id/threads", 201), ("/api/models/:id", 200)]
+        setup.extend([(room + "/:id/agents", 201)] * 8)
+        events = []
+
+        def command(device, route, code):
+            row = dict(deviceId=device, route=route, requestId=str(len(events)))
+            events.append((len(events)+1, "security.command_attempt", row))
+            events.append((len(events)+1, "security.command_result", dict(row, statusCode=code)))
+
+        for route, code in setup:
+            command("a", route, code)
+        record = dict(a="a", b="b", cursor=len(events))
+        for route, code in [(send, 201)] * 2 + [(activate, 200)] * 8:
+            command("a", route, code)
+        first = len(events)
+        events.append((first+1, "task.updated", {}))
+        command("a", send, 201)
+        for route, code in [(send, 201)] + [(activate, 200)] * 8 + [(activate, 409)] * 2:
+            command("b", route, code)
+        args = record, [dict(first=first, last=first+1)]
+        verify = audit["commands"]
+        verify(events, *args, flutter=True)
+        with self.assertRaises(ValueError):
+            verify(events, *args)
+        with self.assertRaises(ValueError):
+            verify(events[:first+1] + events[first+3:], *args, flutter=True)
+        for _, _, data in events[first+1:first+3]:
+            data["deviceId"] = "b"
+        with self.assertRaisesRegex(ValueError, "Unexpected sender"):
+            verify(events, *args, flutter=True)
+
     def test_distinct_clients_and_full_outage_required(self):
         read = audit["read_intervals"]
         log = serial()

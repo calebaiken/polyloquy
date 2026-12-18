@@ -129,6 +129,33 @@ if ($LASTEXITCODE) { throw 'Windows queue check failed' }
 
 Windows exercises the same requests, restart and SQLite checks with a synthetic issuer and two in-process clients. It leaves the proxy running. Only the Debian exercise tests the absence of both client processes and the HTTPS listener. Neither exercise installs a native client, contacts a model provider or measures production capacity.
 
+## Verify the shared Flutter client on Windows
+
+Use a trusted isolated checkout with the compiled server in `dist`, locked server dependencies, the pinned Windows nginx executable above and the Flutter 3.47.8 Windows SDK. Set `$flutterRoot` to the directory containing Flutter's `bin`. From the repository root, prepare the client package configuration with that SDK. The following commands assume its dependencies are already cached.
+
+```powershell
+Push-Location clients/polyloquy
+try {
+    $env:FLUTTER_ROOT = $flutterRoot
+    $dart = Join-Path $flutterRoot 'bin/cache/dart-sdk/bin/dart.exe'
+    & $dart pub get --offline --enforce-lockfile
+    if ($LASTEXITCODE) { throw 'Client package check failed' }
+    & $dart analyze --fatal-infos integration_lab
+    if ($LASTEXITCODE) { throw 'Client lab analysis failed' }
+} finally { Pop-Location }
+node --max-old-space-size=96 --v8-pool-size=1 scripts/linux-rehearsal/check-flutter-queue.mjs $nginx $flutterRoot
+if ($LASTEXITCODE) { throw 'Flutter queue check failed' }
+```
+
+The [controller](check-flutter-queue.mjs) compiles the [engine entry point](../../clients/polyloquy/integration_lab/windows_queue.dart) and runs two separate `flutter_tester.exe` processes at a time. The two clients use the shipping model, inbox, API and encrypted discussion cache. Each gets its own test directory and random cache key. A synthetic HTTPS issuer signs the grants. Access tokens and keys enter through private pipes. The controller supplies temporary process-local certificate trust. It never pairs an installed client or changes the Windows trust store.
+
+- Each sender addresses eight agents. A test relay between nginx and the local service drops the successful HTTP 201 response after the server commits. Both live clients must observe the same passive delivery without a manual refresh. The sender must preserve its original request key and refuse a retry while suspended.
+- Both engines exit before the controller explicitly activates the deliveries. New engines reopen the encrypted files, verify their sessions and select the saved scope. The controller restarts the service after batch two. After batch three it stops the service with both clients open, waits for both offline edits, then checks automatic reconnect.
+- Each client reads the complete paged inbox. The normal subscription starts at the fresh snapshot cursor. A separate stream replays the previous interval from a cursor the controller holds in memory. The host compares event IDs and selected snapshot and mailbox contents against SQLite.
+- Confirm zero automatic writes before allowing the sender to retry. Compare the original payload and the restored payload. Two rounds leave a newer inbox draft that must survive retry. The peer then repeats the original request and activations. Expect 40 idempotent retries in all, 32 executions, 32 simulated charges and eight refusals.
+
+This checks the Flutter engine and shared data model on Windows. It does not drive the installed UI, test a physical phone, exercise real browser authentication or store keys in the operating system. The temporary agency and test caches are removed by the existing fixture on exit.
+
 ## Reopen the same agency after a full reboot
 
 Use the same checks and **new** overlay, agency disk and log from the fresh-run procedure above. Make this choice before building the medium or starting QEMU. This variant runs the first exercise, stops the services cleanly after the earlier process crash, then reboots Debian once and starts the stack again from the per-boot hook. It exercises continuity of the existing databases. Recovery from a backup must instead invalidate the old device grants.

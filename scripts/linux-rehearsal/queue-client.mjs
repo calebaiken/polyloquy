@@ -76,6 +76,10 @@ export async function submit(request, scope, turn) {
   const message = { requestKey: randomUUID(), threadId: thread, kind: 'work_request',
     body: 'Independent bounded batch ' + turn, mentions: agents.map(agentId => ({ kind: 'agent', agentId })) };
   const sent = await request(path + '/communications', sendOptions(message));
+  return activateBatch(request, scope, message, sent);
+}
+
+export async function activateBatch(request, { agents, path }, message, sent) {
   const extra = await request(path + '/communications', sendOptions({ ...message, requestKey: randomUUID(),
     replyToCommunicationId: sent.id, body: 'Beyond this lineage', mentions: message.mentions.slice(0, 1) }));
   const { items } = await request(path + '/communications?direction=outbox&limit=100');

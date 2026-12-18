@@ -4,11 +4,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import '../../clients/polyloquy/lib/agency_api.dart';
-import '../../clients/polyloquy/lib/agency_pairing.dart';
-import '../../clients/polyloquy/lib/session_authorization.dart';
+import 'package:polyloquy/agency_api.dart';
+import 'package:polyloquy/agency_pairing.dart';
+import 'package:polyloquy/session_authorization.dart';
 
-final class _TestGrant implements AgencyAuthorization {
+final class LoopbackGrant implements AgencyAuthorization {
   @override
   final AgencyPairing pairing;
   @override
@@ -16,7 +16,7 @@ final class _TestGrant implements AgencyAuthorization {
   final String _access;
   int? rejected;
 
-  _TestGrant(Json input)
+  LoopbackGrant(Json input)
     : pairing = AgencyPairing.parse(jsonEncode(input['setup'])),
       _access = input['access'] as String {
     if (pairing.origin.host != '127.0.0.1' ||
@@ -44,7 +44,7 @@ final class _TestGrant implements AgencyAuthorization {
   void reject(int status) => rejected = status;
 }
 
-Future<Object?> command(AgencyApi api, _TestGrant grant, Json input) async {
+Future<Object?> command(AgencyApi api, LoopbackGrant grant, Json input) async {
   switch (input['action']) {
     case 'session':
       final value = await api.request('/api/session');
@@ -126,13 +126,13 @@ Future<Object?> command(AgencyApi api, _TestGrant grant, Json input) async {
 
 Future<void> main() async {
   AgencyApi? api;
-  late final _TestGrant grant;
+  late final LoopbackGrant grant;
   try {
     await for (final line
         in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
       final input = jsonDecode(line) as Json;
       if (api == null) {
-        grant = _TestGrant(input);
+        grant = LoopbackGrant(input);
         // Process-local trust only. The event stream creates its own HttpClient.
         SecurityContext.defaultContext.setTrustedCertificatesBytes(
           utf8.encode(input['cert'] as String),

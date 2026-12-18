@@ -12,6 +12,27 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Flutter clients during queued work, 2026-12-17
+
+[Windows reproduction](../scripts/linux-rehearsal/STACK.md#verify-the-shared-flutter-client-on-windows) · [Flutter entry point](../clients/polyloquy/integration_lab/windows_queue.dart) · [Controller](../scripts/linux-rehearsal/check-flutter-queue.mjs) · [Sync contract](SYNC_CONTRACT.md#discussion-and-mailbox-recovery)
+
+The isolated checkout matched all 43 files of the compiled [agency release](https://github.com/calebaiken/polyloquy/commit/653cbc1a7bae54a44f676bac94597244a8588b92). The Windows test started the shared 0.1.24 Flutter model in two distinct engine processes, five times each. It used HTTPS on loopback, a synthetic issuer and two separate grants. A relay discarded four successful send responses after delivery. Both live outboxes still updated. Each unconfirmed request survived in its sender’s encrypted cache. The stored delivery key matched the original send. Suspension prevented four attempted retries. The controller checked the full payload on each explicit retry and two newer inbox drafts survived those retries.
+
+The engines exited before activation. The controller explicitly activated eight deliveries per round with four simultaneous jobs at most. Both engines reopened after each drain. The agency restarted after the second drain. After the third read the controller stopped the agency while both engines were connected. Both models retained 48 messages, refused delivery retries and saved independent discussion edits offline. Neither needed a manual refresh. Both edits survived the next process restart.
+
+| Batch | Events per client | Completed jobs to date | Inbox results to date |
+| --- | ---: | ---: | ---: |
+| 1 | 206 | 8 | 8 |
+| 2 | 210 | 16 | 16 |
+| 3 | 217 | 24 | 24 |
+| 4 | 214 | 32 | 32 |
+
+The host checked the ordered IDs of 847 events per client and selected message, run, usage and mailbox fields against SQLite. Replay used a separate stream with a controller-held cursor. The app itself opened subscriptions from fresh snapshot cursors. Each engine read both pages of the 32-result inbox. There were no automatic writes on restore or reconnect. All 40 explicit retries reused existing work, including four sender retries. Eight conflicting activations were refused. There were 32 mock attempts, replies and usage rows totaling 204,098 simulated microdollars.
+
+The host audit rejected eleven altered records. The original protocol workload, two-Dart-client HTTPS tests, 24 Python and nine Node rehearsal tests and strict Dart analysis of the integration lab passed. Rechecking the previous stopped Debian volume reproduced its report byte for byte. The first compile exposed inconsistent Dart imports in the shared test helper. Both callers now use the client package types. Windows refused plugin symlink generation during Flutter package setup. Direct offline Dart package resolution preserved both the lockfile and package graph. No machine settings changed. The complete client suite passed all 217 tests from 27 files with no skips using `flutter test --no-pub --concurrency=1 --reporter=expanded` in the isolated client directory.
+
+The local evidence directory is `docs/local/flutter-queue-1217/`. These tests use real encrypted files and private test keys supplied by the controller. They do not cover OS key storage, installed UI, browser sign-in, live model billing or a physical second device.
+
 ### Four disconnected batches, 2026-12-17
 
 [Reproduction steps](../scripts/linux-rehearsal/STACK.md#repeat-queue-drains-with-both-clients-closed) · [Host audit](../scripts/linux-rehearsal/audit-queue.py) · [E3](https://github.com/calebaiken/polyloquy/issues/9)
