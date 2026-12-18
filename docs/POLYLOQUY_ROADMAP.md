@@ -14,7 +14,7 @@ Current delivery and validation are tracked in [STATUS](STATUS.md). GitHub miles
 
 [Offline revocation with two unresolved requests](ALPHA_PROGRESS.md#offline-revocation-with-two-unresolved-requests-2026-12-17) verified that a Windows peer lost access to its cache after the agency refused restoration. A fresh process could not recover either request. The owner could still create a discussion. [Repeat both Windows scenarios](POSTGRES_IDENTITY_LAB.md#revoking-a-peer-with-unresolved-requests) to compare revocation before and after explicit retries.
 
-Next for [E2](https://github.com/calebaiken/polyloquy/issues/8), exercise the same refusal with a suspended client that stays in memory. Check whether resume can expose stale retry controls, stream events or a draft from the revoked binding. Keep the clean Windows account upgrade, browser sign-in, physical iPhone tests and installed two-device acceptance open.
+[Suspended model recovery](ALPHA_PROGRESS.md#session-cleanup-after-resume-2026-12-18) exposed an early idle notification during local sign-out. The shared client now waits for protected storage cleanup, and the two pending submissions stay disabled during revalidation. Next for [E2](https://github.com/calebaiken/polyloquy/issues/8), package 0.1.25, then verify live revocation with the client still in memory and the event stream open. Keep the clean Windows account upgrade, browser sign-in, physical iPhone tests and installed two-device acceptance open.
 
 ## Supervised recovery and device cleanup, 2026-12-17
 

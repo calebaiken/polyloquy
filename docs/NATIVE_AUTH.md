@@ -94,6 +94,12 @@ Before a refresh, the client replaces the record with a token-free `rotating` ma
 
 **Resume saved agency** is an explicit marked refresh, without a browser when valid. Startup does not read credentials automatically. Ordinary application closure preserves an active protected refresh record; local sign-out clears access authority, model data, drafts and pending intent, then attempts protected-record deletion and remote local-grant revocation. A failed deletion remains visible and attempts a token-free tombstone. Unconfirmed remote revocation is disclosed, requiring another owner device/operator. No offline authority change is queued.
 
+### Refusal while resuming
+
+The shared client disables both discussion and Inbox retries while it revalidates the selected discussion. A session refusal drops local authority and clears the live model immediately. As of 0.1.25 the client also tracks sign-out until protected storage cleanup and any requested revocation check settle. A concurrent refusal joins that operation. Sign-in stays unavailable during cleanup, even after the identity driver has closed.
+
+Idle means the operation has finished. Check the cleanup warning and the remote result separately. A refused deletion still produces a warning and a failed remote confirmation still requires owner follow-up. [The suspension regression](ALPHA_PROGRESS.md#session-cleanup-after-resume-2026-12-18) holds the server response and file deletion open in separate tests.
+
 ### Saved discussions
 
 In Connection settings, choose **Open saved discussions** before connecting. This opens a read-only copy dated by its last successful discussion read. An unlocked device and a previously verified active local pairing are required. The view closes when the app leaves the foreground. Use **Resume saved agency** separately to reconnect. A verified read of the same room and discussion restores any saved unsent conversation draft, ready for review.

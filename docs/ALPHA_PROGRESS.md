@@ -12,6 +12,14 @@ Authoritative request: user-pasted first-functional-private-cloud-alpha goal, 20
 
 ## Acceptance ledger
 
+### Session cleanup after resume, 2026-12-18
+
+The first [suspended model check](../clients/polyloquy/test/agency_discussion_cache_test.dart) reproduced an early idle report. The refresh record and cache key were gone but the encrypted file still existed. This did not demonstrate plaintext disclosure or duplicate submission. [NativeSession](../clients/polyloquy/lib/native_session.dart) now publishes a single sign-out operation before notifying listeners. Idle observers, disposal and new sign-ins respect that operation. A repeated refusal joins the first cleanup.
+
+Two tests use synthetic grants and real encrypted files in temporary directories. One holds an HTTP 401 while the same model resumes with an unconfirmed mock run, an Inbox delivery and newer drafts. Neither retry control became available. The only two POSTs were the original attempts. After the refusal, the session, cache key, files, drafts and retries were absent. A fresh login to the same scope did not revive them. The [second test](../clients/polyloquy/test/native_offline_discussions_test.dart) holds directory access after key removal, checks that sign-in remains blocked and issues another refusal without starting a second cleanup.
+
+The original attempt and two subsequent checks encountered memory limits on Windows. The successful serial run used a 192 MiB tooling heap limit and the SDK frontend with a 640 MiB old generation and 4 MiB new generation semispace. Static analysis passed for the client, tests and integration lab. All 219 tests in 27 files passed without skips. All 60 Dart sources and the dependency lock matched the isolated test tree. Only the version field then changed for 0.1.25 build 26. The operating system lifecycle, installed system browser and real iPhone still need direct testing. The earlier two-registration Keycloak runs below predate this change.
+
 ### Offline revocation with two unresolved requests, 2026-12-17
 
 [Windows procedure](POSTGRES_IDENTITY_LAB.md#revoking-a-peer-with-unresolved-requests) · [Flutter client](../clients/polyloquy/integration_lab/windows_pair.dart) · [Independent verifier](../scripts/verify-native-pair.py) · [E2](https://github.com/calebaiken/polyloquy/issues/8)

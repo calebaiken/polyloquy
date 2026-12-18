@@ -6,10 +6,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:polyloquy/agency_api.dart';
 import 'package:polyloquy/agency_model.dart';
 import 'package:polyloquy/agency_pairing.dart';
+import 'package:polyloquy/native_session.dart';
 import 'package:polyloquy/offline_discussions.dart';
 import 'package:polyloquy/session_authorization.dart';
 
 import 'auth_support.dart';
+import 'cache_credentials.dart';
 
 const _room = '11111111-2222-4222-8222-333333333333';
 const _thread = '22222222-3333-4333-8333-444444444444';
@@ -72,6 +74,7 @@ class _Agency {
   final HttpServer server;
   final posts = <Json>[];
   int threadResponse = HttpStatus.ok;
+  Future<void> Function()? beforeThreadRead;
   bool uncertain = false;
   bool conflict = false;
   final otherThreads = <String>[];
@@ -150,6 +153,7 @@ class _Agency {
     }
     final inRoom = request.uri.queryParameters['roomId'] == _room;
     final inThread = request.uri.queryParameters['threadId'] == _thread;
+    if (inThread) await beforeThreadRead?.call();
     if (inThread && threadResponse != HttpStatus.ok) {
       response.statusCode = threadResponse;
       response.write('{"error":"Thread unavailable"}');
@@ -319,6 +323,110 @@ void main() {
       expect(stored.forOfflineReading().pending, isNull);
     },
   );
+
+  test('resume blocks both retries until revalidation and forgets a revoked session', () async {
+    final store = await cacheCredentialsFixture();
+    final session = NativeSession(
+      store,
+      testLoopback: true,
+      driverFactory: FakeAuthDriver.new,
+      probe: (pairing, access, {revoke = false}) async =>
+          sessionFixture(pairing),
+      onInvalidated: model.clearConnection,
+    );
+    addTearDown(session.dispose);
+    final pairing = _Authorization(agency.origin).pairing;
+    await session.login(pairing);
+    final protected = session.authenticatedDiscussionCache()!;
+    await model.connectSecure(session, cache: protected);
+    await model.selectRoom(_room);
+    await model.selectThread(_thread);
+
+    model.selectAgent(_agent);
+    model.setDraft('Unconfirmed prompt');
+    agency.uncertain = true;
+    await model.submit();
+    expect(await sendMail(), isFalse);
+    model.setDraft('Newer discussion edit');
+    model.inbox.setDraft(body: 'Newer inbox edit', kind: 'note');
+    await model.waitForDiscussionCache();
+    final saved = (await protected.read()).single;
+    expect(saved.pending?.prompt, 'Unconfirmed prompt');
+    expect(saved.inbox?.hasPending, isTrue);
+    expect(saved.draft, 'Newer discussion edit');
+    expect(model.canRetryPending, isTrue);
+    expect(model.inbox.canRetryPending, isTrue);
+    expect(agency.posts, hasLength(2));
+
+    // Same order as the app's lifecycle handler. Keep this model alive.
+    model.suspendRunReview();
+    model.inbox.closeMailbox();
+    final requested = Completer<void>(), release = Completer<void>();
+    agency.threadResponse = HttpStatus.unauthorized;
+    agency.beforeThreadRead = () async {
+      if (!requested.isCompleted) requested.complete();
+      await release.future;
+    };
+    var offeredRetry = false;
+    void observe() {
+      if (model.canRetryPending || model.inbox.canRetryPending) {
+        offeredRetry = true;
+      }
+    }
+
+    model.addListener(observe);
+    model.inbox.addListener(observe);
+    final resuming = model.foreground();
+    try {
+      await requested.future.timeout(const Duration(seconds: 5));
+      expect(session.signedIn, isTrue);
+      expect(model.connected, isFalse);
+      expect(model.hasPendingSubmission, isTrue);
+      await model.inbox.open();
+      await model.retryPending();
+      expect(await model.inbox.retrySend(), isFalse);
+      expect(agency.posts, hasLength(2));
+    } finally {
+      release.complete();
+    }
+    await resuming;
+    await session.waitForIdle();
+    await model.waitForDiscussionCache();
+    expect(session.signedIn, isFalse);
+    expect(session.busy, isFalse);
+    expect(session.cleanupWarning, isNull);
+    expect(session.authenticatedDiscussionCache(), isNull);
+    expect(store.value, isNull);
+    expect(store.key, isNull);
+    expect(await store.directory.list().isEmpty, isTrue);
+    expect(model.snapshot, isEmpty);
+    expect(model.hasPendingSubmission, isFalse);
+    expect(model.inbox.pending, isNull);
+    expect(model.draft, isEmpty);
+    expect(model.inbox.draft.body, isEmpty);
+    expect(offeredRetry, isFalse);
+
+    // Even signing in again to the same scope must not resurrect either intent.
+    agency.beforeThreadRead = null;
+    agency.threadResponse = HttpStatus.ok;
+    await session.login(pairing);
+    await model.connectSecure(
+      session,
+      cache: session.authenticatedDiscussionCache(),
+    );
+    await model.selectRoom(_room);
+    await model.selectThread(_thread);
+    await model.inbox.open();
+    expect(model.connected, isTrue);
+    expect(model.hasPendingSubmission, isFalse);
+    expect(model.inbox.pending, isNull);
+    expect(model.draft, isEmpty);
+    expect(model.inbox.draft.body, isEmpty);
+    expect(offeredRetry, isFalse);
+    expect(agency.posts, hasLength(2));
+    await model.waitForDiscussionCache();
+    await session.logout(revoke: false);
+  });
 
   test(
     'confirmed delivery retires only the corresponding restored draft',

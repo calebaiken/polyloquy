@@ -88,6 +88,7 @@ class NativeSession implements AgencyAuthorization {
   AuthTokens? _tokens;
   AuthDriver? _driver;
   Future<void>? _opening, _operation, _closing;
+  Future<bool>? _signingOut;
   Future<void> _vaultTail = Future.value();
   int _generation = 0;
   bool _disposed = false;
@@ -105,13 +106,19 @@ class NativeSession implements AgencyAuthorization {
   AgencyPairing get pairing =>
       _pairing ?? (throw const AuthFailure('Sign in to your agency'));
   bool get signedIn => _tokens != null && !_disposed;
-  bool get busy => _operation != null || _closing != null;
+  bool get busy =>
+      _operation != null || _closing != null || _signingOut != null;
 
   /// Observes existing work only. It never authenticates, retries or clears state.
   Future<void> waitForIdle() async {
     final operation = _operation;
     try {
       await operation;
+    } catch (_) {}
+    // A refusal may schedule sign-out independently of driver shutdown.
+    // The caller of logout still receives any failure and cleanupWarning.
+    try {
+      await _signingOut;
     } catch (_) {}
     // A failed operation can create a closing future while it settles.
     await _closing;
@@ -555,7 +562,18 @@ class NativeSession implements AgencyAuthorization {
   }
 
   /// Clears local authority immediately. False discloses unconfirmed remote revocation.
-  Future<bool> logout({bool revoke = true}) async {
+  Future<bool> logout({bool revoke = true}) {
+    final pending = _signingOut;
+    if (pending != null) return pending;
+    // Publish the operation before synchronous invalidation listeners run.
+    // A second refusal must not enqueue another erase after a new login.
+    final result = Completer<bool>();
+    _signingOut = result.future;
+    result.complete(_endSession(revoke).whenComplete(() => _signingOut = null));
+    return result.future;
+  }
+
+  Future<bool> _endSession(bool revoke) async {
     final tokens = _tokens, selected = _pairing;
     _generation++;
     _tokens = null;
@@ -612,17 +630,12 @@ class NativeSession implements AgencyAuthorization {
     _disposed = true;
     _generation++;
     _tokens = null;
-    final operation = _operation;
     _cancelDriver();
-    final closing = _closing;
     final opening = _opening;
     try {
       await opening;
     } catch (_) {}
-    await closing;
-    try {
-      await operation;
-    } catch (_) {}
+    await waitForIdle();
     await _vaultTail;
     await store.close();
   }

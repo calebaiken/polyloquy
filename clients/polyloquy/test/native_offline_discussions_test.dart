@@ -1,16 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyloquy/agency_pairing.dart';
-import 'package:polyloquy/credential_store.dart';
 import 'package:polyloquy/main.dart';
 import 'package:polyloquy/native_session.dart';
 import 'package:polyloquy/offline_discussions.dart';
 
 import 'auth_support.dart';
+import 'cache_credentials.dart';
 
 OfflineDiscussion _discussion() => OfflineDiscussion(
   roomId: '77777777-7777-4777-8777-777777777777',
@@ -29,53 +28,7 @@ OfflineDiscussion _discussion() => OfflineDiscussion(
   ],
 );
 
-class _CacheCredentials extends MemoryCredentials
-    implements OfflineCacheKeyStore {
-  _CacheCredentials(this.directory);
-
-  final Directory directory;
-  String? key;
-  Future<void> Function()? beforeKeyWrite;
-  bool refuseKeyRemoval = false;
-  bool refuseKeyReplacement = false;
-  bool refuseCacheDirectory = false;
-  final removed = Completer<void>();
-
-  void _check() {
-    if (!opened) throw StateError('closed');
-  }
-
-  @override
-  Future<Directory> cacheDirectory() async {
-    _check();
-    if (refuseCacheDirectory) throw StateError('synthetic file access refusal');
-    return directory;
-  }
-
-  @override
-  Future<String?> readCacheKey() async {
-    _check();
-    return key;
-  }
-
-  @override
-  Future<void> replaceCacheKey(String value) async {
-    _check();
-    if (refuseKeyReplacement) throw StateError('synthetic key replace refusal');
-    await beforeKeyWrite?.call();
-    key = value;
-  }
-
-  @override
-  Future<void> removeCacheKey() async {
-    _check();
-    if (refuseKeyRemoval) throw StateError('synthetic key delete refusal');
-    if (key != null && !removed.isCompleted) removed.complete();
-    key = null;
-  }
-}
-
-NativeSession _session(_CacheCredentials store) => NativeSession(
+NativeSession _session(CacheCredentials store) => NativeSession(
   store,
   driverFactory: FakeAuthDriver.new,
   probe: (pairing, access, {revoke = false}) async =>
@@ -101,20 +54,7 @@ class _OfflineViewerSession extends NativeSession {
   }
 }
 
-Future<_CacheCredentials> _fixture() async {
-  final directory = await Directory.systemTemp.createTemp(
-    'polyloquy-native-cache-test-',
-  );
-  addTearDown(() async {
-    for (final entry in await directory.list().toList()) {
-      await entry.delete();
-    }
-    await directory.delete();
-  });
-  return _CacheCredentials(directory);
-}
-
-Future<void> _seed(_CacheCredentials credentials) async {
+Future<void> _seed(CacheCredentials credentials) async {
   final session = _session(credentials);
   try {
     await session.login(pairingFixture());
@@ -128,7 +68,7 @@ void main() {
   test(
     'cold read decrypts matching discussions without restoring authority',
     () async {
-      final store = await _fixture();
+      final store = await cacheCredentialsFixture();
       await _seed(store);
       var onlineCalls = 0;
       final before = store.value;
@@ -161,7 +101,7 @@ void main() {
   );
 
   test('valid restore preserves the cache until a proven rejection', () async {
-    final store = await _fixture();
+    final store = await cacheCredentialsFixture();
     await _seed(store);
     final session = _session(store);
     try {
@@ -181,9 +121,50 @@ void main() {
   });
 
   test(
+    'a second refusal joins cleanup and idle waits for the encrypted file',
+    () async {
+      final store = await cacheCredentialsFixture();
+      await _seed(store);
+      final session = _session(store);
+      final entered = Completer<void>(), release = Completer<void>();
+      await session.restore();
+      store.beforeDirectory = () async {
+        if (!entered.isCompleted) entered.complete();
+        await release.future;
+      };
+      var idle = false;
+      session.reject(401);
+      final observed = session.waitForIdle().then((_) => idle = true);
+      try {
+        await entered.future.timeout(const Duration(seconds: 5));
+        expect(store.key, isNull);
+        expect(await store.directory.list().isEmpty, isFalse);
+        expect(session.signedIn, isFalse);
+        expect(session.busy, isTrue);
+        expect(idle, isFalse);
+        expect(
+          () => session.login(pairingFixture()),
+          throwsA(isA<AuthFailure>()),
+        );
+        final generation = session.authorizationContext;
+        session.reject(409);
+        expect(session.authorizationContext, generation);
+      } finally {
+        release.complete();
+        await observed;
+        await session.dispose();
+      }
+      expect(idle, isTrue);
+      expect(session.busy, isFalse);
+      expect(session.cleanupWarning, isNull);
+      expect(await store.directory.list().isEmpty, isTrue);
+    },
+  );
+
+  test(
     'account switch clears the old cache before interactive login',
     () async {
-      final store = await _fixture();
+      final store = await cacheCredentialsFixture();
       await _seed(store);
       final nextPairing = AgencyPairing.parse(
         jsonEncode({
@@ -213,7 +194,7 @@ void main() {
   );
 
   test('logout cannot leave a queued write from the old connection', () async {
-    final store = await _fixture();
+    final store = await cacheCredentialsFixture();
     final session = _session(store);
     final started = Completer<void>(), release = Completer<void>();
     try {
@@ -243,7 +224,7 @@ void main() {
   test(
     'failed cache cleanup still clears the session and stays visible',
     () async {
-      final store = await _fixture();
+      final store = await cacheCredentialsFixture();
       await _seed(store);
       final session = _session(store);
       await session.restore();
@@ -266,7 +247,7 @@ void main() {
   );
 
   test('failed scope purge closes the local cold-read authority', () async {
-    final store = await _fixture();
+    final store = await cacheCredentialsFixture();
     await _seed(store);
     final savedKey = store.key;
     final session = _session(store);
