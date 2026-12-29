@@ -1,0 +1,41 @@
+name: polyloquy
+description: "Shared Polyloquy client for a private, persistent AI research agency."
+publish_to: 'none'
+version: 0.1.27+28
+
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+  oidc: 5.0.2
+  ffi: 2.2.0
+  win32: 6.4.0
+  http: 1.6.0
+  url_launcher: 6.3.3
+  crypto: 3.0.7
+  pointycastle: 4.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - fonts/Licenses.txt
+  fonts:
+    - family: Space Grotesk
+      fonts:
+        - asset: fonts/SpaceGrotesk.ttf
+    - family: Newsreader
+      fonts:
+        - asset: fonts/Newsreader.ttf
+    - family: Commit Mono
+      fonts:
+        - asset: fonts/CommitMono.otf
+    - family: IBM Plex Mono
+      fonts:
+        - asset: fonts/IBMPlexMono.ttf
