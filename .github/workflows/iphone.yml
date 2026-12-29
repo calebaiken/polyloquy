@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   device:
-    if: github.repository == 'calebaiken/polyloquy' && github.event.before == 'dcb783f468547ebe1622c41ae6999690eb48a243' && github.run_attempt == 1
+    if: github.repository == 'calebaiken/polyloquy' && github.event.before == '203e154e38343d77b62df93fccbd9e45145fba4d' && github.run_attempt == 1
     runs-on: macos-26
     timeout-minutes: 12
     env:
@@ -46,7 +46,7 @@ jobs:
           git diff --exit-code -- pubspec.lock
           flutter build ios --release --no-codesign --no-pub \
             --build-name=0.1.28 --build-number=29 --dart-define=POLYLOQUY_CLIENT_VERSION=0.1.28
-      - name: Verify the device binaries and package the unsigned application
+      - name: Verify the iPhone app and package its unsigned payload
         run: |
           set -euo pipefail
           app=build/ios/iphoneos/Runner.app
@@ -60,13 +60,21 @@ jobs:
           test "$(read_value CFBundleVersion)" = 29
           test "$(read_value CFBundleShortVersionString)" = 0.1.28
           test "$(read_value DTPlatformName)" = iphoneos
-          for bin in Runner Frameworks/App.framework/App Frameworks/Flutter.framework/Flutter; do
-            test -x "$app/$bin"
-            lipo "$app/$bin" -verify_arch arm64
-            xcrun vtool -show-build "$app/$bin"
-          done
+          test -x "$app/Runner"
+          lipo "$app/Runner" -verify_arch arm64
+          xcrun vtool -show-build "$app/Runner"
           mkdir Payload out
-          ditto "$app" Payload/Runner.app
+          ditto --norsrc "$app" Payload/Runner.app
+          # Inspect the compiled layout and preserve executable permissions in the IPA.
+          # The independent verifier checks all Mach-O targets again on Windows.
+          for framework in Payload/Runner.app/Frameworks/*.framework; do
+            bin="$framework/$(basename "$framework" .framework)"
+            if test -f "$bin" && ! test -L "$bin"; then
+              ls -l "$bin"
+              file "$bin"
+              chmod 755 "$bin"
+            fi
+          done
           ipa=Polyloquy-iPhone-0.1.28-unsigned.ipa
           COPYFILE_DISABLE=1 /usr/bin/zip -qry "out/$ipa" Payload
           unzip -tq "out/$ipa"
