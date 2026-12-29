@@ -8,9 +8,9 @@ permissions:
 
 jobs:
   device:
-    if: github.repository == 'calebaiken/polyloquy' && github.event.created && github.run_attempt == 1
+    if: github.repository == 'calebaiken/polyloquy' && github.event.before == 'dcb783f468547ebe1622c41ae6999690eb48a243' && github.run_attempt == 1
     runs-on: macos-26
-    timeout-minutes: 16
+    timeout-minutes: 12
     env:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
       DART_SUPPRESS_ANALYTICS: 'true'
@@ -62,8 +62,8 @@ jobs:
           test "$(read_value DTPlatformName)" = iphoneos
           for bin in Runner Frameworks/App.framework/App Frameworks/Flutter.framework/Flutter; do
             test -x "$app/$bin"
-            lipo -verify_arch arm64 "$app/$bin"
-            xcrun vtool -arch arm64 -show-build "$app/$bin"
+            lipo "$app/$bin" -verify_arch arm64
+            xcrun vtool -show-build "$app/$bin"
           done
           mkdir Payload out
           ditto "$app" Payload/Runner.app
